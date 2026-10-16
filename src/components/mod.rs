@@ -32,6 +32,7 @@ pub mod net_tools;
 pub mod openai_model;
 pub mod operation_policy;
 pub mod project_rules;
+pub mod reflexion_loop;
 pub mod responses_media;
 pub mod responses_model;
 pub mod responses_wire;

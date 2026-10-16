@@ -111,6 +111,7 @@ pub struct AgentLoop {
     /// re-derives its material list from the record (it IS just pointers, so
     /// the ledger is its natural backing store).
     rebuilt: bool,
+    reflexion: Option<super::reflexion_loop::Policy>,
 }
 
 impl AgentLoop {
@@ -142,6 +143,25 @@ impl AgentLoop {
             unseen_inputs: Vec::new(),
             work_inputs: Vec::new(),
             rebuilt: false,
+            reflexion: None,
+        }
+    }
+
+    pub(super) fn with_reflexion(config: Option<&Value>) -> Self {
+        let mut engine = Self::from_config(config);
+        engine.reflexion = Some(super::reflexion_loop::Policy::new(config));
+        engine
+    }
+
+    fn finish_reply(&mut self, causes: &[&str], payload: Value, ctx: &mut Ctx) {
+        ctx.emit("out", EventDraft::new(ce::OUTPUT_REPLY, causes, payload));
+        ctx.emit(
+            "out",
+            EventDraft::new(ce::TURN_COMPLETED, causes, json!({})),
+        );
+        self.work_inputs.clear();
+        if !self.unseen_inputs.is_empty() {
+            self.ask(causes, ctx);
         }
     }
 
@@ -204,6 +224,20 @@ impl AgentLoop {
         // install) plus any hand-written extras from this loop's config
         let mut tools = ctx.tool_decls();
         tools.extend(self.tools.iter().cloned());
+        let mut payload = json!({
+            "model": self.model,
+            "input": input,
+            "tools": tools,
+            "workInputs": self.work_inputs,
+        });
+        if let Some(policy) = &mut self.reflexion {
+            if let Err(message) = policy.prepare(&mut payload, &causes, ctx) {
+                self.finish_reply(&causes, json!({"text":null,"cancelled":false,"error":
+                    super::model_common::error_info("loop.reflexion.stopped", &message, "request", false, false)
+                }), ctx);
+                return;
+            }
+        }
         self.awaiting_model = Some(model_outcome::PendingModel::new(
             ctx.source(),
             ctx.log().snapshot_end(),
@@ -211,21 +245,20 @@ impl AgentLoop {
         ));
         ctx.emit(
             "ask",
-            EventDraft::new(
-                ce::MODEL_CALL_STARTED,
-                &causes,
-                json!({
-                    "model": self.model,
-                    "input": input,
-                    "tools": tools,
-                    "workInputs": self.work_inputs,
-                }),
-            ),
+            EventDraft::new(ce::MODEL_CALL_STARTED, &causes, payload),
         );
     }
 }
 
 impl Component for AgentLoop {
+    fn restore(&mut self, ctx: &mut Ctx) {
+        if let Some(policy) = &mut self.reflexion {
+            if let Err(error) = policy.restore(ctx) {
+                ctx.fail("restore Reflexion workflow", error, &[]);
+            }
+        }
+    }
+
     fn handle(&mut self, port: &str, event: &EventEnvelope, ctx: &mut Ctx) {
         match super::call_purpose::auxiliary(ctx.log(), event) {
             Ok(true) => return,
@@ -281,6 +314,11 @@ impl Component for AgentLoop {
             ctx.fail("restore conversation material", error.to_string(), &[]);
             return;
         }
+        if port == "input" {
+            if let Some(policy) = &mut self.reflexion {
+                policy.input(event);
+            }
+        }
         match port {
             // MID-TURN INSERTION. A line typed while the turn runs, or a
             // background wake, is not a new turn and must not become a second
@@ -297,6 +335,24 @@ impl Component for AgentLoop {
                 self.ask(&[&event.id], ctx);
             }
             "model" => {
+                if let Some(policy) = &mut self.reflexion {
+                    match policy.completed(event, !self.unseen_inputs.is_empty(), ctx) {
+                        Ok(super::reflexion_loop::Outcome::Tools) => {}
+                        Ok(super::reflexion_loop::Outcome::Ask) => {
+                            self.ask(&[&event.id], ctx);
+                            return;
+                        }
+                        Ok(super::reflexion_loop::Outcome::Reply { causes, payload }) => {
+                            let causes: Vec<_> = causes.iter().map(String::as_str).collect();
+                            self.finish_reply(&causes, payload, ctx);
+                            return;
+                        }
+                        Err(error) => {
+                            ctx.fail("resolve Reflexion decision", error, &[]);
+                            return;
+                        }
+                    }
+                }
                 match event.payload["toolCalls"].as_array() {
                     Some(calls) if !calls.is_empty() => {
                         self.pending_calls = calls
@@ -331,34 +387,15 @@ impl Component for AgentLoop {
                         }
                     }
                     _ => {
-                        // The reply is the data channel; the turn event is a pure
-                        // boundary again (both caused by the completing call —
-                        // sibling causes, since an emission cannot know the id
-                        // its sibling will receive at append time)
-                        ctx.emit(
-                            "out",
-                            EventDraft::new(
-                                ce::OUTPUT_REPLY,
-                                &[&event.id],
-                                json!({
-                                    "text": event.payload["text"],
-                                    "error": event.payload["error"],
-                                    "cancelled": event.payload["status"] == "cancelled",
-                                }),
-                            ),
+                        self.finish_reply(
+                            &[&event.id],
+                            json!({
+                                "text": event.payload["text"],
+                                "error": event.payload["error"],
+                                "cancelled": event.payload["status"] == "cancelled",
+                            }),
+                            ctx,
                         );
-                        ctx.emit(
-                            "out",
-                            EventDraft::new(ce::TURN_COMPLETED, &[&event.id], json!({})),
-                        );
-                        // Something arrived while that answer was on its way. The
-                        // reply above belongs to what was asked before it; this
-                        // asks again so the newcomer is answered too, rather than
-                        // lying in the material unread until someone types again.
-                        self.work_inputs.clear();
-                        if !self.unseen_inputs.is_empty() {
-                            self.ask(&[&event.id], ctx);
-                        }
                     }
                 }
             }
@@ -374,6 +411,9 @@ impl Component for AgentLoop {
                 // adapter did not answer is that it is gone, and asking again
                 // would be a loop with no way out of it.
                 if model_ended {
+                    if let Some(policy) = &mut self.reflexion {
+                        policy.cancel(event, ctx);
+                    }
                     self.work_inputs.clear();
                     self.pending_calls.clear();
                     self.pending_unnamed = 0;
@@ -411,6 +451,11 @@ impl Component for AgentLoop {
                         None => {}
                     }
                 }
+                if freed {
+                    if let Some(policy) = &mut self.reflexion {
+                        policy.tool(event);
+                    }
+                }
                 if freed && !self.round_open() {
                     let gathered = std::mem::take(&mut self.gathered);
                     let mut causes: Vec<&str> = gathered.iter().map(String::as_str).collect();
@@ -428,6 +473,9 @@ impl Component for AgentLoop {
                         return; // a duplicate, or one arriving after the round closed
                     }
                     self.pending_unnamed -= 1;
+                }
+                if let Some(policy) = &mut self.reflexion {
+                    policy.tool(event);
                 }
                 self.only_wait_receipts &=
                     event.payload["status"] == "ok" && event.payload["continuation"] == "wait";
