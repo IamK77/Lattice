@@ -3,7 +3,9 @@
 
 use std::io;
 
-use super::{ce, material_store, model_outcome::ModelOutcomes, MinimalLoop};
+use super::{ce, material_store, model_outcome::ModelOutcomes, AgentLoop};
+#[cfg(test)]
+use crate::components::minimal_loop::MinimalLoop;
 use crate::kernel::log::Header;
 use crate::LogReader;
 
@@ -78,7 +80,7 @@ impl Material {
     }
 }
 
-impl MinimalLoop {
+impl AgentLoop {
     pub(super) fn accept_material(
         &mut self,
         reader: &LogReader,
