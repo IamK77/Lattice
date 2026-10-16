@@ -91,7 +91,7 @@ fn observe(calls: &mut ce::PendingCalls, header: &crate::kernel::log::Header) {
 /// This projection is checkpointed with material, never restored as live work.
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct ModelOutcomes {
+pub(in crate::components) struct ModelOutcomes {
     owner: String,
     calls: ce::PendingCalls,
     owned: std::collections::BTreeSet<String>,
@@ -104,7 +104,7 @@ impl Default for ModelOutcomes {
 }
 
 impl ModelOutcomes {
-    pub(super) fn new(owner: &str) -> Self {
+    pub(in crate::components) fn new(owner: &str) -> Self {
         Self {
             owner: owner.into(),
             calls: ce::PendingCalls::new(ce::MODEL_CALL_STARTED),
@@ -116,7 +116,7 @@ impl ModelOutcomes {
         &self.owner
     }
 
-    pub(super) fn accept(
+    pub(in crate::components) fn accept(
         &mut self,
         reader: &LogReader,
         header: &crate::kernel::log::Header,

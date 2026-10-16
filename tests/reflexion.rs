@@ -12,6 +12,8 @@ use serde_json::{json, Value};
 
 #[path = "reflexion/assembly.rs"]
 mod assembly;
+#[path = "reflexion/recovery.rs"]
+mod recovery;
 
 struct Model {
     outcomes: VecDeque<Value>,
@@ -414,6 +416,25 @@ fn restart_retains_reflection_but_never_replays_work_or_accepts_a_late_verdict()
     let reopened = settle(&mut kernel);
     assert_eq!(asks(&reopened).len(), asks(&before).len());
     assert!(replies(&reopened).is_empty());
+    let old_verifier = before
+        .iter()
+        .find(|e| {
+            e.source == "ctx"
+                && e.event_type == ce::MODEL_CALL_STARTED
+                && e.payload["presentation"] == "hidden"
+        })
+        .unwrap();
+    let verdict = review("accept", "reasoned", vec![], "")["review"].to_string();
+    answer(&mut kernel, old_verifier, text(&verdict));
+    answer(
+        &mut kernel,
+        latest_request(&before),
+        write("late-action", "must not execute"),
+    );
+    let late = settle(&mut kernel);
+    assert_eq!(asks(&late).len(), asks(&before).len());
+    assert!(replies(&late).is_empty());
+    assert!(!dir.path().join("answer.txt").exists());
     input(&mut kernel, "continue after checking the current state");
     let events = settle(&mut kernel);
     let next = asks(&events)[asks(&before).len()];

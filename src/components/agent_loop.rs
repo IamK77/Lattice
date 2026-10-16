@@ -9,7 +9,7 @@ use crate::kernel::host::{Component, Ctx};
 #[path = "minimal_loop_material.rs"]
 mod material_store;
 #[path = "minimal_loop_model.rs"]
-mod model_outcome;
+pub(super) mod model_outcome;
 #[path = "minimal_loop_recovery.rs"]
 mod recovery;
 
@@ -153,12 +153,19 @@ impl AgentLoop {
         engine
     }
 
-    fn finish_reply(&mut self, causes: &[&str], payload: Value, ctx: &mut Ctx) {
+    fn publish_reply(&mut self, causes: &[&str], payload: Value, ctx: &mut Ctx) {
+        if let Some(policy) = &mut self.reflexion {
+            policy.publishing(&payload, ctx);
+        }
         ctx.emit("out", EventDraft::new(ce::OUTPUT_REPLY, causes, payload));
         ctx.emit(
             "out",
             EventDraft::new(ce::TURN_COMPLETED, causes, json!({})),
         );
+    }
+
+    fn finish_reply(&mut self, causes: &[&str], payload: Value, ctx: &mut Ctx) {
+        self.publish_reply(causes, payload, ctx);
         self.work_inputs.clear();
         if !self.unseen_inputs.is_empty() {
             self.ask(causes, ctx);
@@ -418,18 +425,10 @@ impl Component for AgentLoop {
                     self.pending_calls.clear();
                     self.pending_unnamed = 0;
                     self.gathered.clear();
-                    ctx.emit(
-                        "out",
-                        EventDraft::new(
-                            ce::OUTPUT_REPLY,
-                            &[&event.id],
-                            json!({"text": Value::Null, "error": Value::Null,
-                                   "cancelled": true}),
-                        ),
-                    );
-                    ctx.emit(
-                        "out",
-                        EventDraft::new(ce::TURN_COMPLETED, &[&event.id], json!({})),
+                    self.publish_reply(
+                        &[&event.id],
+                        json!({"text": Value::Null, "error": Value::Null, "cancelled": true}),
+                        ctx,
                     );
                     return;
                 }

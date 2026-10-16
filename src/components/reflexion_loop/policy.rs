@@ -7,6 +7,9 @@ use super::DECISION;
 use crate::components::model_common;
 use crate::{core_events as ce, Ctx, EventDraft, EventEnvelope};
 
+#[path = "recovery.rs"]
+mod recovery;
+
 #[derive(Clone, Copy)]
 pub(crate) struct Limits {
     repairs: usize,
@@ -63,6 +66,7 @@ struct Reflection {
 #[serde(deny_unknown_fields)]
 struct State {
     v: u32,
+    started: u64,
     phase: Phase,
     steps: usize,
     repairs: usize,
@@ -70,13 +74,13 @@ struct State {
     candidate: Option<String>,
     evidence: Vec<Evidence>,
     reflections: Vec<Reflection>,
-    last_reply: Option<String>,
 }
 
 impl Default for State {
     fn default() -> Self {
         Self {
-            v: 1,
+            v: 2,
+            started: 0,
             phase: Phase::Done,
             steps: 0,
             repairs: 0,
@@ -84,7 +88,6 @@ impl Default for State {
             candidate: None,
             evidence: vec![],
             reflections: vec![],
-            last_reply: None,
         }
     }
 }
@@ -125,6 +128,8 @@ pub(crate) struct Policy {
     limits: Result<Limits, String>,
     state: State,
     resumed: bool,
+    last_delivery: Option<Value>,
+    delivery_after: Option<u64>,
 }
 
 impl Policy {
@@ -133,36 +138,16 @@ impl Policy {
             limits: Limits::parse(config),
             state: State::default(),
             resumed: false,
+            last_delivery: None,
+            delivery_after: None,
         }
-    }
-
-    pub(crate) fn restore(&mut self, ctx: &Ctx) -> Result<(), String> {
-        if let Some(event) = ctx
-            .log()
-            .find_back(|e| e.source == ctx.source() && e.event_type == DECISION)
-            .map_err(|e| e.to_string())?
-        {
-            self.state = serde_json::from_value(event.payload["state"].clone())
-                .map_err(|e| format!("invalid recorded Reflexion state: {e}"))?;
-            if self.state.v != 1 {
-                return Err("unsupported Reflexion state version".into());
-            }
-            // Retain feedback, never a pending call or permission to execute.
-            self.resumed = self.state.phase != Phase::Done;
-            self.state.candidate = None;
-            if self.resumed {
-                self.state.phase = Phase::Execute;
-            }
-        }
-        Ok(())
     }
 
     pub(crate) fn input(&mut self, event: &EventEnvelope) {
         if self.state.phase == Phase::Done {
-            let last_reply = self.state.last_reply.take();
             self.state = State {
                 phase: Phase::Execute,
-                last_reply,
+                started: event.seq,
                 ..State::default()
             };
         }
@@ -221,13 +206,23 @@ impl Policy {
         ctx: &mut Ctx,
     ) -> Result<(), String> {
         if self.state.phase == Phase::Done {
-            let last_reply = self.state.last_reply.take();
+            let mut started = None;
+            for input in payload["workInputs"].as_array().into_iter().flatten() {
+                let id = input.as_str().ok_or("invalid workflow input identity")?;
+                let header = ctx
+                    .log()
+                    .header(id)
+                    .map_err(|e| e.to_string())?
+                    .ok_or("workflow input is missing from the ledger")?;
+                started = Some(started.map_or(header.seq, |seq: u64| seq.min(header.seq)));
+            }
             self.state = State {
                 phase: Phase::Execute,
-                last_reply,
+                started: started.ok_or("new workflow has no recorded input")?,
                 ..State::default()
             };
         }
+        self.refresh_delivery(ctx)?;
         let limits = *self.limits.as_ref().map_err(Clone::clone)?;
         if self.state.steps >= limits.steps {
             self.state.phase = Phase::Done;
@@ -244,10 +239,22 @@ impl Policy {
         self.state.steps += 1;
         let verifying = self.state.phase == Phase::Verify;
         let instruction = if verifying {
+            let candidate_id = self
+                .state
+                .candidate
+                .as_deref()
+                .ok_or("verification has no candidate")?;
+            let candidate = ctx
+                .log()
+                .get(candidate_id)
+                .map_err(|e| e.to_string())?
+                .ok_or("candidate is missing from the ledger")?;
             format!(
                 "You are verifying a private candidate, not writing a user reply. Evaluate it against ALL \
-                 current user requirements and the actual recorded results. Candidate event: {}. \
-                 Available evidence: {}. Tool success alone does not prove the requirement was met: inspect \
+                 current user requirements and the actual recorded results. Candidate event: {}. Candidate text: {}. \
+                 Available evidence: {}. An inventory entry is not the result body. If compression removed \
+                 the needed detail, request new focused evidence; never approve from an id alone. \
+                 Tool success alone does not prove the requirement was met: inspect \
                  the result, test failures, exit codes and outstanding background work. A waiting receipt \
                  proves only submission, not completion. Cite only applicable event ids from this inventory. \
                  For claims about performed work, accept only with observed evidence. For a pure explanation \
@@ -257,7 +264,7 @@ impl Policy {
                  Return ONLY one JSON object with exactly these fields: \
                  {{\"verdict\":\"accept|revise|stop\",\"basis\":\"observed|reasoned|unverified\",\"evidence\":[\"event id\"],\"reflection\":\"actionable diagnosis and changed approach\",\"message\":\"honest user-facing explanation when stopping, in the user's language\"}}. \
                  Use stop for unresolved blockers or permission refusal. You have no tools in this phase.",
-                self.state.candidate.as_deref().unwrap_or_default(), serde_json::to_string(&self.state.evidence).unwrap())
+                candidate_id, candidate.payload["text"], serde_json::to_string(&self.state.evidence).unwrap())
         } else {
             format!(
                 "Execute the user's request from the ACTUAL current state. Establish concrete completion \
@@ -265,9 +272,9 @@ impl Policy {
                  results) before claiming success. Use the assembled tools and normal authorization. \
                  Do not replay old tool requests, bypass refusals, or infer that interrupted work had no effect. \
                  Your text-only answer is a private candidate which will be checked before delivery. \
-                 Internal verification JSON in history was not sent to the user. The last delivered answer \
-                 came from event {:?}. Retained reflection: {}. {}",
-                self.state.last_reply, serde_json::to_string(&self.state.reflections).unwrap(),
+                 Private candidates and internal verification JSON were not sent to the user. \
+                 Last published reply: {}. Retained reflection: {}. {}",
+                serde_json::to_string(&self.last_delivery).unwrap(), serde_json::to_string(&self.state.reflections).unwrap(),
                 if self.resumed { "This stream was reopened. Inspect the current state before deciding further actions; restoration did not execute previous work." } else { "" })
         };
         let parts = payload["input"]["parts"]
@@ -297,7 +304,6 @@ impl Policy {
     fn stop(&mut self, event: &EventEnvelope, message: &str, ctx: &mut Ctx) -> Outcome {
         self.state.phase = Phase::Done;
         self.state.candidate = None;
-        self.state.last_reply = Some(event.id.clone());
         self.record("stopped", message, &[&event.id], ctx);
         Outcome::Reply {
             causes: vec![event.id.clone()],
@@ -416,7 +422,6 @@ impl Policy {
                     .map_err(|e| e.to_string())?
                     .ok_or("candidate is missing from the ledger")?;
                 self.state.phase = Phase::Done;
-                self.state.last_reply = Some(id.clone());
                 self.record(
                     "accepted",
                     "The candidate was accepted with an explicit evidence basis",
