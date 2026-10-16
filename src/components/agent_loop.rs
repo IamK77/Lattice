@@ -153,9 +153,9 @@ impl AgentLoop {
         engine
     }
 
-    fn publish_reply(&mut self, causes: &[&str], payload: Value, ctx: &mut Ctx) {
+    fn publish_reply(&mut self, causes: &[&str], mut payload: Value, ctx: &mut Ctx) {
         if let Some(policy) = &mut self.reflexion {
-            policy.publishing(&payload, ctx);
+            policy.publishing(&mut payload, ctx);
         }
         ctx.emit("out", EventDraft::new(ce::OUTPUT_REPLY, causes, payload));
         ctx.emit(
@@ -489,6 +489,9 @@ impl Component for AgentLoop {
                         self.work_inputs.clear();
                         ctx.emit("state", EventDraft::new(WAITING, &causes, json!({}))
                             .with_reason("Only waiting receipts arrived; yield until new input instead of polling"));
+                        if let Some(policy) = &mut self.reflexion {
+                            policy.waiting(&causes, ctx);
+                        }
                     } else {
                         self.ask(&causes, ctx);
                     }

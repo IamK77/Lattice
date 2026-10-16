@@ -42,6 +42,7 @@ impl Limits {
 enum Phase {
     Execute,
     Verify,
+    Waiting,
     #[default]
     Done,
 }
@@ -143,13 +144,28 @@ impl Policy {
         }
     }
 
+    pub(crate) fn waiting(&mut self, causes: &[&str], ctx: &mut Ctx) {
+        self.state.phase = Phase::Waiting;
+        self.record(
+            "waiting",
+            "Only submission receipts arrived; await new input without replenishing the budget",
+            causes,
+            ctx,
+        );
+    }
+
     pub(crate) fn input(&mut self, event: &EventEnvelope) {
-        if self.state.phase == Phase::Done {
+        if self.state.phase == Phase::Done
+            || (self.state.phase == Phase::Waiting && event.event_type == ce::USER_MESSAGE)
+        {
             self.state = State {
                 phase: Phase::Execute,
                 started: event.seq,
                 ..State::default()
             };
+        }
+        if self.state.phase == Phase::Waiting {
+            self.state.phase = Phase::Execute;
         }
         // A person's explicit follow-up starts a fresh allowance. Background
         // wakes do not replenish the budget of an unfinished task.
@@ -174,6 +190,26 @@ impl Policy {
             status: event.payload["status"].as_str().unwrap_or("unknown").into(),
             usable: event.payload["status"] == "ok" && event.payload["continuation"] != "wait",
         });
+    }
+
+    fn observe_native(&mut self, event: &EventEnvelope) -> bool {
+        let Some(results) = event.payload.get("nativeToolResults") else {
+            return false;
+        };
+        if results.as_array().is_some_and(Vec::is_empty) {
+            return false;
+        }
+        let usable = results
+            .as_array()
+            .is_some_and(|results| results.iter().all(|result| result["status"] == "ok"));
+        self.state.tool_calls += results.as_array().map_or(1, Vec::len);
+        self.state.evidence.push(Evidence {
+            event: event.id.clone(),
+            kind: "native_tool".into(),
+            status: if usable { "ok" } else { "unverified" }.into(),
+            usable,
+        });
+        true
     }
 
     fn record(&self, action: &str, reason: &str, causes: &[&str], ctx: &mut Ctx) {
@@ -335,6 +371,11 @@ impl Policy {
                     "text":null,"error":event.payload["error"],"cancelled":event.payload["status"] == "cancelled"
                 }),
             });
+        }
+        let native_work = self.observe_native(event);
+        if native_work && self.state.phase == Phase::Verify {
+            return Ok(self.stop(event,
+                "The verifier reported native actions despite toolChoice none; their effects were not undone", ctx));
         }
         let has_tools = event.payload["toolCalls"]
             .as_array()

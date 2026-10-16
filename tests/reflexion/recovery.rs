@@ -28,7 +28,7 @@ fn completed_work() -> Vec<EventEnvelope> {
     events
 }
 
-fn prefix(path: &Path, events: &[EventEnvelope]) {
+pub(super) fn prefix(path: &Path, events: &[EventEnvelope]) {
     let mut text = String::new();
     for event in events {
         text.push_str(&serde_json::to_string(event).unwrap());

@@ -12,6 +12,14 @@ use serde_json::{json, Value};
 
 #[path = "reflexion/assembly.rs"]
 mod assembly;
+#[path = "support/command_gate.rs"]
+mod command_gate;
+#[path = "reflexion/context.rs"]
+mod context;
+#[path = "reflexion/lifecycle.rs"]
+mod lifecycle;
+#[path = "reflexion/native.rs"]
+mod native;
 #[path = "reflexion/recovery.rs"]
 mod recovery;
 
@@ -27,12 +35,36 @@ impl Component for Model {
         if outcome.is_null() {
             return;
         } // controlled in-flight request, no sleep
+        if let Some(message) = outcome["fail"].as_str() {
+            ctx.fail(
+                "controlled model failure",
+                message,
+                std::slice::from_ref(&request.id),
+            );
+            return;
+        }
         if let Some(verdict) = outcome.get_mut("review") {
             for evidence in verdict["evidence"].as_array_mut().unwrap() {
                 if evidence == "$last" {
                     let event = ctx
                         .log()
                         .find_back(|e| e.event_type == ce::TOOL_EXEC_COMPLETED)
+                        .unwrap()
+                        .unwrap();
+                    *evidence = json!(event.id);
+                } else if evidence == "$candidate" {
+                    let event = ctx
+                        .log()
+                        .find_back(|e| {
+                            e.source == "model" && e.event_type == ce::MODEL_CALL_COMPLETED
+                        })
+                        .unwrap()
+                        .unwrap();
+                    *evidence = json!(event.id);
+                } else if evidence == "$wake" {
+                    let event = ctx
+                        .log()
+                        .find_back(|e| e.event_type == ce::WAKE)
                         .unwrap()
                         .unwrap();
                     *evidence = json!(event.id);
@@ -70,13 +102,27 @@ fn config(dir: &Path) -> PresetConfig {
 }
 
 fn start(dir: &Path, ledger: Option<&Path>, outcomes: Vec<Value>, limits: Value) -> Kernel {
+    start_with(dir, ledger, outcomes, limits, json!({}))
+}
+
+fn start_with(
+    dir: &Path,
+    ledger: Option<&Path>,
+    outcomes: Vec<Value>,
+    limits: Value,
+    configs: Value,
+) -> Kernel {
     let (registry, mut factories, mut assembly) = preset::standard(&config(dir)).unwrap();
     factories.insert(
         scripted_model::NAME.into(),
-        Box::new(move |_| {
-            Box::new(Model {
-                outcomes: outcomes.clone().into(),
-            })
+        Box::new(move |config| -> Box<dyn Component> {
+            if config.is_some_and(|c| c["reflexionTestMain"] == true) {
+                Box::new(Model {
+                    outcomes: outcomes.clone().into(),
+                })
+            } else {
+                Box::new(scripted_model::ScriptedModel::from_config(config))
+            }
         }),
     );
     let loop_instance = assembly.instances.get_mut("loop").unwrap();
@@ -84,7 +130,24 @@ fn start(dir: &Path, ledger: Option<&Path>, outcomes: Vec<Value>, limits: Value)
     loop_instance.config = Some(limits);
     assembly.instances.get_mut("trust").unwrap().config =
         Some(json!({"stance":"ask","grants":dir.join("grants.json")}));
-    Kernel::start(
+    assembly
+        .instances
+        .get_mut("model")
+        .unwrap()
+        .config
+        .get_or_insert(json!({}))["reflexionTestMain"] = json!(true);
+    for (name, config) in configs.as_object().unwrap() {
+        assembly
+            .instances
+            .get_mut(name)
+            .unwrap()
+            .config
+            .get_or_insert(json!({}))
+            .as_object_mut()
+            .unwrap()
+            .extend(config.as_object().unwrap().clone());
+    }
+    let mut kernel = Kernel::start(
         &assembly,
         &registry,
         &mut factories,
@@ -94,7 +157,9 @@ fn start(dir: &Path, ledger: Option<&Path>, outcomes: Vec<Value>, limits: Value)
             ..KernelOptions::default()
         },
     )
-    .unwrap()
+    .unwrap();
+    kernel.adopt_factories(factories);
+    kernel
 }
 
 fn settle(kernel: &mut Kernel) -> Vec<EventEnvelope> {

@@ -63,9 +63,11 @@ impl Policy {
                 .as_ref()
                 .is_none_or(|reply| reply.seq <= header.seq);
         if self.resumed {
+            if self.state.phase != Phase::Waiting {
+                self.state.phase = Phase::Execute;
+            }
             self.restore_observations(ctx, header.seq)
                 .map_err(|e| e.to_string())?;
-            self.state.phase = Phase::Execute;
         }
         self.state.candidate = None;
         Ok(())
@@ -111,7 +113,17 @@ impl Policy {
                         self.tool(&required(reader, &header.id)?);
                     }
                 }
-                if header.event_type == ce::WAKE {
+                if header.seq > checkpoint
+                    && header.source == ctx.source()
+                    && header.event_type == crate::components::minimal_loop::WAITING
+                {
+                    self.state.phase = Phase::Waiting;
+                }
+                if header.seq > checkpoint
+                    && matches!(header.event_type.as_str(), ce::USER_MESSAGE | ce::WAKE)
+                {
+                    self.input(&required(reader, &header.id)?);
+                } else if header.event_type == ce::WAKE {
                     let event = required(reader, &header.id)?;
                     self.state.evidence.push(Evidence {
                         event: event.id,
@@ -119,10 +131,6 @@ impl Policy {
                         status: "reported".into(),
                         usable: true,
                     });
-                }
-                if header.seq > checkpoint && header.event_type == ce::USER_MESSAGE {
-                    self.state.steps = 0;
-                    self.state.repairs = 0;
                 }
                 if header.event_type != ce::MODEL_CALL_COMPLETED || !accepted {
                     continue;
@@ -141,11 +149,17 @@ impl Policy {
                 if event.payload["status"] != "ok" {
                     continue;
                 }
+                let native_work = self.observe_native(&event);
                 let was_verifying = header.causes.iter().any(|id| verifying.contains(id));
                 if !was_verifying {
                     self.state.tool_calls +=
                         event.payload["toolCalls"].as_array().map_or(0, Vec::len);
-                } else if header.seq > checkpoint {
+                } else if header.seq > checkpoint
+                    && !native_work
+                    && event.payload["toolCalls"]
+                        .as_array()
+                        .is_none_or(Vec::is_empty)
+                {
                     // Feedback may be committed just before its policy decision.
                     // Retain the observation, never replay the proposed repair.
                     if let Some(verdict) = event.payload["text"]
@@ -172,7 +186,10 @@ impl Policy {
         })
     }
 
-    pub(crate) fn publishing(&mut self, payload: &Value, ctx: &Ctx) {
+    pub(crate) fn publishing(&mut self, payload: &mut Value, ctx: &Ctx) {
+        if payload.get("verification").is_none() {
+            payload["verification"] = json!({"basis":"unverified"});
+        }
         // The engine buffers the reply BEFORE any follow-up request. That
         // request can include its exact text even before the reply has an id.
         self.last_delivery = Some(json!({"event":null,"payload":payload}));

@@ -140,6 +140,7 @@ pub fn completed(response: &Value) -> Result<Value, String> {
         .ok_or("Responses output is not an array")?;
     let mut text = String::new();
     let mut calls = Vec::new();
+    let mut native_results = Vec::new();
     let mut reasoning = Vec::new();
     let mut citations = Vec::new();
     for item in output {
@@ -221,6 +222,16 @@ pub fn completed(response: &Value) -> Result<Value, String> {
             }
             _ => return Err("unsupported Responses output item".into()),
         }
+        if let Some(kind @ ("web_search_call" | "image_generation_call")) = item["type"].as_str() {
+            // Language-neutral observations for workflow policies. These are
+            // already-performed hosted actions, never local execution requests.
+            native_results.push(json!({
+                "tool":kind.trim_end_matches("_call"),
+                "status":match item["status"].as_str() {
+                    Some("completed") => "ok", Some("failed") => "error", _ => "unknown"
+                }
+            }));
+        }
     }
     for item in output
         .iter()
@@ -239,6 +250,9 @@ pub fn completed(response: &Value) -> Result<Value, String> {
     let mut result = json!({"status":"ok", "text":text,
         "stopReason": if response["status"] == "incomplete" {"length"} else if calls.is_empty() {"stop"} else {"tool_calls"},
         "toolCalls":calls, "reasoning":reasoning, "responsesOutput":output});
+    if !native_results.is_empty() {
+        result["nativeToolResults"] = json!(native_results);
+    }
     if let Some(usage) = response.get("usage").filter(|v| !v.is_null()) {
         result["usage"] = usage.clone();
     }
