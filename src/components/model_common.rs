@@ -294,6 +294,11 @@ pub fn wake_text(payload: &Value) -> String {
     out
 }
 
+/// Preserve the complete public payload, including failures without text.
+pub(crate) fn published_reply_text(payload: &Value) -> String {
+    format!("Published reply to the user (not private model output):\n{payload}")
+}
+
 /// The call ids the material actually ANSWERS: every tool result inside it.
 ///
 /// A tool call with no result here must not be replayed as if it had happened.

@@ -129,8 +129,6 @@ pub(crate) struct Policy {
     limits: Result<Limits, String>,
     state: State,
     resumed: bool,
-    last_delivery: Option<Value>,
-    delivery_after: Option<u64>,
 }
 
 impl Policy {
@@ -139,8 +137,12 @@ impl Policy {
             limits: Limits::parse(config),
             state: State::default(),
             resumed: false,
-            last_delivery: None,
-            delivery_after: None,
+        }
+    }
+
+    pub(crate) fn publishing(&self, payload: &mut Value) {
+        if payload.get("verification").is_none() {
+            payload["verification"] = json!({"basis":"unverified"});
         }
     }
 
@@ -258,7 +260,6 @@ impl Policy {
                 ..State::default()
             };
         }
-        self.refresh_delivery(ctx)?;
         let limits = *self.limits.as_ref().map_err(Clone::clone)?;
         if self.state.steps >= limits.steps {
             self.state.phase = Phase::Done;
@@ -309,8 +310,8 @@ impl Policy {
                  Do not replay old tool requests, bypass refusals, or infer that interrupted work had no effect. \
                  Your text-only answer is a private candidate which will be checked before delivery. \
                  Private candidates and internal verification JSON were not sent to the user. \
-                 Last published reply: {}. Retained reflection: {}. {}",
-                serde_json::to_string(&self.last_delivery).unwrap(), serde_json::to_string(&self.state.reflections).unwrap(),
+                 Published reply records identify actual public responses. Retained reflection: {}. {}",
+                serde_json::to_string(&self.state.reflections).unwrap(),
                 if self.resumed { "This stream was reopened. Inspect the current state before deciding further actions; restoration did not execute previous work." } else { "" })
         };
         let parts = payload["input"]["parts"]

@@ -31,6 +31,7 @@ mod tests;
 pub(super) struct Material {
     pub parts: material_store::Store,
     models: ModelOutcomes,
+    include_replies: bool,
 }
 
 #[derive(Default, serde::Serialize, serde::Deserialize)]
@@ -38,6 +39,8 @@ pub(super) struct Material {
 struct Checkpoint {
     parts: material_store::State,
     models: ModelOutcomes,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    include_replies: bool,
 }
 
 impl Material {
@@ -54,14 +57,17 @@ impl Material {
         {
             return Ok(());
         }
-        if !matches!(
+        let is_material = matches!(
             header.event_type.as_str(),
             ce::USER_MESSAGE
                 | ce::WAKE
                 | ce::MODEL_CALL_COMPLETED
                 | ce::TOOL_EXEC_COMPLETED
                 | ce::INTERRUPTED
-        ) {
+        ) || (self.include_replies
+            && header.event_type == ce::OUTPUT_REPLY
+            && header.source == self.models.owner());
+        if !is_material {
             return Ok(());
         }
         self.supersede(header)?;
@@ -94,6 +100,9 @@ impl AgentLoop {
                 self.parts.supersede(&event.causes)?;
             }
             self.material_base = Some(event.seq.saturating_sub(1));
+            if let Some(publications) = &mut self.publications {
+                publications.through = event.seq.saturating_sub(1);
+            }
             self.rebuilt = true;
         } else if self
             .material_source
@@ -122,22 +131,22 @@ impl AgentLoop {
         owner: &str,
     ) -> io::Result<()> {
         let key = checkpoint_key(owner);
+        let include_replies = self.publications.is_some();
         let cold_start = self
             .material_source
             .as_ref()
             .is_none_or(|source| !source.matches(reader))
-            || self.material.models.owner() != owner;
+            || self.material.models.owner() != owner
+            || self.material.include_replies != include_replies;
         if cold_start {
             let mut checkpoint = reader.load_checkpoint::<Checkpoint>(&key, VERSION, through)?;
-            if checkpoint
-                .state
-                .as_ref()
-                .is_some_and(|state| state.models.owner() != owner)
-            {
-                // A cache is an acceleration, never authority over ownership.
+            if checkpoint.state.as_ref().is_some_and(|state| {
+                state.models.owner() != owner || state.include_replies != include_replies
+            }) {
+                // A cache is an acceleration, never authority over ownership or mode.
                 checkpoint.state = None;
                 checkpoint.through = 0;
-                eprintln!("slow recovery for {key}: checkpoint owner mismatch");
+                eprintln!("slow recovery for {key}: checkpoint owner or material mode mismatch");
             }
             if let Some(reason) = checkpoint.cold_reason {
                 if reader.path().is_some() {
@@ -147,12 +156,14 @@ impl AgentLoop {
             let state = checkpoint.state.unwrap_or_else(|| Checkpoint {
                 parts: Default::default(),
                 models: ModelOutcomes::new(owner),
+                include_replies,
             });
             match material_store::Store::open(reader, state.parts) {
                 Ok(parts) => {
                     self.material = Material {
                         parts,
                         models: state.models,
+                        include_replies,
                     };
                     self.material_through = checkpoint.through;
                     self.material_saved = checkpoint.through;
@@ -162,6 +173,7 @@ impl AgentLoop {
                     self.material = Material {
                         parts: material_store::Store::open(reader, Default::default())?,
                         models: ModelOutcomes::new(owner),
+                        include_replies,
                     };
                     self.material_through = 0;
                     self.material_saved = 0;
@@ -183,6 +195,7 @@ impl AgentLoop {
             self.material = Material {
                 parts: material_store::Store::open(reader, Default::default())?,
                 models: ModelOutcomes::new(owner),
+                include_replies,
             };
             self.material_through = 0;
             self.material_saved = 0;
@@ -201,6 +214,7 @@ impl AgentLoop {
                     &Checkpoint {
                         parts,
                         models: self.material.models.clone(),
+                        include_replies,
                     },
                 )
             }) {
@@ -231,6 +245,7 @@ impl AgentLoop {
         let mut seed = Material {
             parts: material_store::Store::open(reader, Default::default())?,
             models: ModelOutcomes::new(self.material.models.owner()),
+            include_replies: self.publications.is_some(),
         };
         seed.advance(reader, 1, base)?;
         // Forking published this exact prefix before adding the first delivery.

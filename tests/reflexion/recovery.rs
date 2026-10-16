@@ -117,23 +117,27 @@ fn crash_prefixes_recover_tail_facts_feedback_and_only_actually_published_replie
                 "case {case}: feedback is a recorded observation even before the next decision"
             );
         }
-        let prompt = asks(&continued).last().unwrap().payload["input"]["parts"]
-            .as_array()
-            .unwrap()
-            .last()
-            .unwrap()["inline"]["content"]
-            .as_str()
-            .unwrap()
-            .to_owned();
+        let request = *asks(&continued).last().unwrap();
+        let parts = request.payload["input"]["parts"].as_array().unwrap();
+        let public: Vec<_> = parts
+            .iter()
+            .filter_map(|part| part["event"].as_str())
+            .filter(|id| {
+                kernel.log().reader().get(id).unwrap().unwrap().event_type == ce::OUTPUT_REPLY
+            })
+            .collect();
         if case == 4 {
-            assert!(
-                prompt.contains("corrected candidate") && prompt.contains(&events[cut].id),
-                "actual delivery must survive as model-visible context: {prompt}"
-            );
+            assert_eq!(public, vec![events[cut].id.as_str()]);
+            for messages in published::dialects(&kernel, parts) {
+                assert!(
+                    published::content(&messages).contains(&events[cut].payload.to_string()),
+                    "actual delivery must survive as model-visible context"
+                );
+            }
         } else {
             assert!(
-                prompt.contains("Last published reply: null"),
-                "private candidates must not be described as published: {prompt}"
+                public.is_empty(),
+                "private candidates must not be described as published"
             );
         }
         kernel.shutdown();
@@ -196,19 +200,16 @@ fn next_turn_sees_the_exact_published_stop_message_not_the_private_verdict() {
     assert!(visible.starts_with("Completion was not verified."));
     input(&mut kernel, "Explain your last message");
     let after = settle(&mut kernel);
-    let prompt = asks(&after).last().unwrap().payload["input"]["parts"]
-        .as_array()
-        .unwrap()
-        .last()
-        .unwrap()["inline"]["content"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    assert!(prompt.contains(&reply.id));
-    assert!(
-        prompt.contains(&serde_json::to_string(visible).unwrap()),
-        "the exact public text belongs in context: {prompt}"
-    );
+    let request = *asks(&after).last().unwrap();
+    let parts = request.payload["input"]["parts"].as_array().unwrap();
+    assert_eq!(parts.iter().filter(|p| p["event"] == reply.id).count(), 1);
+    for messages in published::dialects(&kernel, parts) {
+        let text = published::content(&messages);
+        assert!(
+            text.contains(&serde_json::to_string(visible).unwrap()),
+            "the exact public text belongs in context: {text}"
+        );
+    }
     kernel.shutdown();
 }
 
@@ -235,16 +236,14 @@ fn v1_state_upgrades_without_trusting_its_candidate_as_a_delivered_reply() {
     input(&mut kernel, "Continue");
     let after = settle(&mut kernel);
     assert_eq!(last_state(&after)["v"], 2);
-    let prompt = asks(&after).last().unwrap().payload["input"]["parts"]
-        .as_array()
-        .unwrap()
-        .last()
-        .unwrap()["inline"]["content"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    assert!(prompt.contains(&reply_id));
-    assert!(!prompt.contains("not-a-public-reply"));
+    let request = *asks(&after).last().unwrap();
+    let parts = request.payload["input"]["parts"].as_array().unwrap();
+    assert_eq!(parts.iter().filter(|p| p["event"] == reply_id).count(), 1);
+    for messages in published::dialects(&kernel, parts) {
+        let text = published::content(&messages);
+        assert!(text.contains(&replies(&events)[0].payload.to_string()));
+        assert!(!text.contains("not-a-public-reply"));
+    }
     kernel.shutdown();
 }
 

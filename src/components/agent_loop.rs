@@ -10,6 +10,8 @@ use crate::kernel::host::{Component, Ctx};
 mod material_store;
 #[path = "minimal_loop_model.rs"]
 pub(super) mod model_outcome;
+#[path = "agent_loop_publications.rs"]
+mod publications;
 #[path = "minimal_loop_recovery.rs"]
 mod recovery;
 
@@ -112,6 +114,7 @@ pub struct AgentLoop {
     /// the ledger is its natural backing store).
     rebuilt: bool,
     reflexion: Option<super::reflexion_loop::Policy>,
+    publications: Option<publications::Publications>,
 }
 
 impl AgentLoop {
@@ -144,18 +147,23 @@ impl AgentLoop {
             work_inputs: Vec::new(),
             rebuilt: false,
             reflexion: None,
+            publications: None,
         }
     }
 
     pub(super) fn with_reflexion(config: Option<&Value>) -> Self {
         let mut engine = Self::from_config(config);
         engine.reflexion = Some(super::reflexion_loop::Policy::new(config));
+        engine.publications = Some(publications::Publications::default());
         engine
     }
 
     fn publish_reply(&mut self, causes: &[&str], mut payload: Value, ctx: &mut Ctx) {
-        if let Some(policy) = &mut self.reflexion {
-            policy.publishing(&mut payload, ctx);
+        if let Some(policy) = &self.reflexion {
+            policy.publishing(&mut payload);
+        }
+        if let Some(publications) = &mut self.publications {
+            publications.emitting(ctx.log().snapshot_end(), causes, &payload);
         }
         ctx.emit("out", EventDraft::new(ce::OUTPUT_REPLY, causes, payload));
         ctx.emit(
@@ -204,11 +212,7 @@ impl AgentLoop {
     }
 
     fn ask(&mut self, causes: &[&str], ctx: &mut Ctx) {
-        let input = match self.material_input().or_else(|error| {
-            eprintln!("slow recovery for live material: {error}");
-            self.repair_material_pages(ctx.log())?;
-            self.material_input()
-        }) {
+        let input = match self.request_material(ctx.log(), ctx.source()) {
             Ok(input) => input,
             Err(error) => {
                 let affected: Vec<String> = causes.iter().map(|id| (*id).to_string()).collect();

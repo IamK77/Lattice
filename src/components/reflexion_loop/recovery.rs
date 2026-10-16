@@ -11,8 +11,8 @@ impl Policy {
         let reader = ctx.log();
         let mut decision = None;
         let mut delivery = None;
-        // Search index headers, not every old event body. Load only the two
-        // selected records and the current unfinished work's observations.
+        // Search index headers, not every old event body. Load only the latest
+        // decision and the current unfinished work's observations.
         reader
             .scan_back_headers(|header, _| {
                 if header.source == ctx.source() {
@@ -26,10 +26,6 @@ impl Policy {
                 Ok((decision.is_some() && delivery.is_some()).then_some(()))
             })
             .map_err(|e| e.to_string())?;
-        if let Some(header) = &delivery {
-            let event = required(reader, &header.id).map_err(|e| e.to_string())?;
-            self.last_delivery = Some(json!({"event":event.id,"payload":event.payload}));
-        }
         let Some(header) = decision else {
             return Ok(());
         };
@@ -184,41 +180,6 @@ impl Policy {
             }
             Ok(())
         })
-    }
-
-    pub(crate) fn publishing(&mut self, payload: &mut Value, ctx: &Ctx) {
-        if payload.get("verification").is_none() {
-            payload["verification"] = json!({"basis":"unverified"});
-        }
-        // The engine buffers the reply BEFORE any follow-up request. That
-        // request can include its exact text even before the reply has an id.
-        self.last_delivery = Some(json!({"event":null,"payload":payload}));
-        self.delivery_after = Some(ctx.log().snapshot_end());
-    }
-
-    pub(super) fn refresh_delivery(&mut self, ctx: &Ctx) -> Result<(), String> {
-        let Some(after) = self.delivery_after else {
-            return Ok(());
-        };
-        let found = ctx
-            .log()
-            .scan_back_headers(|header, _| {
-                if header.seq <= after {
-                    return Ok(Some(None));
-                }
-                Ok(
-                    (header.source == ctx.source() && header.event_type == ce::OUTPUT_REPLY)
-                        .then(|| Some(header.id.clone())),
-                )
-            })
-            .map_err(|e| e.to_string())?
-            .flatten();
-        if let Some(id) = found {
-            let event = required(ctx.log(), &id).map_err(|e| e.to_string())?;
-            self.last_delivery = Some(json!({"event":event.id,"payload":event.payload}));
-            self.delivery_after = None;
-        }
-        Ok(())
     }
 }
 

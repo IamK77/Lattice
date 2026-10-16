@@ -596,6 +596,10 @@ pub(crate) fn materialize_with_reasoning(
                 "role": "user",
                 "content": crate::components::model_common::wake_text(&event.payload),
             })),
+            ce::OUTPUT_REPLY => messages.push(json!({
+                "role":"assistant",
+                "content":crate::components::model_common::published_reply_text(&event.payload),
+            })),
             ce::MODEL_CALL_COMPLETED => {
                 let text = event.payload["text"].as_str().unwrap_or_default();
                 let calls: Vec<Value> = event.payload["toolCalls"]

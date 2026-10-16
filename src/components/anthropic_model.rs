@@ -610,6 +610,10 @@ fn materialize_inner(
                 "content": [{"type": "text",
                     "text": crate::components::model_common::wake_text(&event.payload)}],
             })),
+            ce::OUTPUT_REPLY => messages.push(json!({
+                "role":"assistant",
+                "content":[{"type":"text","text":crate::components::model_common::published_reply_text(&event.payload)}],
+            })),
             ce::MODEL_CALL_COMPLETED => {
                 let mut content = Vec::new();
                 // Keep the legacy DeepSeek/custom-gateway empty-thinking rule

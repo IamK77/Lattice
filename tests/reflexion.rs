@@ -20,6 +20,8 @@ mod context;
 mod lifecycle;
 #[path = "reflexion/native.rs"]
 mod native;
+#[path = "reflexion/published.rs"]
+mod published;
 #[path = "reflexion/recovery.rs"]
 mod recovery;
 
@@ -206,7 +208,10 @@ fn latest_request(events: &[EventEnvelope]) -> &EventEnvelope {
         .find(|e| e.source == "ctx" && e.event_type == ce::MODEL_CALL_STARTED)
         .unwrap()
 }
-fn answer(kernel: &mut Kernel, request: &EventEnvelope, outcome: Value) {
+fn answer(kernel: &mut Kernel, request: &EventEnvelope, mut outcome: Value) {
+    if let Some(mode) = request.payload.get("presentation") {
+        outcome["presentation"] = mode.clone();
+    }
     kernel.injector("model").emit(
         "result",
         EventDraft::new(ce::MODEL_CALL_COMPLETED, &[&request.id], outcome),
