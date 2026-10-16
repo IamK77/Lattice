@@ -44,6 +44,77 @@ fn with_observer(root: &std::path::Path) -> PresetConfig {
 }
 
 #[test]
+fn reopening_uses_the_current_loop_selection_not_the_original_assembly() {
+    crate::terminal_host::test_support::isolated(|| {
+        let root = tempfile::tempdir().unwrap();
+        let ledger = root.path().join("selection.ledger");
+        let mut cfg = config(root.path());
+        let verdict = json!({"verdict":"accept","basis":"reasoned","evidence":[],"reflection":"","message":""});
+        cfg.scripted = Some(
+            json!({"script":[{"status":"ok","text":"candidate"},{"status":"ok","text":verdict.to_string()}]}),
+        );
+        let mut document = preset::assembly_document(&cfg).unwrap();
+        document["assembly"]["instances"]["loop"]["component"] = json!("reflexion-loop");
+        let path = root.path().join("reflexion.json");
+        std::fs::write(&path, serde_json::to_vec(&document).unwrap()).unwrap();
+        let mut stream = None;
+        for reflexion in [false, true, false] {
+            cfg.assembly = reflexion.then(|| path.clone());
+            let (tx, rx) = std::sync::mpsc::channel();
+            let mut kernel = build(tx, &cfg, ledger.clone()).unwrap();
+            match &stream {
+                Some(original) => assert_eq!(kernel.log().stream(), original),
+                None => stream = Some(kernel.log().stream().to_owned()),
+            }
+            kernel.injector("ui").emit(
+                "user",
+                EventDraft::new(
+                    core_events::USER_MESSAGE,
+                    &[],
+                    json!({"text":"Explain without tools"}),
+                ),
+            );
+            kernel.run_until_quiescent().unwrap();
+            let events: Vec<_> = rx
+                .try_iter()
+                .filter_map(|event| match event {
+                    RenderEvent::Appended(event) => Some(event),
+                    _ => None,
+                })
+                .collect();
+            assert!(!events.iter().any(|e| e.event_type == core_events::ERROR
+                || e.event_type == core_events::COMPONENT_CRASHED));
+            assert_eq!(
+                events
+                    .iter()
+                    .any(|e| e.event_type == lattice::components::reflexion_loop::DECISION),
+                reflexion
+            );
+            assert_eq!(
+                events
+                    .iter()
+                    .filter(
+                        |e| e.source == "loop" && e.event_type == core_events::MODEL_CALL_STARTED
+                    )
+                    .count(),
+                if reflexion { 2 } else { 1 }
+            );
+            let replies: Vec<_> = events
+                .iter()
+                .filter(|e| e.event_type == core_events::OUTPUT_REPLY)
+                .collect();
+            assert_eq!(replies.len(), 1);
+            assert_eq!(replies[0].payload["text"], "candidate");
+            assert_eq!(
+                replies[0].payload["verification"]["basis"] == "reasoned",
+                reflexion
+            );
+            kernel.shutdown();
+        }
+    });
+}
+
+#[test]
 fn preview_keeps_order_tools_wires_and_overlay_provenance() {
     crate::terminal_host::test_support::isolated(|| {
         let root = tempfile::tempdir().unwrap();
