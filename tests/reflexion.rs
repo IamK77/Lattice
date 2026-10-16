@@ -10,6 +10,9 @@ use lattice::{
 };
 use serde_json::{json, Value};
 
+#[path = "reflexion/assembly.rs"]
+mod assembly;
+
 struct Model {
     outcomes: VecDeque<Value>,
 }
@@ -65,12 +68,7 @@ fn config(dir: &Path) -> PresetConfig {
 }
 
 fn start(dir: &Path, ledger: Option<&Path>, outcomes: Vec<Value>, limits: Value) -> Kernel {
-    let (mut registry, mut factories, mut assembly) = preset::standard(&config(dir)).unwrap();
-    registry.insert(rl::NAME.into(), rl::manifest());
-    factories.insert(
-        rl::NAME.into(),
-        Box::new(|c| Box::new(rl::ReflexionLoop::from_config(c))),
-    );
+    let (registry, mut factories, mut assembly) = preset::standard(&config(dir)).unwrap();
     factories.insert(
         scripted_model::NAME.into(),
         Box::new(move |_| {
@@ -186,6 +184,11 @@ fn real_tool_evidence_drives_repair_and_only_the_accepted_candidate_is_replied()
         .to_string()
         .contains("replace wrong with corrected"));
     assert_eq!(asks(&events)[2].payload["tools"], json!([]));
+    assert!(events
+        .iter()
+        .filter(|e| e.event_type == ce::MODEL_CALL_STARTED && e.payload["presentation"] == "hidden")
+        .all(|e| e.payload["toolChoice"] == "none"));
+    assert!(asks(&events)[0].payload.get("toolChoice").is_none());
     assert_eq!(asks(&events)[2].payload["presentation"], "hidden");
     assert_eq!(asks(&events)[0].payload["presentation"], "deferred");
     assert!(asks(&events)

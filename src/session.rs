@@ -1166,6 +1166,16 @@ pub fn render_line(event: &EventEnvelope) -> Option<(&'static str, String)> {
                 None
             }
         }
+        ce::MODEL_CALL_COMPLETED
+            if event.payload["presentation"] == "deferred"
+                && event.payload.get("purpose").is_none()
+                && event.payload["toolCalls"]
+                    .as_array()
+                    .is_some_and(|calls| !calls.is_empty()) =>
+        {
+            let text = event.payload["text"].as_str()?;
+            (!text.trim().is_empty()).then(|| ("agent", text.to_string()))
+        }
         ce::TOOL_EXEC_STARTED => Some((
             "tool",
             format!(

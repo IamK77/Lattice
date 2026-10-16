@@ -42,13 +42,13 @@ export const encode = {
 };
 
 /// The live reply text carried by a notice, or null when the notice is not
-/// reply text. Two things disqualify it: a `purpose` marks a background call
-/// (the condense model), and a `phase` marks thinking. Both would otherwise be
-/// pasted straight into the agent's answer.
+/// reply text. Background purposes, thinking phases and private presentation
+/// hints must not be pasted into the answer. Presentation does not change
+/// whether a call belongs to the conversation or counts toward usage.
 export function replyChunk(payload) {
   const p = payload ?? {};
   if (typeof p.chunk !== 'string') return null;
-  if (p.purpose != null || p.phase != null) return null;
+  if (p.purpose != null || p.phase != null || ['deferred', 'hidden'].includes(p.presentation)) return null;
   return p.chunk;
 }
 
@@ -70,6 +70,11 @@ export function renderLine(event) {
       if (p.error && typeof p.error.message === 'string')
         return { who: 'error', text: p.error.message };
       return null;
+    case 'core.model.call_completed':
+      // Defer tool-round commentary until its completion; candidates and
+      // hidden evaluators are never replies. The loop emits the final reply.
+      if (p.presentation !== 'deferred' || Object.hasOwn(p, 'purpose') || !Array.isArray(p.toolCalls) || !p.toolCalls.length) return null;
+      return typeof p.text === 'string' && p.text.trim() ? { who: 'agent', text: p.text } : null;
     case 'core.tool.exec_started':
       // `call` rides along so a gated assembly's two records of one request
       // (the loop's emission and the gate's forward) can be recognised as

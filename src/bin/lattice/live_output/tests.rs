@@ -16,6 +16,10 @@ fn notices_route_only_foreground_chunks_and_preserve_receipt_precedence() {
     let mut live = populated();
     for payload in [
         json!({"purpose":"condense","chunk":"hidden"}),
+        json!({"presentation":"deferred","chunk":"private candidate"}),
+        json!({"presentation":"hidden","chunk":"private verdict"}),
+        json!({"presentation":"deferred","phase":"reasoning","chunk":"private thought"}),
+        json!({"presentation":"hidden","phase":"reasoning","chunk":"private thought"}),
         json!({"purpose":null,"chunk":"hidden","note":"hidden"}),
         json!({"phase":null,"chunk":"hidden","note":"hidden"}),
         json!({"phase":"other","chunk":"hidden","note":"hidden"}),

@@ -116,10 +116,15 @@ impl ResponsesModel {
         )?;
         trace.checkpoint("material_temporaries_released");
         let tools = ctx.document(&event.payload["tools"])?;
+        let tools_enabled = model_common::tools_enabled_for_call(&event.payload);
         let mut body = responses_wire::request(
             self.config["model"].as_str().ok_or("missing model")?,
             input,
-            tools.as_array().map(Vec::as_slice).unwrap_or(&[]),
+            tools
+                .as_array()
+                .filter(|_| tools_enabled)
+                .map(Vec::as_slice)
+                .unwrap_or(&[]),
             self.config["maxTokens"].as_u64().unwrap_or(4096),
         );
         if event.payload.get("purpose").is_none() {
@@ -132,12 +137,14 @@ impl ResponsesModel {
             hash.update(event.stream.as_bytes());
             body["prompt_cache_key"] = json!(format!("{:x}", hash.finalize()));
         }
-        if self.config["nativeWebSearch"].as_bool() == Some(true)
+        if tools_enabled
+            && self.config["nativeWebSearch"].as_bool() == Some(true)
             && event.payload.get("purpose").is_none()
         {
             responses_wire::enable_web_search(&mut body);
         }
-        if self.config["nativeImageGeneration"].as_bool() == Some(true)
+        if tools_enabled
+            && self.config["nativeImageGeneration"].as_bool() == Some(true)
             && event.payload.get("purpose").is_none()
         {
             body["tools"]
@@ -376,6 +383,7 @@ impl Component for ResponsesModel {
                                 match value["type"].as_str() {
                                     Some("response.output_text.delta") => {
                                         let mut note = json!({"chunk":value["delta"]});
+                                        model_common::carry_presentation(&event.payload, &mut note);
                                         if let Some(purpose) = &purpose {
                                             note["purpose"] = purpose.clone();
                                         }
@@ -476,6 +484,7 @@ impl Component for ResponsesModel {
             ),
         );
         let mut result = result;
+        model_common::carry_presentation(&event.payload, &mut result);
         if let Some(purpose) = event.payload.get("purpose") {
             result["purpose"] = purpose.clone();
         }

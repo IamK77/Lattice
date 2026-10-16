@@ -34,6 +34,8 @@ mod chat_providers;
 mod compaction_history;
 #[path = "adapter_shell/partial_line.rs"]
 mod partial_line;
+#[path = "adapter_shell/presentation.rs"]
+mod presentation;
 #[path = "adapter_shell/sse_errors.rs"]
 mod sse_errors;
 
@@ -321,6 +323,23 @@ fn run_call_with_options(
     purpose: Option<&str>,
     options: KernelOptions,
 ) -> Value {
+    run_call_prepared(candidate, base_url, interrupt_when, options, |_, ask| {
+        if let Some(system) = ask_system {
+            ask["system"] = json!(system);
+        }
+        if let Some(purpose) = purpose {
+            ask["purpose"] = json!(purpose);
+        }
+    })
+}
+
+fn run_call_prepared(
+    candidate: Candidate,
+    base_url: &str,
+    interrupt_when: Option<mpsc::Receiver<()>>,
+    options: KernelOptions,
+    prepare: impl FnOnce(&mut Kernel, &mut Value),
+) -> Value {
     let name = candidate.manifest.name.clone();
     let registry: HashMap<String, ComponentManifest> = [
         ("shell-driver".to_string(), driver_manifest()),
@@ -397,12 +416,7 @@ fn run_call_with_options(
 
     let mut ask =
         json!({"model": "exam", "input": {"parts": parts, "fingerprint": fingerprint(&parts)}});
-    if let Some(system) = ask_system {
-        ask["system"] = json!(system);
-    }
-    if let Some(purpose) = purpose {
-        ask["purpose"] = json!(purpose);
-    }
+    prepare(&mut kernel, &mut ask);
     let before_request = kernel.log().reader().snapshot_end();
     injector.emit("req", EventDraft::new(ce::MODEL_CALL_STARTED, &[], ask));
     kernel.run_until_quiescent().unwrap();

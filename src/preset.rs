@@ -14,9 +14,9 @@ use serde_json::{json, Value};
 
 use crate::components::{
     anthropic_model, context_gate, environment, fs_tools, fs_watch, minimal_loop, net_tools,
-    openai_model, project_rules, responses_model, scripted_model, search_tools, shell_tools,
-    silent_ui, skill_library, subagent, timer_tools, tool_catalog, trust_policy, web_search,
-    workshop_sink,
+    openai_model, project_rules, reflexion_loop, responses_model, scripted_model, search_tools,
+    shell_tools, silent_ui, skill_library, subagent, timer_tools, tool_catalog, trust_policy,
+    web_search, workshop_sink,
 };
 use crate::{AssemblyManifest, ComponentInstance, ComponentManifest, Factory, Wire};
 
@@ -573,6 +573,7 @@ pub(crate) fn builtin_implementations(
         (project_rules::NAME, project_rules::manifest()),
         (tool_catalog::NAME, tool_catalog::manifest()),
         (minimal_loop::NAME, minimal_loop::manifest()),
+        (reflexion_loop::NAME, reflexion_loop::manifest()),
         (context_gate::NAME, context_gate::manifest()),
         // EVERY model adapter this build carries, not only the one starting
         // today. The registry is what this binary CAN assemble; the assembly
@@ -645,6 +646,10 @@ pub(crate) fn builtin_implementations(
     factories.insert(
         minimal_loop::NAME.to_string(),
         Box::new(|c| Box::new(minimal_loop::MinimalLoop::from_config(c))),
+    );
+    factories.insert(
+        reflexion_loop::NAME.to_string(),
+        Box::new(|c| Box::new(reflexion_loop::ReflexionLoop::from_config(c))),
     );
     factories.insert(
         context_gate::NAME.to_string(),
@@ -1059,6 +1064,12 @@ pub fn standard_at_depth(cfg: &PresetConfig, depth: u64) -> Result<StandardAssem
     }
 
     check_ask_has_an_answerer(&registry, &assembly)?;
+    for (name, instance) in &assembly.instances {
+        if instance.component == reflexion_loop::NAME {
+            reflexion_loop::validate_config(instance.config.as_ref())
+                .map_err(|problem| format!("instance {name}: {problem}"))?;
+        }
+    }
 
     Ok((registry, factories, assembly))
 }

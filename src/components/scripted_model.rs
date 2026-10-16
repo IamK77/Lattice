@@ -66,13 +66,14 @@ impl Component for ScriptedModel {
         if port != "request" {
             return; // a control interrupt is not a request — never consume script
         }
-        let payload = self.script.pop_front().unwrap_or_else(|| {
+        let mut payload = self.script.pop_front().unwrap_or_else(|| {
             json!({"status": "error", "error": {
                 "code": "script.exhausted",
                 "message": "script exhausted",
                 "blame": "request",
             }})
         });
+        super::model_common::carry_presentation(&event.payload, &mut payload);
         ctx.emit(
             "result",
             EventDraft::new(ce::MODEL_CALL_COMPLETED, &[&event.id], payload),

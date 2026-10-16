@@ -279,6 +279,7 @@ impl Policy {
         payload["presentation"] = json!(if verifying { "hidden" } else { "deferred" });
         if verifying {
             payload["tools"] = json!([]);
+            payload["toolChoice"] = json!("none");
         }
         self.record(
             if verifying { "verify" } else { "execute" },

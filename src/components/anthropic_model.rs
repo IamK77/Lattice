@@ -143,8 +143,10 @@ impl Component for AnthropicModel {
         if port != "request" {
             return; // "control" interrupts act through the cancellation token
         }
-        let done =
-            |payload: Value| EventDraft::new(ce::MODEL_CALL_COMPLETED, &[&event.id], payload);
+        let done = |mut payload: Value| {
+            crate::components::model_common::carry_presentation(&event.payload, &mut payload);
+            EventDraft::new(ce::MODEL_CALL_COMPLETED, &[&event.id], payload)
+        };
 
         let input = &event.payload["input"];
         let parts = input["parts"].as_array().cloned().unwrap_or_default();
@@ -215,7 +217,10 @@ impl Component for AnthropicModel {
             &self.rungs,
             system,
             messages,
-            carried.1.as_array(),
+            carried
+                .1
+                .as_array()
+                .filter(|_| super::model_common::tools_enabled_for_call(&event.payload)),
         );
         if let Some(note) = super::model_compat::messages_request(
             &self.base_url,
@@ -269,6 +274,7 @@ impl Component for AnthropicModel {
                                 };
                                 if let Some(fragment) = accumulator.apply(&data) {
                                     let mut note = fragment.note();
+                                    crate::components::model_common::carry_presentation(&event.payload, &mut note);
                                     if let Some(p) = &purpose {
                                         note["purpose"] = p.clone();
                                     }

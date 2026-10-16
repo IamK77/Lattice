@@ -706,12 +706,12 @@ pub fn ingest(entries: &mut Vec<Entry>, event: &EventEnvelope) -> bool {
         ce::MODEL_CALL_COMPLETED => {
             // A background call (the condenser) is not the conversation and
             // its thinking is nobody's business but its own.
-            if event.payload.get("purpose").is_some() {
+            if event.payload.get("purpose").is_some() || event.payload["presentation"] == "hidden" {
                 return false;
             }
             let mut shown = false;
             let thinking = ce::reasoning_text(&event.payload);
-            if !thinking.trim().is_empty() {
+            if event.payload["presentation"] != "deferred" && !thinking.trim().is_empty() {
                 entries.push(Entry::Thinking(ThinkingCard {
                     call: event.id.clone(),
                     lines: thinking.lines().map(str::to_string).collect(),
@@ -1091,6 +1091,42 @@ mod tests {
             origin: None,
             reason: None,
             payload,
+        }
+    }
+
+    #[test]
+    fn private_model_outputs_never_become_candidates_or_thinking_cards() {
+        for mode in ["deferred", "hidden"] {
+            let mut entries = Vec::new();
+            let mut completion = ev(
+                ce::MODEL_CALL_COMPLETED,
+                json!({
+                    "status":"ok", "text":"private candidate", "presentation":mode,
+                    "reasoning":[{"kind":"text","text":"private thought"}]
+                }),
+            );
+            assert!(!ingest(&mut entries, &completion));
+            assert!(entries.is_empty());
+            completion.payload["toolCalls"] = json!([{"id":"call","tool":"Read","arguments":{}}]);
+            completion.payload["text"] = json!("Inspecting the file");
+            assert_eq!(ingest(&mut entries, &completion), mode == "deferred");
+            assert_eq!(entries.len(), usize::from(mode == "deferred"));
+            assert!(entries
+                .iter()
+                .all(|entry| matches!(entry, Entry::Agent(text) if text == "Inspecting the file")));
+            assert_eq!(
+                crate::session::render_line(&completion).is_some(),
+                mode == "deferred"
+            );
+            let final_reply = ev(ce::OUTPUT_REPLY, json!({"text":"verified answer"}));
+            assert!(ingest(&mut entries, &final_reply));
+            assert!(
+                matches!(entries.last(), Some(Entry::Agent(text)) if text == "verified answer")
+            );
+            assert_eq!(
+                crate::session::render_line(&final_reply),
+                Some(("agent", "verified answer".into()))
+            );
         }
     }
 

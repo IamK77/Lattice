@@ -25,7 +25,9 @@ impl LiveOutput {
     /// A non-streaming notice remains the coordinator's input receipt. A chunk
     /// wins over a note even when its phase is unknown. Any purpose excludes it.
     pub fn notice<'a>(&mut self, payload: &'a Value) -> Option<&'a str> {
-        if payload.get("purpose").is_some() {
+        if payload.get("purpose").is_some()
+            || lattice::components::model_common::private_presentation(payload)
+        {
             return None;
         }
         if let Some(chunk) = payload["chunk"].as_str() {

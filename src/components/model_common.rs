@@ -7,6 +7,29 @@ use serde_json::{json, Value};
 use crate::kernel::log::LogReader;
 use sha2::{Digest, Sha256};
 
+/// Presentation is independent of purpose: deferred and hidden calls remain
+/// ordinary conversation work for material, context and usage accounting.
+pub fn private_presentation(payload: &Value) -> bool {
+    matches!(
+        payload["presentation"].as_str(),
+        Some("deferred" | "hidden")
+    )
+}
+
+/// Whether this call should advertise tools, including provider-native tools.
+/// This is a model instruction, never a replacement for runtime authorization.
+pub fn tools_enabled_for_call(request: &Value) -> bool {
+    request["toolChoice"] != "none"
+}
+
+/// Carry the display hint on every result and streaming fragment, including
+/// failed calls. Unknown hints retain normal presentation for compatibility.
+pub fn carry_presentation(request: &Value, output: &mut Value) {
+    if private_presentation(request) {
+        output["presentation"] = request["presentation"].clone();
+    }
+}
+
 /// Everything an error has to say, including what it is wrapping.
 ///
 /// Rust errors nest: the outer one names the operation, and WHY it failed
