@@ -300,7 +300,7 @@ impl Policy {
                  revise with a concrete way to obtain it. If denied, do not recommend a bypass. \
                  Return ONLY one JSON object with exactly these fields: \
                  {{\"verdict\":\"accept|revise|stop\",\"basis\":\"observed|reasoned|unverified\",\"evidence\":[\"event id\"],\"reflection\":\"actionable diagnosis and changed approach\",\"message\":\"honest user-facing explanation when stopping, in the user's language\"}}. \
-                 Use stop for unresolved blockers or permission refusal. You have no tools in this phase.",
+                 Use stop for unresolved blockers or permission refusal. Tool use is disabled in this phase.",
                 candidate_id, candidate.payload["text"], serde_json::to_string(&self.state.evidence).unwrap())
         } else {
             format!(
@@ -322,7 +322,7 @@ impl Policy {
         payload["input"]["fingerprint"] = json!(fingerprint);
         payload["presentation"] = json!(if verifying { "hidden" } else { "deferred" });
         if verifying {
-            payload["tools"] = json!([]);
+            // Keep definitions stable for prefix reuse; prohibit calls instead.
             payload["toolChoice"] = json!("none");
         }
         self.record(

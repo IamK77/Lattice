@@ -225,11 +225,11 @@ impl Component for OpenAiModel {
             &self.rungs,
             system,
             messages,
-            carried
-                .1
-                .as_array()
-                .filter(|_| super::model_common::tools_enabled_for_call(&event.payload)),
+            carried.1.as_array(),
         );
+        if !super::model_common::tools_enabled_for_call(&event.payload) {
+            body["tool_choice"] = json!("none");
+        }
         if let Some(note) = extensions::configure_thinking(
             &mut body,
             &self.base_url,

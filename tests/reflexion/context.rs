@@ -50,7 +50,9 @@ fn manual_compaction_preserves_phase_constraints_and_real_published_context() {
     let events = settle(&mut kernel);
     let request = latest_request(&events);
     assert_eq!(request.payload["presentation"], "hidden");
-    assert_eq!(request.payload["tools"], json!([]));
+    let original_tools = &latest_request(&first).payload["tools"];
+    assert!(!original_tools.is_null() && original_tools != &json!([]));
+    assert_eq!(&request.payload["tools"], original_tools);
     assert_eq!(request.payload["toolChoice"], "none");
     assert!(request.payload.get("purpose").is_none());
     let parts = request.payload["input"]["parts"].as_array().unwrap();

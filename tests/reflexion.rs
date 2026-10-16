@@ -255,7 +255,15 @@ fn real_tool_evidence_drives_repair_and_only_the_accepted_candidate_is_replied()
     assert!(asks(&events)[3].payload["input"]["parts"]
         .to_string()
         .contains("replace wrong with corrected"));
-    assert_eq!(asks(&events)[2].payload["tools"], json!([]));
+    let tools = &asks(&events)[0].payload["tools"];
+    assert!(!tools.is_null() && tools != &json!([]));
+    assert!(
+        asks(&events)
+            .iter()
+            .all(|ask| &ask.payload["tools"] == tools),
+        "execution, verification and repair must retain the same tool definitions"
+    );
+    assert!(asks(&events)[3].payload.get("toolChoice").is_none());
     assert!(events
         .iter()
         .filter(|e| e.event_type == ce::MODEL_CALL_STARTED && e.payload["presentation"] == "hidden")

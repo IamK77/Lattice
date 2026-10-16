@@ -16,8 +16,9 @@ pub fn private_presentation(payload: &Value) -> bool {
     )
 }
 
-/// Whether this call should advertise tools, including provider-native tools.
-/// This is a model instruction, never a replacement for runtime authorization.
+/// Whether the provider may call tools, including provider-native tools.
+/// Keep definitions stable and express a restriction through the wire's tool
+/// choice. This is a model instruction, not runtime authorization.
 pub fn tools_enabled_for_call(request: &Value) -> bool {
     request["toolChoice"] != "none"
 }

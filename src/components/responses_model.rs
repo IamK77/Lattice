@@ -116,17 +116,15 @@ impl ResponsesModel {
         )?;
         trace.checkpoint("material_temporaries_released");
         let tools = ctx.document(&event.payload["tools"])?;
-        let tools_enabled = model_common::tools_enabled_for_call(&event.payload);
         let mut body = responses_wire::request(
             self.config["model"].as_str().ok_or("missing model")?,
             input,
-            tools
-                .as_array()
-                .filter(|_| tools_enabled)
-                .map(Vec::as_slice)
-                .unwrap_or(&[]),
+            tools.as_array().map(Vec::as_slice).unwrap_or(&[]),
             self.config["maxTokens"].as_u64().unwrap_or(4096),
         );
+        if !model_common::tools_enabled_for_call(&event.payload) {
+            body["tool_choice"] = json!("none");
+        }
         if event.payload.get("purpose").is_none() {
             // Routing affinity belongs to the persistent stream, not a call,
             // prompt fingerprint, or adapter lifetime. Hash the identifier so
@@ -137,14 +135,12 @@ impl ResponsesModel {
             hash.update(event.stream.as_bytes());
             body["prompt_cache_key"] = json!(format!("{:x}", hash.finalize()));
         }
-        if tools_enabled
-            && self.config["nativeWebSearch"].as_bool() == Some(true)
+        if self.config["nativeWebSearch"].as_bool() == Some(true)
             && event.payload.get("purpose").is_none()
         {
             responses_wire::enable_web_search(&mut body);
         }
-        if tools_enabled
-            && self.config["nativeImageGeneration"].as_bool() == Some(true)
+        if self.config["nativeImageGeneration"].as_bool() == Some(true)
             && event.payload.get("purpose").is_none()
         {
             body["tools"]

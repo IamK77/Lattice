@@ -217,11 +217,11 @@ impl Component for AnthropicModel {
             &self.rungs,
             system,
             messages,
-            carried
-                .1
-                .as_array()
-                .filter(|_| super::model_common::tools_enabled_for_call(&event.payload)),
+            carried.1.as_array(),
         );
+        if !super::model_common::tools_enabled_for_call(&event.payload) {
+            body["tool_choice"] = json!({"type":"none"});
+        }
         if let Some(note) = super::model_compat::messages_request(
             &self.base_url,
             &mut body,
