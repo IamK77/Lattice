@@ -110,25 +110,21 @@ class PreparationTests(unittest.TestCase):
             path = self.root / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(content)
-        git(self.root, "init", "-q", "-b", "develop")
+        git(self.root, "init", "-q", "-b", "main")
         for key, value in [("user.name", "Release Test"), ("user.email", "release@example.invalid"), ("commit.gpgsign", "false"), ("core.hooksPath", str(self.root / "no-hooks"))]:
             git(self.root, "config", key, value)
         git(self.root, "add", ".")
         git(self.root, "commit", "-qm", "feat: initialize")
-        git(self.root, "branch", "main")
         self.api = LocalGitHub(self.root)
         git(self.root, "config", "core.autocrlf", "false")
 
     def publish_first(self):
         prepare(self.root, self.api)
         self.api.prs[0]["head"]["sha"] = git(self.root, "rev-parse", BRANCH)
-        git(self.root, "switch", "-q", "main")
         git(self.root, "merge", "--no-ff", "-qm", "chore(release): publish initial version", BRANCH)
         git(self.root, "tag", "v0.1.0")
         self.api.prs[0].update(state="closed", merged_at="2026-01-01T00:00:00Z")
         self.api.published.append({"tag_name": "v0.1.0", "draft": False, "prerelease": False})
-        git(self.root, "switch", "-q", "develop")
-        git(self.root, "merge", "--no-ff", "-qm", "chore: synchronize stable release", "main")
 
     def change_version(self, version):
         from release_plan import cargo_manifest
@@ -230,7 +226,7 @@ class PreparationTests(unittest.TestCase):
         (self.root / "manual.txt").write_text("Keep this change.\n")
         git(self.root, "add", "manual.txt")
         git(self.root, "commit", "-qm", "fix: manually stabilize")
-        git(self.root, "switch", "-q", "develop")
+        git(self.root, "switch", "-q", "main")
         self.api.mutations.clear()
         with self.assertRaisesRegex(ValueError, "manual code changes"):
             prepare(self.root, self.api)
@@ -239,18 +235,14 @@ class PreparationTests(unittest.TestCase):
         self.assertIsNone(prepare(self.root, self.api))
         self.assertEqual(self.api.mutations, [])
 
-    def test_hotfix_candidate_does_not_include_unreleased_development(self):
-        git(self.root, "commit", "--allow-empty", "-qm", "feat: unreleased capability")
-        development = git(self.root, "rev-parse", "HEAD")
-        git(self.root, "switch", "-q", "main")
-        git(self.root, "commit", "--allow-empty", "-qm", "fix: repair stable behavior")
-        prepare(self.root, self.api, source_branch="main")
-        head = git(self.root, "rev-parse", "release/hotfix-next")
-        record = verify_candidate(self.root, head)
+    def test_only_main_can_be_a_release_source(self):
+        with self.assertRaisesRegex(ValueError, "Release source must be main"):
+            prepare(self.root, self.api, source_branch="develop")
+        self.assertEqual(self.api.mutations, [])
+        prepare(self.root, self.api)
+        record = verify_candidate(self.root, git(self.root, "rev-parse", BRANCH))
         self.assertEqual(record["source_branch"], "main")
-        self.assertNotIn("unreleased capability", git(self.root, "show", f"{head}:CHANGELOG.md"))
-        result = subprocess.run(["git", "-C", str(self.root), "merge-base", "--is-ancestor", development, head], check=False)
-        self.assertEqual(result.returncode, 1)
+        self.assertEqual(BRANCH, "release/next")
 
     def test_source_symlinks_are_not_release_inputs(self):
         path = self.root / "Cargo.toml"

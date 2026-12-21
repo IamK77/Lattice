@@ -11,20 +11,20 @@ import sys
 from conventional import TYPES, parse
 
 
+TOPIC_PREFIXES = ("feature/", "fix/", "docs/", "chore/")
+RELEASE_BRANCH = "release/next"
+
+
 def branch_error(base, head, same_repository=True, author=None):
-    if base == "develop":
-        if head == "main" and same_repository:
-            return None
-        if same_repository and author == "dependabot[bot]" and head.startswith("dependabot/") and len(head) > len("dependabot/"):
-            return None
-        prefixes = ("feature/", "release/", "hotfix/")
-    elif base == "main":
-        prefixes = ("release/", "hotfix/")
-    else:
-        return "Pull requests must target develop or main."
-    if any(head.startswith(prefix) and len(head) > len(prefix) for prefix in prefixes):
+    if base != "main":
+        return "Pull requests must target main."
+    if same_repository and author == "dependabot[bot]" and head.startswith("dependabot/") and len(head) > len("dependabot/"):
         return None
-    return f"Branch {head!r} cannot be merged into {base!r}."
+    if same_repository and head == RELEASE_BRANCH:
+        return None
+    if any(head.startswith(prefix) and len(head) > len(prefix) for prefix in TOPIC_PREFIXES):
+        return None
+    return f"Branch {head!r} cannot be merged into 'main'; use feature/, fix/, docs/ or chore/."
 
 
 def message_errors(message):

@@ -18,7 +18,7 @@
 
 ## 依赖更新
 
-Dependabot 每周为 Cargo、npm 和 Actions 提交分组更新，目标都是 `develop`。这些只是提案，仍需审阅和检查通过，不构成合并或发布授权。`dependabot/` 分支是一个有限例外：只有同仓库、由 `dependabot[bot]` 创建的 PR 能使用，且不得直接进入 `main`；仅有相似分支名不够。
+Dependabot 每周为 Cargo、npm 和 Actions 提交分组更新，目标都是 `main`，安全更新也开到 `main`。这些只是提案，仍需审阅和检查通过，不构成合并或发布授权。`dependabot/` 分支是一个有限例外：只有同仓库、由 `dependabot[bot]` 创建的 PR 能使用；仅有相似分支名不够。
 
 更新 Action 时，完整提交号与版本注释一起核对；同时审阅新增权限、安装脚本、来源、许可证、测试与发布逻辑，而不只看版本数字。Dependabot 不会更新 Shell 命令里任意下载链接或工具版本；actionlint、cargo-deny 及后续打包工具仍需明确维护。
 

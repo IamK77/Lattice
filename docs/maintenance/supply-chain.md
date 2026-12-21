@@ -31,10 +31,11 @@ credentials or private registry URLs into either lockfile.
 ## Dependency updates
 
 Dependabot proposes weekly grouped updates for Cargo, npm, and Actions, targeting
-`develop`. These proposals still need review and successful checks; they are not
-authorization to merge or release. Its `dependabot/` branches are a narrow routing
-exception: only same-repository PRs authored by `dependabot[bot]` may use that
-route, and never directly into `main`. A lookalike branch name is insufficient.
+`main`. Security updates also open against `main`. These proposals still need
+review and successful checks; they are not authorization to merge or release.
+Its `dependabot/` branches are a narrow routing exception: only same-repository
+PRs authored by `dependabot[bot]` may use that route. A lookalike branch name is
+insufficient.
 
 Keep action commit IDs and their version comments aligned when updating. Review
 new permissions, install scripts, sources, licenses, and changes to test/release

@@ -45,4 +45,4 @@ Preparation is not publication. Do not invent historical releases, silently
 retag a published version, or treat a source commit count as a release number.
 
 See [release preparation](release-preparation.md) for activation, version
-overrides, hotfix isolation, and recovery without force-pushing.
+overrides, and recovery without force-pushing.

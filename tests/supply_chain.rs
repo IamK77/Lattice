@@ -96,10 +96,12 @@ fn native_artifacts_use_read_only_hosts_and_non_cached_distribution_paths() {
 fn publication_separates_preview_authority_and_retains_proof_before_mutating_releases() {
     let preparation: Value =
         serde_saphyr::from_str(include_str!("../.github/workflows/prepare-release.yml")).unwrap();
-    assert!(preparation["jobs"]["prepare"]["if"]
-        .as_str()
-        .unwrap()
-        .contains("|| github.event_name == 'workflow_dispatch'"));
+    assert_eq!(
+        preparation["jobs"]["prepare"]["if"],
+        "github.ref == 'refs/heads/main'"
+    );
+    let preparation_source = include_str!("../.github/workflows/prepare-release.yml");
+    assert!(!preparation_source.contains("push:") && !preparation_source.contains("pull_request:"));
     let workflow: Value =
         serde_saphyr::from_str(include_str!("../.github/workflows/release.yml")).unwrap();
     assert_eq!(workflow["permissions"], serde_json::json!({}));
@@ -164,52 +166,21 @@ fn publication_separates_preview_authority_and_retains_proof_before_mutating_rel
 }
 
 #[test]
-fn stable_sync_waits_for_publication_and_has_no_signing_authority() {
+fn main_is_the_only_long_lived_branch() {
     let release: Value =
         serde_saphyr::from_str(include_str!("../.github/workflows/release.yml")).unwrap();
-    let recovery: Value =
-        serde_saphyr::from_str(include_str!("../.github/workflows/sync-develop.yml")).unwrap();
-    assert_eq!(
-        release["jobs"]["sync"]["needs"],
-        serde_json::json!(["identity", "publish"])
-    );
-    assert!(release["jobs"]["sync"]["if"]
-        .as_str()
-        .unwrap()
-        .contains("preview == 'false'"));
-    assert!(recovery["jobs"]["sync"]["if"]
-        .as_str()
-        .unwrap()
-        .contains("refs/heads/main"));
-    for workflow in [&release, &recovery] {
-        let job = &workflow["jobs"]["sync"];
-        assert_eq!(
-            job["permissions"],
-            serde_json::json!({"contents": "write", "pull-requests": "write"})
-        );
-        assert_eq!(job["concurrency"]["group"], "stable-history-sync");
-        assert_eq!(job["runs-on"], "ubuntu-24.04");
-        let checkout = job["steps"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|step| {
-                step["uses"]
-                    .as_str()
-                    .is_some_and(|action| action.starts_with("actions/checkout@"))
-            })
-            .unwrap();
-        assert_eq!(checkout["with"]["fetch-depth"], 0);
-        for step in job["steps"].as_array().unwrap() {
-            if let Some(action) = step["uses"].as_str() {
-                let (_, revision) = action.split_once('@').unwrap();
-                assert_eq!(revision.len(), 40);
-                assert!(revision.bytes().all(|byte| byte.is_ascii_hexdigit()));
-                if action.starts_with("actions/checkout@") {
-                    assert_eq!(step["with"]["persist-credentials"], false);
-                }
-            }
-        }
+    assert!(release["jobs"].get("sync").is_none());
+    let ci_source = include_str!("../.github/workflows/ci.yml");
+    assert!(ci_source.contains("    branches: [main]\n"));
+    for source in [
+        ci_source,
+        include_str!("../.github/workflows/release.yml"),
+        include_str!("../.github/workflows/prepare-release.yml"),
+        include_str!("../.github/dependabot.yml"),
+    ] {
+        let words: Vec<&str> = source.split(|c: char| !c.is_ascii_alphanumeric()).collect();
+        assert!(!words.contains(&"develop"));
+        assert!(!words.contains(&"hotfix"));
     }
 }
 
@@ -253,13 +224,13 @@ fn frontend_lock_is_complete_and_matches_the_private_package() {
 }
 
 #[test]
-fn dependency_updates_target_development_with_bounded_weekly_groups() {
+fn dependency_updates_target_main_with_bounded_weekly_groups() {
     let config: Value = serde_saphyr::from_str(include_str!("../.github/dependabot.yml")).unwrap();
     assert_eq!(config["version"], 2);
     let updates = config["updates"].as_array().unwrap();
     assert_eq!(updates.len(), 3);
     for update in updates {
-        assert_eq!(update["target-branch"], "develop");
+        assert_eq!(update["target-branch"], "main");
         assert_eq!(update["schedule"]["interval"], "weekly");
         assert!(update["open-pull-requests-limit"].as_u64().unwrap() <= 5);
         assert!(update["groups"].is_object());
