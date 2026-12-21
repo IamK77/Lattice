@@ -1,9 +1,12 @@
-"""Reject unrecorded, stale, or expired advisory exceptions."""
+"""Reject unrecorded, stale, or expired advisory exceptions; warn before expiry."""
 from datetime import date, datetime, timezone
 import json
+import os
 from pathlib import Path
 import sys
 import tomllib
+
+WARNING_DAYS = 30
 
 
 def errors(config, exceptions, packages, today):
@@ -28,17 +31,41 @@ def errors(config, exceptions, packages, today):
     return problems
 
 
+def warnings(exceptions, today, days=WARNING_DAYS):
+    """Return notices for exceptions that expire within `days` days but have not expired."""
+    notices = []
+    for item in exceptions:
+        try:
+            expires = date.fromisoformat(item["expires"])
+        except (KeyError, ValueError):
+            continue
+        remaining = (expires - today).days
+        if 0 < remaining <= days:
+            notices.append(f"{item['id']}: exception expires on {expires} ({remaining} day{'' if remaining == 1 else 's'} left); review it before then.")
+    return notices
+
+
+def report(problems, notices, annotate, out=None, err=None):
+    """Print notices as warnings (GitHub annotations when `annotate`) and problems as errors."""
+    out = out or sys.stdout
+    err = err or sys.stderr
+    for notice in notices:
+        print(f"::warning title=Advisory exception expiring::{notice}" if annotate else f"warning: {notice}", file=out)
+    for problem in problems:
+        print(problem, file=err)
+    if not problems:
+        print("Advisory exceptions are recorded, current, and unexpired.", file=out)
+    return bool(problems)
+
+
 def main():
     root = Path(__file__).resolve().parent.parent
     config = tomllib.loads((root / "deny.toml").read_text())
     exceptions = json.loads((root / "advisory-exceptions.json").read_text())
     packages = tomllib.loads((root / "Cargo.lock").read_text())["package"]
-    problems = errors(config, exceptions, packages, datetime.now(timezone.utc).date())
-    for problem in problems:
-        print(problem, file=sys.stderr)
-    if not problems:
-        print("Advisory exceptions are recorded, current, and unexpired.")
-    return bool(problems)
+    today = datetime.now(timezone.utc).date()
+    problems = errors(config, exceptions, packages, today)
+    return report(problems, warnings(exceptions, today), os.environ.get("GITHUB_ACTIONS") == "true")
 
 
 if __name__ == "__main__":

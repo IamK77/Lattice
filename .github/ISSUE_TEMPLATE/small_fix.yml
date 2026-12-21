@@ -1,0 +1,22 @@
+name: Small fix
+description: A bounded correction or maintenance task. Describe the problem and how to verify the fix.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use this for small, clearly bounded work. New capabilities and design changes use the feature request form.
+        Do not include API keys, complete conversation histories, or private screenshots.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What is wrong or missing, where, and the evidence (error, failing check, file and line).
+    validations:
+      required: true
+  - type: textarea
+    id: verify
+    attributes:
+      label: How to verify
+      description: The test, command, or observation that shows the fix works.
+    validations:
+      required: true

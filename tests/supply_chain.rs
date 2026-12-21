@@ -275,14 +275,14 @@ fn frontend_lock_is_complete_and_matches_the_private_package() {
 }
 
 #[test]
-fn dependency_updates_target_main_with_bounded_weekly_groups() {
+fn dependency_updates_target_main_with_bounded_monthly_groups() {
     let config: Value = serde_saphyr::from_str(include_str!("../.github/dependabot.yml")).unwrap();
     assert_eq!(config["version"], 2);
     let updates = config["updates"].as_array().unwrap();
     assert_eq!(updates.len(), 3);
     for update in updates {
         assert_eq!(update["target-branch"], "main");
-        assert_eq!(update["schedule"]["interval"], "weekly");
+        assert_eq!(update["schedule"]["interval"], "monthly");
         assert!(update["open-pull-requests-limit"].as_u64().unwrap() <= 5);
         assert!(update["groups"].is_object());
     }

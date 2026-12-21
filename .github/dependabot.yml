@@ -4,7 +4,7 @@ updates:
     directory: /
     target-branch: main
     schedule:
-      interval: weekly
+      interval: monthly
     open-pull-requests-limit: 5
     commit-message:
       prefix: fix
@@ -17,7 +17,7 @@ updates:
     directory: /clients/ink
     target-branch: main
     schedule:
-      interval: weekly
+      interval: monthly
     open-pull-requests-limit: 5
     commit-message:
       prefix: fix
@@ -30,7 +30,7 @@ updates:
     directory: /
     target-branch: main
     schedule:
-      interval: weekly
+      interval: monthly
     open-pull-requests-limit: 5
     commit-message:
       prefix: ci
