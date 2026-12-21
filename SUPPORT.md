@@ -1,11 +1,11 @@
 # Getting help
 
-- **Setup and use:** start with the [getting-started guide](docs/getting-started.md)
-  ([简体中文](docs/快速开始.md)). Ask general questions in
+- **Setup and use:** start with the [getting-started guide](docs/guides/getting-started.md)
+  ([简体中文](docs/guides/getting-started.zh-CN.md)). Ask general questions in
   [Discussions](https://github.com/IamK77/Lattice/discussions).
-- **Installation, upgrade, or startup trouble:** follow [installation](docs/installation.md)
-  ([中文](docs/安装与升级.md)) and [troubleshooting](docs/troubleshooting.md)
-  ([中文](docs/故障排查.md)) before collecting a report.
+- **Installation, upgrade, or startup trouble:** follow [installation](docs/guides/installation.md)
+  ([中文](docs/guides/installation.zh-CN.md)) and [troubleshooting](docs/guides/troubleshooting.md)
+  ([中文](docs/guides/troubleshooting.zh-CN.md)) before collecting a report.
 - **A reproducible defect:** use the [bug report form](https://github.com/IamK77/Lattice/issues/new?template=bug_report.yml).
 - **A capability or workflow improvement:** use the
   [feature request form](https://github.com/IamK77/Lattice/issues/new?template=feature_request.yml).
@@ -13,8 +13,10 @@
 - **Contributing code or documentation:** read [CONTRIBUTING.md](CONTRIBUTING.md).
 
 Search existing reports first. Include the output of `lattice --version`, your
-operating system and architecture, the relevant component, and the smallest
-reproduction you can share. Say which steps you tried and what you expected.
+operating system and architecture, the feature or step that failed, and the
+smallest reproduction you can share. You do not need to identify an internal
+component; name an optional integration if you know it. Say which steps you
+tried and what you expected.
 Use synthetic data. Do not upload an entire ledger, dump your environment, or
 paste credentials. Review screenshots and configuration excerpts for secrets.
 

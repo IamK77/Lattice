@@ -10,7 +10,7 @@
 
 [English](README.md) · **简体中文**
 
-[开始使用](docs/快速开始.md) · [按你的方式定制](#按你的方式定制) · [参与贡献](CONTRIBUTING.md)
+[开始使用](docs/guides/getting-started.zh-CN.md) · [按你的方式定制](#按你的方式定制) · [文档导航](docs/README.zh-CN.md) · [参与贡献](CONTRIBUTING.md)
 
 ## 为什么选择 Lattice
 
@@ -31,13 +31,13 @@
 
 **流水就在投递路径上，不是事后补写的日志。** 内核记录事件，再沿装配接线投递。模型、主循环、上下文管理、策略、工具和界面，都是围绕它组装的可替换部件。
 
-可以深入[架构总览](docs/架构总览.md)、查看 [JSON 契约](schemas/)，也可以直接从下面开始使用。
+可以深入[架构总览](docs/development/architecture-overview.zh-CN.md)、查看 [JSON 契约](schemas/)，也可以直接从下面开始使用。
 
 ## 开始使用
 
 从源码构建，连接自己的模型，再进入项目开始工作。
 
-**构建环境：** Rust/Cargo 和 C 工具链；Linux 还需要 OpenSSL 开发库和 `pkg-config`。原生打包已在 Ubuntu 24.04 x86-64 和 macOS 15 Apple Silicon 实测。平台配置及版本发布状态见[安装与升级指南](docs/安装与升级.md)。
+**构建环境：** Rust/Cargo 和 C 工具链；Linux 还需要 OpenSSL 开发库和 `pkg-config`。原生打包已在 Ubuntu 24.04 x86-64 和 macOS 15 Apple Silicon 实测。平台配置及版本发布状态见[安装与升级指南](docs/guides/installation.zh-CN.md)。
 
 ```sh
 git clone https://github.com/IamK77/Lattice.git
@@ -45,7 +45,7 @@ cd Lattice
 cargo build --locked --release --bin lattice
 ```
 
-**接下来：[连接自己的模型账号，开始第一次对话](docs/快速开始.md)。** 指南带你配置密钥、在项目里启动，以及继续之前的工作。
+**接下来：[连接自己的模型账号，开始第一次对话](docs/guides/getting-started.zh-CN.md)。** 指南带你配置密钥、在项目里启动，以及继续之前的工作。
 
 ## 用它完成工作
 
@@ -57,34 +57,43 @@ cargo build --locked --release --bin lattice
 | 完成一项小改动 | “调查这个失败的测试，做一个小范围修复，并运行受影响的测试。展示改动和结果。” |
 | 为工作流程造工具 | “帮我把这项重复工作变成工具。完成设计和测试，再带我安装。” |
 
-用 `/model` 切换已配置的模型，回到保存的对话，查看工作背后的请求和结果。
+用 `/model` 切换已配置的模型。下次回来时，可以[继续之前的对话](docs/guides/getting-started.zh-CN.md#4-继续之前的对话)。
 
 ## 按你的方式定制
 
-先使用随附的配置，再一次调整一件事：
+先使用随附的配置，再一次调整一件事。
 
-- **你的模型：** 接入 Chat Completions、Responses 或 Anthropic Messages 端点，用 `/model` 切换已配置的模型，见[模型配置](docs/快速开始.md#2-连接模型)。
-- **你的项目：** 在项目的 `AGENTS.md` 或 `CLAUDE.md` 中写下约定与测试要求。Lattice 在启动时读取项目规则；修改后需要启动新会话，见[项目定制](docs/快速开始.md#5-加入项目约定)。
-- **你的工具：** 通过增加部件扩展能力，不必为此修改整个应用。外部部件不限于 Rust，见[示例](examples/)与[自造工具演示](docs/演示-agent自造工具.md)。
+### 配置现有功能
 
-- **你的运行时：** 用 `lattice assembly` 导出装配，通过 `LATTICE_ASSEMBLY` 选择自己的装配。替换决定 Agent 行为的部件和接线，见[装配配置](docs/装配配置.md)。
+- **你的模型：** 接入 Chat Completions、Responses 或 Anthropic Messages 端点，用 `/model` 切换已配置的模型，见[模型配置](docs/guides/model-configuration.zh-CN.md)。
+- **你的项目：** 在项目的 `AGENTS.md` 或 `CLAUDE.md` 中写下约定与测试要求。Lattice 在启动时读取项目规则；修改后需要启动新会话，见[项目定制](docs/guides/getting-started.zh-CN.md#5-加入项目约定)。
+- **可选集成：** 使用前查看[工具和客户端指南](docs/README.zh-CN.md#配置与定制)中的依赖与权限。
 
-## 先了解你授予了什么权限
+### 开发部件与装配
 
-工具能够读写文件、执行程序和访问网络。**Lattice 不是沙箱。** 请在能接受这些权限的工作目录里运行，并在采用结果前检查改动。
+这些是开发任务，不是使用 agent 的前提。
 
-对话、工具请求、结果和附件会保存在本地，也可能发送给你选择的模型提供方。工具读到的秘密不保证被脱敏；浏览器和桌面截图也可能留存并发送给模型。取消操作不会撤销已经发生的修改。
+- **你的工具：** 通过增加部件扩展能力，不必为此修改整个应用。外部部件不限于 Rust，见[示例](examples/)与[自造工具演示](docs/development/tool-building-walkthrough.zh-CN.md)。
 
-使用敏感文件或账号前，请阅读[数据、权限与恢复边界](docs/快速开始.md#数据与权限)。
+- **你的运行时：** 用 `lattice assembly` 导出装配，通过 `LATTICE_ASSEMBLY` 选择自己的装配。替换决定 Agent 行为的部件和接线，见[装配配置](docs/development/assembly-configuration.zh-CN.md)。
+
+<a id="先了解你授予了什么权限"></a>
+
+## 文件操作与数据保存
+
+Lattice 的工具可以读写文件、运行程序和联网，也能访问当前项目目录以外的文件。处理重要文件前保存好已有工作，完成后检查改动。取消操作后，已经发生的修改仍会保留。
+
+对话、工具操作和附件会保存在本地，并可能发送给你选择的模型服务。工具读到的密钥等秘密会留在记录中，也可能随对话发送；浏览器和桌面截图同样会留存并发送。分享记录前，请检查其中的敏感内容。
+
+更多说明见[数据与权限](docs/guides/getting-started.zh-CN.md#数据与权限)。
 
 ## 进一步了解
 
-- [快速开始](docs/快速开始.md)：从构建到第一次对话。
-- [参与贡献（英文）](CONTRIBUTING.md)与[贡献规则](CLAUDE.md)：如何修改、检查和报告问题。
-- [JavaScript 终端客户端](clients/ink/README.md)：另一种客户端与后台服务连接方式。
-- [架构总览](docs/架构总览.md)与[架构决策](docs/架构决策.md)：供扩展运行时的开发者阅读。
-- [契约](docs/contracts/)与 [JSON Schema](schemas/)：部件和事件接口。
-- [桌面配置](docs/桌面操作.md)：可选的 macOS 桌面集成。
+[文档导航](docs/README.zh-CN.md)按任务提供三个入口：
+
+- [使用 Lattice](docs/README.zh-CN.md#使用-lattice)：安装、开始、继续工作、了解权限和求助。
+- [配置与定制](docs/README.zh-CN.md#配置与定制)：模型设置、项目规则和现成集成。
+- [开发与维护](docs/README.zh-CN.md#开发与维护)：部件、装配、架构、契约、贡献与发布。
 
 英文首页和入门路径已经提供；更深入的架构与集成文档目前主要使用中文。
 

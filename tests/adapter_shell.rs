@@ -26,12 +26,38 @@ use lattice::{
     EventEnvelope, Factory, Kernel, KernelOptions, PortDecl, RuntimeKind, Wire,
 };
 
+#[path = "adapter_shell/anthropic_tools.rs"]
+mod anthropic_tools;
+#[path = "adapter_shell/chat_providers.rs"]
+mod chat_providers;
+#[path = "adapter_shell/compaction_history.rs"]
+mod compaction_history;
+#[path = "adapter_shell/partial_line.rs"]
+mod partial_line;
+#[path = "adapter_shell/profile_prompt.rs"]
+mod profile_prompt;
+#[path = "adapter_shell/sse_errors.rs"]
+mod sse_errors;
+#[path = "adapter_shell/streaming_usage.rs"]
+mod streaming_usage;
+
+struct NoticeProbe {
+    notes: Arc<Mutex<Vec<Value>>>,
+    chunk_received: mpsc::Sender<()>,
+}
+
 /// One canned exchange the fake provider performs per incoming request.
 enum Canned {
     /// Respond with this HTTP status and a short body
     Status(u16),
     /// Respond 200 with a complete SSE body
     Sse(&'static str),
+    /// Exact byte body, including invalid UTF-8 and clean EOF without a newline.
+    SseBytes(Vec<u8>),
+    /// Send a partial data line, then keep the body pending until cancellation.
+    PartialSse(mpsc::Sender<()>),
+    /// Chat round trip with exact route and bearer authentication checks.
+    ChatSse(&'static str),
     /// Native trigger must stay on the streaming Responses route.
     TriggerSse(&'static str),
     /// JSON endpoint with an exact request route and authentication contract.
@@ -68,7 +94,12 @@ fn fake_api(script: Vec<Canned>) -> (String, Arc<AtomicUsize>, Arc<Mutex<Vec<Str
                         body.len()
                     );
                 }
-                Some(Canned::Sse(body) | Canned::TriggerSse(body)) => {
+                Some(Canned::Sse(body) | Canned::TriggerSse(body) | Canned::ChatSse(body)) => {
+                    if matches!(script.get(i).or(script.last()), Some(Canned::ChatSse(_))) {
+                        assert!(headers.starts_with("post /chat/completions http/1.1\r\n"));
+                        assert!(headers.contains("authorization: bearer test-key-not-a-secret\r\n"));
+                        assert!(!headers.contains("x-api-key:"));
+                    }
                     if matches!(script.get(i).or(script.last()), Some(Canned::TriggerSse(_))) {
                         assert!(headers.starts_with("post /responses http/1.1\r\n"));
                         assert!(headers.contains("x-codex-beta-features: remote_compaction_v2\r\n"));
@@ -78,6 +109,22 @@ fn fake_api(script: Vec<Canned>) -> (String, Arc<AtomicUsize>, Arc<Mutex<Vec<Str
                         "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                         body.len()
                     );
+                }
+                Some(Canned::SseBytes(body)) => {
+                    let _ = write!(stream,
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                    let _ = stream.write_all(body);
+                }
+                Some(Canned::PartialSse(arrived)) => {
+                    stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: 100000\r\n\r\ndata: {\"unfinished\":").unwrap();
+                    stream.flush().unwrap();
+                    arrived.send(()).unwrap();
+                    let mut sink = [0u8; 64];
+                    while let Ok(n) = stream.read(&mut sink) {
+                        if n == 0 {
+                            break;
+                        }
+                    }
                 }
                 Some(Canned::JsonAt(path, body)) => {
                     assert!(
@@ -283,6 +330,26 @@ fn run_call_with_options(
     purpose: Option<&str>,
     options: KernelOptions,
 ) -> Value {
+    run_call_recorded(
+        candidate,
+        base_url,
+        interrupt_when,
+        ask_system,
+        purpose,
+        options,
+        None,
+    )
+}
+
+fn run_call_recorded(
+    candidate: Candidate,
+    base_url: &str,
+    interrupt_when: Option<mpsc::Receiver<()>>,
+    ask_system: Option<&str>,
+    purpose: Option<&str>,
+    options: KernelOptions,
+    probe: Option<NoticeProbe>,
+) -> Value {
     let name = candidate.manifest.name.clone();
     let registry: HashMap<String, ComponentManifest> = [
         ("shell-driver".to_string(), driver_manifest()),
@@ -325,6 +392,15 @@ fn run_call_with_options(
         ],
     };
     let mut kernel = Kernel::start(&assembly, &registry, &mut factories, options).unwrap();
+    let captured = probe.as_ref().map(|probe| Arc::clone(&probe.notes));
+    if let Some(probe) = probe {
+        kernel.set_notice_handler(move |_, note| {
+            probe.notes.lock().unwrap().push(note.clone());
+            if note["chunk"].is_string() {
+                let _ = probe.chunk_received.send(());
+            }
+        });
+    }
 
     // Material must be real: a recorded user message, pointed at and fingerprinted
     let injector = kernel.injector("driver");
@@ -370,6 +446,28 @@ fn run_call_with_options(
     kernel.run_until_quiescent().unwrap();
 
     let events = kernel.log().replay(1).unwrap();
+    if let Some(captured) = captured {
+        let request = events
+            .iter()
+            .find(|event| event.event_type == ce::MODEL_CALL_STARTED)
+            .unwrap();
+        for note in captured
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|note| note.get("chunk").is_some() || note.get("usage").is_some())
+        {
+            assert_eq!(note["call"], request.id);
+            assert_eq!(note.get("purpose"), request.payload.get("purpose"));
+        }
+        assert!(events
+            .iter()
+            .all(|event| event.payload.get("chunk").is_none()));
+        assert!(events
+            .iter()
+            .filter(|event| event.event_type != ce::MODEL_CALL_COMPLETED)
+            .all(|event| event.payload.get("usage").is_none()));
+    }
     // Blanket security invariant, enforced on every shell case: the API key
     // lives in the environment and the request header — if it ever shows up
     // in ANY recorded event, the audit trail becomes a secret store
@@ -443,7 +541,7 @@ fn responses_native_compact_keeps_sealed_replacement() {
 }
 
 #[test]
-fn responses_native_search_is_offered_only_on_normal_calls() {
+fn responses_profile_search_opt_in_does_not_change_json_compaction() {
     use lattice::components::responses_model;
     ensure_key();
     for purpose in [None, Some("context.compact.responses")] {

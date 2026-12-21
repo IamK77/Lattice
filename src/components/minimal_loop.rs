@@ -8,6 +8,8 @@ use crate::kernel::host::{Component, Ctx};
 
 #[path = "minimal_loop_material.rs"]
 mod material_store;
+#[path = "minimal_loop_model.rs"]
+mod model_outcome;
 #[path = "minimal_loop_recovery.rs"]
 mod recovery;
 
@@ -96,12 +98,13 @@ pub struct MinimalLoop {
     /// A model call is out and its answer has not come back. Asking again now
     /// would put a second assistant turn on the record before the first was
     /// answered — the shape that makes a conversation unsendable.
-    awaiting_model: bool,
-    /// Something arrived since the last question went out (a typed line, a
-    /// background wake). It is already in `parts`; this remembers that the
-    /// model has not been shown it yet, so the round does not end quietly on
-    /// top of it.
-    unseen_input: bool,
+    awaiting_model: Option<model_outcome::PendingModel>,
+    /// Inputs not consumed by a model request yet. Keep their identities, not
+    /// just a boolean: an interjection must become a cause of the next ask.
+    unseen_inputs: Vec<String>,
+    /// Inputs supporting the active work, separate from historical material.
+    /// Tool continuations retain them; a final reply or parked wait ends them.
+    work_inputs: Vec<String>,
     /// Whether `parts` has been rebuilt from the ledger. The ledger survives
     /// a restart; component memory does not — on the first delivery the loop
     /// re-derives its material list from the record (it IS just pointers, so
@@ -134,8 +137,9 @@ impl MinimalLoop {
             pending_unnamed: 0,
             gathered: Vec::new(),
             only_wait_receipts: false,
-            awaiting_model: false,
-            unseen_input: false,
+            awaiting_model: None,
+            unseen_inputs: Vec::new(),
+            work_inputs: Vec::new(),
             rebuilt: false,
         }
     }
@@ -149,6 +153,21 @@ impl MinimalLoop {
             parts.push(json!({"event": id}));
         })?;
         Ok(json!({"parts": parts, "fingerprint": format!("sha256:{:x}", hasher.finalize())}))
+    }
+
+    fn settle_model(
+        &mut self,
+        event: &EventEnvelope,
+        reader: &crate::LogReader,
+    ) -> std::io::Result<bool> {
+        let Some(pending) = &self.awaiting_model else {
+            return Ok(false);
+        };
+        if !pending.ends(reader, event)? {
+            return Ok(false);
+        }
+        self.awaiting_model = None;
+        Ok(true)
     }
 
     /// Whether this round is still waiting on any tool result.
@@ -169,22 +188,36 @@ impl MinimalLoop {
                 return;
             }
         };
-        self.awaiting_model = true;
-        self.unseen_input = false;
+        let new_inputs = std::mem::take(&mut self.unseen_inputs);
+        let mut causes = causes.to_vec();
+        for id in &new_inputs {
+            if !self.work_inputs.contains(id) {
+                self.work_inputs.push(id.clone());
+            }
+            if !causes.contains(&id.as_str()) {
+                causes.push(id.as_str());
+            }
+        }
         // The offered tools are whatever the assembled providers declare
         // (collected by the kernel, provider-stamped, refreshed on hot
         // install) plus any hand-written extras from this loop's config
         let mut tools = ctx.tool_decls();
         tools.extend(self.tools.iter().cloned());
+        self.awaiting_model = Some(model_outcome::PendingModel::new(
+            ctx.source(),
+            ctx.log().snapshot_end(),
+            &causes,
+        ));
         ctx.emit(
             "ask",
             EventDraft::new(
                 ce::MODEL_CALL_STARTED,
-                causes,
+                &causes,
                 json!({
                     "model": self.model,
                     "input": input,
                     "tools": tools,
+                    "workInputs": self.work_inputs,
                 }),
             ),
         );
@@ -193,7 +226,57 @@ impl MinimalLoop {
 
 impl Component for MinimalLoop {
     fn handle(&mut self, port: &str, event: &EventEnvelope, ctx: &mut Ctx) {
-        if let Err(error) = self.accept_material(ctx.log(), event) {
+        match super::call_purpose::auxiliary(ctx.log(), event) {
+            Ok(true) => return,
+            Ok(false) => {}
+            Err(error) => {
+                ctx.fail("classify conversation outcome", error.to_string(), &[]);
+                return;
+            }
+        }
+        let ended = if port == "faults" {
+            match event
+                .causes
+                .iter()
+                .map(|cause| ctx.log().get(cause))
+                .collect::<std::io::Result<Vec<_>>>()
+            {
+                Ok(events) => events.into_iter().flatten().collect::<Vec<_>>(),
+                Err(error) => {
+                    ctx.fail("resolve interrupted calls", error.to_string(), &[]);
+                    return;
+                }
+            }
+        } else {
+            Vec::new()
+        };
+        let model_ended = if matches!(port, "model" | "faults") {
+            match self.settle_model(event, ctx.log()) {
+                Ok(ended) => ended,
+                Err(error) => {
+                    ctx.fail("correlate model outcome", error.to_string(), &[]);
+                    return;
+                }
+            }
+        } else {
+            false
+        };
+        // Keep late records in the ledger, not in live material or execution.
+        // A mixed interruption can still settle tools even if its model target
+        // is stale. Extra non-request causes do not make it a tool outcome.
+        if (port == "model" && !model_ended)
+            || (port == "faults"
+                && !model_ended
+                && ended
+                    .iter()
+                    .any(|request| request.event_type == ce::MODEL_CALL_STARTED)
+                && !ended
+                    .iter()
+                    .any(|request| request.event_type == ce::TOOL_EXEC_STARTED))
+        {
+            return;
+        }
+        if let Err(error) = self.accept_material(ctx.log(), event, ctx.source()) {
             ctx.fail("restore conversation material", error.to_string(), &[]);
             return;
         }
@@ -204,12 +287,15 @@ impl Component for MinimalLoop {
             // wire formats reject outright. It is already in `parts`, so the
             // NEXT question this loop asks carries it, which is the earliest
             // moment it could be heard. Until then it is merely unseen.
-            "input" if self.awaiting_model || self.round_open() => {
-                self.unseen_input = true;
+            "input" if self.awaiting_model.is_some() || self.round_open() => {
+                self.unseen_inputs.push(event.id.clone());
             }
-            "input" => self.ask(&[&event.id], ctx),
+            "input" => {
+                self.work_inputs.clear();
+                self.unseen_inputs.push(event.id.clone());
+                self.ask(&[&event.id], ctx);
+            }
             "model" => {
-                self.awaiting_model = false;
                 match event.payload["toolCalls"].as_array() {
                     Some(calls) if !calls.is_empty() => {
                         self.pending_calls = calls
@@ -219,6 +305,8 @@ impl Component for MinimalLoop {
                         self.pending_unnamed = calls.len() - self.pending_calls.len();
                         self.gathered.clear();
                         self.only_wait_receipts = true;
+                        let mut references =
+                            crate::background_aliases::operations::Resolver::default();
                         for call in calls {
                             // A dispatcher call carries a DEFERRED tool inside:
                             // unwrap mechanically (same call id, no policy) so
@@ -233,14 +321,13 @@ impl Component for MinimalLoop {
                             } else {
                                 (call["tool"].clone(), call["arguments"].clone())
                             };
+                            let mut request =
+                                json!({"call": call["id"], "tool": tool, "arguments": arguments});
+                            references.normalize(ctx.log(), &mut request);
                             ctx.emit(
-                            "run",
-                            EventDraft::new(
-                                ce::TOOL_EXEC_STARTED,
-                                &[&event.id],
-                                json!({"call": call["id"], "tool": tool, "arguments": arguments}),
-                            ),
-                        );
+                                "run",
+                                EventDraft::new(ce::TOOL_EXEC_STARTED, &[&event.id], request),
+                            );
                         }
                     }
                     _ => {
@@ -268,7 +355,8 @@ impl Component for MinimalLoop {
                         // reply above belongs to what was asked before it; this
                         // asks again so the newcomer is answered too, rather than
                         // lying in the material unread until someone types again.
-                        if self.unseen_input {
+                        self.work_inputs.clear();
+                        if !self.unseen_inputs.is_empty() {
                             self.ask(&[&event.id], ctx);
                         }
                     }
@@ -278,18 +366,6 @@ impl Component for MinimalLoop {
                 // The chain is closed, just not by a result. Stop waiting on
                 // it; the model learns what happened from the material, where
                 // the adapters render it as an outcome nobody knows.
-                let ended = match event
-                    .causes
-                    .iter()
-                    .map(|cause| ctx.log().get(cause))
-                    .collect::<std::io::Result<Vec<_>>>()
-                {
-                    Ok(events) => events.into_iter().flatten().collect::<Vec<_>>(),
-                    Err(error) => {
-                        ctx.fail("resolve interrupted calls", error.to_string(), &[]);
-                        return;
-                    }
-                };
                 // A MODEL call ending is the end of the round, not of one
                 // errand inside it: no answer is coming, so waiting for one
                 // is waiting forever. Say so outwardly and close the turn —
@@ -297,11 +373,8 @@ impl Component for MinimalLoop {
                 // its way back. Deliberately no re-ask: the usual reason the
                 // adapter did not answer is that it is gone, and asking again
                 // would be a loop with no way out of it.
-                if ended
-                    .iter()
-                    .any(|started| started.event_type == ce::MODEL_CALL_STARTED)
-                {
-                    self.awaiting_model = false;
+                if model_ended {
+                    self.work_inputs.clear();
                     self.pending_calls.clear();
                     self.pending_unnamed = 0;
                     self.gathered.clear();
@@ -365,7 +438,8 @@ impl Component for MinimalLoop {
                     // A wake can beat its receipt to this component. Likewise,
                     // a person may have spoken while the tools were running.
                     // Never park on top of input the model has not seen.
-                    if self.only_wait_receipts && !self.unseen_input {
+                    if self.only_wait_receipts && self.unseen_inputs.is_empty() {
+                        self.work_inputs.clear();
                         ctx.emit("state", EventDraft::new(WAITING, &causes, json!({}))
                             .with_reason("Only waiting receipts arrived; yield until new input instead of polling"));
                     } else {

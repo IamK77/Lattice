@@ -62,14 +62,17 @@ use activity::DONE_SETTLE;
 use activity::{state_phrase, SPINNER, THINK_SPIN};
 #[path = "tool_arguments.rs"]
 mod tool_arguments;
-#[cfg(test)]
-use theme::ERR;
 use theme::{ACCENT, DIM, FG, RULE, USER_BG, WARM};
 #[path = "tool_card.rs"]
 mod tool_card;
 
 #[path = "accounting.rs"]
 mod accounting;
+#[cfg(test)]
+#[path = "authorization_animation_tests.rs"]
+mod authorization_animation_tests;
+#[path = "authorization_panel.rs"]
+mod authorization_panel;
 #[path = "authorizations.rs"]
 mod authorizations;
 #[path = "cards.rs"]
@@ -78,10 +81,17 @@ mod cards;
 mod diagnostics;
 #[path = "event_inputs.rs"]
 mod event_inputs;
+#[path = "grant_controls.rs"]
+mod grant_controls;
 #[path = "live_output.rs"]
 mod live_output;
 #[path = "model_state.rs"]
 mod model_state;
+#[path = "permission_actions.rs"]
+mod permission_actions;
+#[cfg(test)]
+#[path = "permission_actions/entry_tests.rs"]
+mod permission_entry_tests;
 use model_state::ModelState;
 #[path = "modal_keys.rs"]
 mod modal_keys;
@@ -92,6 +102,11 @@ use model_controls::ModelControls;
 mod background_state;
 #[path = "domain_state.rs"]
 mod domain_state;
+#[path = "expert_controls.rs"]
+mod expert_controls;
+#[cfg(test)]
+#[path = "expert_controls/entry_tests.rs"]
+mod expert_entry_tests;
 #[path = "initialization.rs"]
 mod initialization;
 #[cfg(test)]
@@ -103,6 +118,8 @@ mod recovery;
 mod shutdown;
 #[path = "status.rs"]
 mod status;
+#[path = "turn_summary.rs"]
+mod turn_summary;
 #[path = "turns.rs"]
 mod turns;
 #[path = "unseen.rs"]
@@ -209,6 +226,7 @@ pub(super) use lifecycle::run_tui;
 /// a ledger replay or a per-stream selector could feed the same `draw`.
 struct Ui {
     domain: domain_state::Live,
+    turn_clock: turn_summary::Clock,
     /// Where the tools are working, for the status bar's `cwd` readout.
     workspace: String,
     /// The status bar's readouts, in order. Resolved once at startup from the
@@ -228,6 +246,8 @@ struct Ui {
     /// Persistent dependency lookup and fallible rebuilding stay at the ingress.
     event_facts: Option<view::facts::EventFacts>,
     cards: Option<std::cell::RefCell<cards::Cards>>,
+    transcript_cache: std::cell::RefCell<transcript::Cache>,
+    interface_permission: bool,
     draft: Draft,
     live_output: live_output::LiveOutput,
     /// Advances every loop tick (~50ms), so the spinner spins even while idle.
@@ -249,6 +269,8 @@ struct Ui {
     /// being attached somewhere nobody will look for it.
     documents: Option<std::path::PathBuf>,
     controls: ModelControls,
+    experts: expert_controls::ExpertControls,
+    grants: grant_controls::GrantControls,
 }
 
 impl View for Ui {
@@ -300,8 +322,17 @@ impl View for Ui {
     fn usage(&self) -> Option<lattice::UsageReport> {
         self.domain.accounting.report()
     }
+    fn interface_permission(&self) -> bool {
+        self.interface_permission
+    }
+    fn grant_panel(&self) -> Option<&view::GrantPanel> {
+        Some(self.grants.display())
+    }
     fn pending_auth(&self) -> Option<&str> {
         self.domain.authorizations.next()
+    }
+    fn authorization_prompt(&self) -> std::io::Result<Option<view::AuthorizationPrompt>> {
+        self.domain.authorizations.prompt()
     }
     fn effort(&self) -> EffortView {
         self.domain.model.effort().clone()
@@ -320,6 +351,10 @@ impl View for Ui {
 
     fn model_form(&self) -> Option<ModelForm> {
         self.controls.form().cloned()
+    }
+
+    fn expert_panel(&self) -> Option<view::expert_panel::Panel> {
+        Some(self.experts.display())
     }
 
     fn confirm_delete(&self) -> Option<String> {
@@ -343,19 +378,24 @@ impl View for Ui {
         &self.entries
     }
     fn entry_count(&self) -> usize {
-        self.cards
-            .as_ref()
-            .map_or(self.entries.len(), |cards| cards.borrow().len())
+        self.cards.as_ref().map_or_else(
+            || self.domain.unseen.pending.before(self.entries.len()),
+            |cards| cards.borrow().len(),
+        )
     }
     fn transcript_group(&self, index: usize) -> std::io::Result<view::TranscriptGroup> {
         match &self.cards {
             Some(cards) => cards.borrow_mut().group(index),
-            None => view::TranscriptGroup::from_entries(&self.entries, index),
+            None => self
+                .domain
+                .unseen
+                .pending
+                .transcript_group(&self.entries, index),
         }
     }
     fn last_tool_running(&self) -> bool {
         self.cards.as_ref().map_or_else(
-            || matches!(self.entries.last(), Some(Entry::Tool(card)) if card.status == ToolStatus::Running),
+            || self.entry_count().checked_sub(1).is_some_and(|index| matches!(self.entries.get(self.domain.unseen.pending.source(index)), Some(Entry::Tool(card)) if card.status == ToolStatus::Running)),
             |cards| cards.borrow().last_tool_running(),
         )
     }
@@ -398,6 +438,16 @@ impl View for Ui {
     fn done_at(&self) -> Option<usize> {
         self.domain.turns.done_at()
     }
+    fn turn_status(&self) -> &str {
+        self.domain.turns.status()
+    }
+    fn turn_summary(&self) -> Option<view::activity::TurnSummary> {
+        self.turn_clock.snapshot(
+            &self.domain.turn_summary,
+            std::time::Instant::now(),
+            chrono::Utc::now().timestamp_millis(),
+        )
+    }
     fn turn(&self) -> usize {
         self.domain.turns.number()
     }
@@ -410,6 +460,7 @@ impl Ui {
     fn replayed(events: &[EventEnvelope]) -> Self {
         let mut ui = Ui {
             domain: domain_state::Live::default(),
+            turn_clock: Default::default(),
             workspace: String::new(),
             bar: Vec::new(),
             entries: Vec::new(),
@@ -417,6 +468,8 @@ impl Ui {
             links: link_actions::LinkOpener::default(),
             event_facts: None,
             cards: None,
+            transcript_cache: Default::default(),
+            interface_permission: false,
             navigation: None,
             tab_line: String::new(),
             replayed_through: 0,
@@ -432,6 +485,8 @@ impl Ui {
             panel: panels::navigation::PanelNavigation::default(),
             documents: None,
             controls: ModelControls::default(),
+            experts: expert_controls::ExpertControls::default(),
+            grants: grant_controls::GrantControls::default(),
         };
         ui.replay_history(events);
         // Any "Done" belongs to history, past its animation: `done_at` is set
@@ -499,6 +554,8 @@ impl Ui {
             through = event.seq;
         }
         self.replayed_through = through;
+        // Historical elapsed time comes from the ledger, not replay speed.
+        self.turn_clock = Default::default();
     }
 
     fn absorb(&mut self, event: &lattice::EventEnvelope, tick: usize) {
@@ -514,6 +571,7 @@ impl Ui {
         reader: &lattice::kernel::log::LogReader,
         through: u64,
     ) -> std::io::Result<()> {
+        self.domain.authorizations.bind_reader(reader.clone());
         if self.event_facts.is_none() {
             self.event_facts = Some(view::facts::EventFacts::recover(reader.clone(), through)?);
             self.domain.event_inputs.release();
@@ -546,6 +604,7 @@ impl Ui {
     }
 
     fn clear_cards(&mut self) {
+        self.transcript_cache.get_mut().invalidate();
         if let Some(cards) = &mut self.cards {
             if let Err(error) = cards.get_mut().clear() {
                 self.flash = Some(format!("Cannot clear displayed cards: {error}"));
@@ -553,10 +612,12 @@ impl Ui {
             }
         }
         self.entries.clear();
+        self.domain.unseen.pending.clear_cards();
         self.browsing.forget_position();
     }
 
     fn push_local_card(&mut self, entry: Entry) {
+        self.transcript_cache.get_mut().invalidate();
         match &mut self.cards {
             Some(cards) => cards.get_mut().push_local(entry),
             None => self.entries.push(entry),
@@ -583,6 +644,11 @@ impl Ui {
         if self.replayed_through > 0 && event.seq <= self.replayed_through {
             return Ok(());
         }
+        self.transcript_cache.get_mut().invalidate();
+        let reading = match (&self.cards, self.browsing.reading_entry()) {
+            (Some(cards), Some(index)) => Some(cards.borrow().source(index)?),
+            _ => None,
+        };
         // Finish all fallible reads before changing counters, authorization,
         // or cards. Historical dependencies never survive this one fold.
         let mut rebuilt = None;
@@ -625,8 +691,14 @@ impl Ui {
             self.domain.compaction = recovered.compaction_status().cloned();
         }
         self.absorb_profiled(event, tick, trace);
-        if let Some((true, thinking)) = card_change.unwrap() {
-            self.live_output.card_landed(thinking);
+        if let (Some(cards), Some(source)) = (&self.cards, reading) {
+            self.browsing
+                .remap_entry(cards.borrow().display_position(source));
+        }
+        if let Some((true, _)) = card_change.unwrap() {
+            if self.domain.turns.lands_live_text(event) {
+                self.live_output.card_landed(view::committed_text(event));
+            }
         }
         if self.event_facts.is_some() {
             self.domain.event_inputs.release();
@@ -679,6 +751,8 @@ impl Ui {
         if self.domain.absorb(event, tick, trace) {
             self.flash = None;
         }
+        self.turn_clock
+            .observe(&self.domain.turn_summary, event, std::time::Instant::now());
         if event.event_type == lattice::components::context_gate::DECISION
             && event.payload["action"] == "compact_skipped"
         {
@@ -707,12 +781,44 @@ impl Ui {
         if self.replayed_through > 0 && event.seq <= self.replayed_through {
             return;
         }
+        self.transcript_cache.get_mut().invalidate();
+        let reading = self
+            .cards
+            .is_none()
+            .then(|| self.browsing.reading_entry())
+            .flatten()
+            .map(|index| self.domain.unseen.pending.source(index));
         self.absorb_state(event, tick, trace.as_deref_mut());
-        if self.cards.is_none() && measure!(Stage::Cards, view::ingest(&mut self.entries, event)) {
-            self.live_output
-                .card_landed(matches!(self.entries.last(), Some(Entry::Thinking(_))));
+        if self.cards.is_none() {
+            let start = self.entries.len();
+            let handled = measure!(Stage::Cards, view::ingest(&mut self.entries, event));
+            self.domain
+                .unseen
+                .pending
+                .cards(&event.id, start..self.entries.len());
+            if handled && self.domain.turns.lands_live_text(event) {
+                self.live_output.card_landed(view::committed_text(event));
+            }
         }
-        self.live_output.round_event(&event.event_type);
+        if let Some(source) = reading {
+            self.browsing
+                .remap_entry(self.domain.unseen.pending.before(source));
+        }
+        if self.domain.turns.ended() && self.domain.turns.interrupted() {
+            let (thinking, reply) = self.live_output.take_interrupted();
+            if !thinking.is_empty() {
+                self.push_local_card(Entry::Thinking(view::ThinkingCard {
+                    call: event.id.clone(),
+                    lines: thinking.lines().map(str::to_string).collect(),
+                }));
+            }
+            if !reply.is_empty() {
+                self.push_local_card(Entry::Agent(reply));
+            }
+        }
+        if event.event_type != core_events::TURN_COMPLETED || self.domain.turns.ended() {
+            self.live_output.round_event(&event.event_type);
+        }
     }
 
     #[cfg(test)]
@@ -802,6 +908,15 @@ fn panel_rows(at: (usize, usize), view: &dyn View, width: usize) -> Vec<(String,
 
 /// Prepare panel contents at their existing read boundaries, then compose.
 fn panel_lines(at: (usize, usize), view: &dyn View, width: usize) -> Vec<Line<'static>> {
+    if at == AT_BACKGROUND {
+        return panels::background::lines(view, width);
+    }
+    if at == panels::AT_EXPERTS {
+        return panels::experts::lines(view, width);
+    }
+    if at == panels::AT_GRANTS {
+        return panels::grants::lines(view, width);
+    }
     let picture = match at {
         AT_CONTEXT => context_picture(view, width),
         // Keep the calendar read separate and before the totals read.
@@ -822,6 +937,13 @@ fn attachments(ui: &mut Ui) -> attachment_actions::Attachments<'_> {
 
 /// Live and headless paste share modal routing before any attachment action.
 fn absorb_paste(ui: &mut Ui, text: &str) {
+    if ui.pending_auth().is_some() {
+        return;
+    }
+    if ui.panel.active() == Some(panels::AT_EXPERTS) {
+        ui.experts.paste(text);
+        return;
+    }
     if ui.controls.paste_form(text) {
         return;
     }
@@ -856,7 +978,7 @@ fn attach_bytes(ui: &mut Ui, bytes: &[u8], ext: &str, media: &str, label: &str) 
 /// Acknowledge a command beside the input box, where the person is looking,
 /// instead of appending it to the conversation. See `View::flash`.
 fn ack(ui: &mut Ui, text: impl Into<String>) {
-    ui.flash = Some(text.into());
+    ui.flash = Some(text.into()).filter(|text| !text.is_empty());
 }
 
 fn open_link(ui: &mut Ui, url: &str) {
@@ -892,11 +1014,25 @@ fn run_slash(ui: &mut Ui, line: &str, session: Option<&Session>) -> bool {
             ui.clear_cards();
             ui.browsing.pin();
         }
-        Intent::Panel(target) => ui.panel.show(target),
+        Intent::Panel(target) => {
+            ui.panel.show(target);
+            if target == panels::AT_EXPERTS {
+                ui.experts.refresh();
+                ui.experts.flush(session);
+            }
+        }
         Intent::Effort(rest) => {
             run_model_action(ui, session, model_actions::Action::Effort(rest));
         }
         Intent::Model(rest) => run_model_action(ui, session, model_actions::Action::Model(rest)),
+        Intent::Permission(rest) => ack(ui, permission_actions::permission(session, rest)),
+        Intent::Grants => {
+            ui.grants.refresh(session);
+            ui.panel.show(panels::AT_GRANTS);
+            ui.panel.reset_scroll();
+            ui.flash = None;
+        }
+        Intent::Revoke(id) => ack(ui, permission_actions::revoke(session, id)),
         Intent::Compact => match session {
             Some(session) => {
                 session.request_compaction();
@@ -943,6 +1079,7 @@ fn tui_loop(
     let mut redraw = true;
     let mut cost = RenderCost::default();
     let mut settled_at = ui.domain.turns.done_at();
+    let mut shown_second = activity::clock_second(&ui);
     let mut tabs = tabs::Tabs::interactive(session, tab_config, &main_ledger, &mut ui, true);
 
     let result = (|| {
@@ -972,13 +1109,12 @@ fn tui_loop(
             }
             let session = tabs.session();
 
-            // Only when the frame would differ. Building one re-renders the WHOLE
-            // transcript — every code block highlighted again from scratch — and
-            // this loop comes round twenty times a second whether or not anything
-            // happened. Measured on an idle session: 17% of a core, spent
-            // producing a frame identical to the one already on screen, and the
-            // bill grows with the conversation because the whole of it is rebuilt
-            // every time.
+            // Only draw when the visible frame can differ. Transcript layout
+            // is cached separately from the input and animation glyphs, so a
+            // keystroke does not rematerialize a long unchanged work group.
+            let second = activity::clock_second(&ui);
+            redraw |= second != shown_second;
+            shown_second = second;
             if folded || redraw || animating(&ui) {
                 redraw = false;
                 hit =
@@ -1038,7 +1174,9 @@ fn tui_loop(
 fn drain_render(ui: &mut Ui, session: &Session) -> std::io::Result<bool> {
     let mut folded = false;
     while let Some(render) = session.poll_render() {
+        permission_actions::observe(ui, &render, session);
         fold_render(ui, render)?;
+        ui.experts.flush(Some(session));
         folded = true;
     }
     Ok(folded)
@@ -1051,7 +1189,9 @@ fn drain_render(ui: &mut Ui, session: &Session) -> std::io::Result<bool> {
 /// crossing the phrase while a turn runs, and the "Done" line settling for a
 /// moment after it ends.
 fn animating(ui: &Ui) -> bool {
-    ui.domain.turns.busy()
+    // Match the rendered busy state: unanswered authorization still animates
+    // even when the runtime has no work it can execute until the user answers.
+    ui.busy()
         || matches!(ui.domain.turns.done_at(), Some(at) if ui.tick.wrapping_sub(at) <= DONE_SETTLE)
 }
 
@@ -1096,6 +1236,7 @@ impl RenderCost {
 /// caller which waits for a specific event (rather than taking whatever has
 /// arrived) folds through the same code instead of a copy of it.
 fn fold_render(ui: &mut Ui, render: RenderEvent) -> std::io::Result<()> {
+    ui.transcript_cache.get_mut().invalidate_page();
     match render {
         // Turn boundaries ride in the event stream, so ANY turn source — a
         // user message OR a background/timer wake — lights the line. Every
@@ -1110,6 +1251,7 @@ fn fold_render(ui: &mut Ui, render: RenderEvent) -> std::io::Result<()> {
                 .notified(event, pid, clock_ns, lattice::input_latency::clock_ns());
         }
         RenderEvent::Appended(event) => {
+            ui.experts.observe(&event);
             ui.try_absorb_profiled(&event, ui.tick, None)?;
             if event.event_type == core_events::USER_MESSAGE && event.causes.is_empty() {
                 ui.input_latency
@@ -1136,6 +1278,7 @@ fn fold_render(ui: &mut Ui, render: RenderEvent) -> std::io::Result<()> {
             }
         }
         RenderEvent::Notice { source: _, payload } => {
+            ui.domain.turn_summary.notice(&payload);
             if let Some(note) = ui.live_output.notice(&payload) {
                 // A runtime receipt belongs beside the input, not in the ledger.
                 ui.flash = Some(note.to_string());
@@ -1148,6 +1291,19 @@ fn fold_render(ui: &mut Ui, render: RenderEvent) -> std::io::Result<()> {
 }
 
 fn route_modal(ui: &mut Ui, session: Option<&Session>, key: KeyCode) -> bool {
+    if ui.panel.active() == Some(panels::AT_GRANTS) && ui.grants.key(key, session) {
+        if matches!(
+            key,
+            KeyCode::Up | KeyCode::Down | KeyCode::Enter | KeyCode::Esc | KeyCode::Char('d' | 'r')
+        ) {
+            ui.panel.reset_scroll();
+        }
+        return true;
+    }
+    if ui.panel.active() == Some(panels::AT_EXPERTS) && ui.experts.key(key) {
+        ui.experts.flush(session);
+        return true;
+    }
     match modal_keys::handle(
         &mut ui.controls,
         &mut ui.panel,
@@ -1175,6 +1331,10 @@ fn route_modal(ui: &mut Ui, session: Option<&Session>, key: KeyCode) -> bool {
             None => {}
         },
     }
+    if ui.panel.active() == Some(panels::AT_EXPERTS) {
+        ui.experts.ensure_loaded();
+        ui.experts.flush(session);
+    }
     true
 }
 
@@ -1191,13 +1351,64 @@ fn on_key(
     if key.kind != KeyEventKind::Press {
         return false;
     }
+    // Normalize terminal encodings before modal routing drops modifiers.
+    let key = if key.code == KeyCode::Tab && key.modifiers == KeyModifiers::SHIFT {
+        ratatui::crossterm::event::KeyEvent {
+            code: KeyCode::BackTab,
+            ..key
+        }
+    } else {
+        key
+    };
     // The last command's receipt goes as soon as you touch a key — it answered
     // the previous keystroke, and by now you have moved on. Cleared HERE and
     // not in the event loop so a test can drive it; and cleared BEFORE the key
     // is handled, so a command that leaves a receipt still leaves one.
     ui.flash = None;
+    if ui.pending_auth().is_some() {
+        // Authorization owns the keyboard, including modified edit/submit keys.
+        // Details scroll inside the transient panel, not in the transcript.
+        if permission_actions::is_shortcut(key) {
+            ack(ui, permission_actions::toggle_permission(session));
+            return false;
+        }
+        if key.modifiers.is_empty() {
+            match key.code {
+                KeyCode::Up | KeyCode::Down => {
+                    let delta = if key.code == KeyCode::Up { -1 } else { 1 };
+                    if let Err(error) = ui.domain.authorizations.move_selection(delta) {
+                        ack(ui, error.to_string());
+                    }
+                }
+                KeyCode::Enter | KeyCode::Esc => {
+                    if key.code == KeyCode::Esc {
+                        ui.domain.authorizations.select_refuse();
+                    }
+                    permission_actions::answer_selected(ui, session);
+                }
+                KeyCode::Char('f') => permission_actions::scoped_answer(ui, session, false),
+                KeyCode::Char('p') => permission_actions::scoped_answer(ui, session, true),
+                KeyCode::Char('i') => ack(ui, permission_actions::toggle_permission(session)),
+                KeyCode::PageUp | KeyCode::PageDown => match ui.authorization_prompt() {
+                    Ok(Some(prompt)) => {
+                        let (width, height) = hit.authorization_size;
+                        let line = authorization_panel::scroll(
+                            &prompt,
+                            width,
+                            height,
+                            key.code == KeyCode::PageDown,
+                        );
+                        ui.domain.authorizations.scroll_to(line);
+                    }
+                    Err(error) => ack(ui, error.to_string()),
+                    Ok(None) => {}
+                },
+                _ => {}
+            }
+        }
+        return false;
+    }
     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-    let alt = key.modifiers.contains(KeyModifiers::ALT);
     // A newline can be inserted while the slash menu is closed; the menu is only
     // open when the input is a partial slash, so this never conflicts.
     let newline = key
@@ -1206,7 +1417,13 @@ fn on_key(
     match key.code {
         KeyCode::PageDown if ctrl => ui.navigation = Some(tabs::Navigation::Next),
         KeyCode::PageUp if ctrl => ui.navigation = Some(tabs::Navigation::Previous),
+        _ if ui.panel.active() == Some(panels::AT_GRANTS) && !key.modifiers.is_empty() => {}
         _ if route_modal(ui, session, key.code) => {}
+        // Forms keep their backwards-field navigation; the composer and
+        // authorization cards use Shift+Tab without consuming the draft.
+        _ if permission_actions::is_shortcut(key) => {
+            ack(ui, permission_actions::toggle_permission(session));
+        }
         // Ctrl-D quits. Ctrl-C interrupts a running turn, else clears the input
         // line. Esc interrupts, else drops back to the latest when scrolled up.
         KeyCode::Char('d') if ctrl => return true,
@@ -1245,6 +1462,7 @@ fn on_key(
         // Modified Enter remains an edit; plain Enter submits here.
         KeyCode::Enter if !newline => {
             let submitted_ns = lattice::input_latency::clock_ns();
+            let submitted_at = std::time::Instant::now();
             let (line, kept) = match submission::submit(
                 &mut ui.draft,
                 &ui.domain.skills,
@@ -1252,26 +1470,22 @@ fn on_key(
             ) {
                 submission::Intent::Empty => return false,
                 submission::Intent::Command(line) => return run_slash(ui, &line, session),
-                submission::Intent::SkillCandidate(name) => {
-                    ui.live_output.submitted();
-                    ui.browsing.pin();
-                    ui.domain.turns.optimistic_activity();
-                    if let Some(session) = session {
-                        ui.input_latency.submitted(submitted_ns);
-                        session.send_with_origin(name, Vec::new(), ui.initial_origin.take());
-                    }
+                submission::Intent::SkillCandidate(_) => {
+                    ack(ui, "Complete the skill name with Tab before submitting");
                     return false;
                 }
                 submission::Intent::Message { text, kept } => (text, kept),
             };
             // Don't echo locally: the USER_MESSAGE we inject comes straight back
             // from the ledger and `ingest` renders it — one source of truth.
-            ui.live_output.submitted();
+            ui.transcript_cache.get_mut().invalidate();
+            // Mid-call input is not a replacement for already streamed text.
             ui.browsing.pin(); // jump back to the latest to watch the reply
                                // Optimistic: light up immediately. The USER_MESSAGE event coming
                                // back from the ledger is authoritative — it advances the turn (via
                                // note_turn_boundary), the same path a background wake takes.
-            ui.domain.turns.optimistic_activity();
+            ui.domain.turns.submitted_input();
+            ui.turn_clock.submitted(submitted_at);
             if let Some(session) = session {
                 // Only the ones whose placeholder is STILL in the line, in the
                 // order they appear there. Deleting a placeholder is how a
@@ -1280,26 +1494,6 @@ fn on_key(
                 let images = ui.draft.take_images(&kept);
                 ui.input_latency.submitted(submitted_ns);
                 session.send_with_origin(line, images, ui.initial_origin.take());
-            }
-        }
-
-        // y/n answers an open authorization card — only on an empty input
-        // line, so typing a message containing y/n is never hijacked
-        KeyCode::Char(c @ ('y' | 'n'))
-            if !ctrl
-                && !alt
-                && ui.domain.authorizations.next().is_some()
-                && ui.draft.editor().text().is_empty() =>
-        {
-            // Hide this question immediately, including for a headless caller.
-            // Only the later decision or outcome retires its historical fact.
-            let request = ui
-                .domain
-                .authorizations
-                .answer_oldest()
-                .expect("answerable question");
-            if let Some(session) = session {
-                session.authorize(&request, c == 'y');
             }
         }
 
@@ -1325,6 +1519,7 @@ fn on_key(
 struct Hit {
     /// Text columns from the most recent draw, shared with vertical editing.
     input_width: usize,
+    authorization_size: (usize, usize),
     area: ratatui::layout::Rect,
     offset: usize,
     /// Earlier groups were deliberately not laid out, so total height is unknown.
@@ -1343,7 +1538,22 @@ struct Hit {
 
 fn on_mouse(ui: &mut Ui, m: ratatui::crossterm::event::MouseEvent, hit: &Hit) {
     use mouse_intent::Intent;
-    match mouse_intent::interpret(m, ui.panel.is_visible(), hit.mouse_targets()) {
+    let authorization = ui.pending_auth().is_some();
+    let intent = mouse_intent::interpret(
+        m,
+        ui.panel.is_visible() && !authorization,
+        hit.mouse_targets(),
+    );
+    if authorization {
+        // Keep the transcript inspectable without activating suspended controls.
+        match intent {
+            Some(Intent::Scroll(delta)) => scroll_by(ui, delta, hit),
+            Some(Intent::Jump) => ui.browsing.pin(),
+            _ => {}
+        }
+        return;
+    }
+    match intent {
         Some(Intent::PanelUp(lines)) => ui.panel.scroll_up(lines),
         Some(Intent::PanelDown(lines)) => ui.panel.scroll_down(lines),
         Some(Intent::Scroll(delta)) => scroll_by(ui, delta, hit),
@@ -1572,7 +1782,11 @@ fn draw_ui<B: ratatui::backend::Backend>(
 where
     B::Error: backend_error::IntoIoError,
 {
-    let hit = draw(term, ui)?;
+    let hit = draw_cached(
+        term,
+        ui,
+        Some((&ui.transcript_cache, ui.browsing.folds_revision())),
+    )?;
     if ui.panel.active().is_none() {
         if let Some(top) = hit.top {
             ui.browsing.drawn(top, hit.more_below);
@@ -1584,6 +1798,17 @@ where
 fn draw<B: ratatui::backend::Backend>(
     term: &mut Terminal<B>,
     view: &dyn View,
+) -> std::io::Result<Hit>
+where
+    B::Error: backend_error::IntoIoError,
+{
+    draw_cached(term, view, None)
+}
+
+fn draw_cached<B: ratatui::backend::Backend>(
+    term: &mut Terminal<B>,
+    view: &dyn View,
+    cache: Option<(&std::cell::RefCell<transcript::Cache>, u64)>,
 ) -> std::io::Result<Hit>
 where
     B::Error: backend_error::IntoIoError,
@@ -1603,10 +1828,15 @@ where
     let picker = view
         .picker()
         .map(|cursor| (cursor, picker_lines(&models, cursor)));
-    let mode_h = match (&dial, &picker) {
-        (Some(_), _) => 2,
-        (_, Some((_, lines))) => lines.len() as u16,
-        _ => 0,
+    let authorization = view.authorization_prompt()?;
+    let mode_h = if authorization.is_some() {
+        authorization_panel::HEIGHT
+    } else {
+        match (&dial, &picker) {
+            (Some(_), _) => 2,
+            (_, Some((_, lines))) => lines.len() as u16,
+            _ => 0,
+        }
     };
     // Keep the palette compact; its visible window follows the selection.
     // Matching and keyboard navigation still use the complete candidate list.
@@ -1619,7 +1849,9 @@ where
     // coexist with the slash menu (the keystroke that opens the menu clears the
     // receipt), so they take turns in the same place. A blank row above it,
     // like the queued lines have.
-    let flash = view.flash().filter(|_| hint_h == 0 && mode_h == 0);
+    let flash = view
+        .flash()
+        .filter(|_| hint_h == 0 && (mode_h == 0 || authorization.is_some()));
     let flash_h: u16 = match flash {
         Some(text) => (text.split('\n').count() as u16).min(4) + 1,
         None => 0,
@@ -1645,10 +1877,8 @@ where
     // after the turn ends, settling into "Done" rather than vanishing. It only
     // hides before the very first turn.
     let show_line = view.busy() || view.waiting() || view.done_at().is_some();
-    // Lines already said that the model has not been shown yet. They belong
-    // beside the input box, not in the transcript: the transcript is the
-    // ledger's story of what HAPPENED, and "not yet heard" is a fact about
-    // right now, which no replay of the ledger could reconstruct.
+    // Input submitted while busy waits beside the editor until an ordinary
+    // request includes it. Idle submissions go straight into the transcript.
     let queued = view.unseen();
     let queued_h = (queued.len() as u16).min(QUEUED_ROWS);
     // Blank, the line, blank. The trailing blank goes when something waits
@@ -1705,7 +1935,12 @@ where
                                                                 // The welcome scene rides at the top and scrolls with the talk; it fills
                                                                 // the transcript (bar the label lines) so a fresh screen is all globe.
         let art_h = content.height as usize;
-        let page = match transcript::page(view, spinner, inner_w, art_h) {
+        let page = match match cache {
+            Some((cache, folds)) => cache
+                .borrow_mut()
+                .page(view, spinner, inner_w, art_h, folds),
+            None => transcript::page(view, spinner, inner_w, art_h),
+        } {
             Ok(page) => page,
             Err(error) => {
                 transcript_error = Some(error);
@@ -1761,6 +1996,7 @@ where
         }
         hit = Hit {
             input_width,
+            authorization_size: (0, 0),
             area: content,
             offset,
             more_above,
@@ -1799,7 +2035,7 @@ where
         // the input box and the status bar, and the status bar is where it
         // says how to get out. `Clear` wipes the rows the panel does not fill,
         // so no transcript shows through beneath it.
-        if let Some(at) = view.panel() {
+        if let Some(at) = view.panel().filter(|_| authorization.is_none()) {
             frame.render_widget(ratatui::widgets::Clear, areas[0]);
             let mut lines = panel_lines(at, view, areas[0].width as usize);
             let height = areas[0].height as usize;
@@ -1848,7 +2084,7 @@ where
         // a tool, else thinking); finished → the dot settles and the phrase is
         // wiped and typed over to "Done".
         if think_h > 0 {
-            let think = activity::line(view);
+            let think = activity::line(view, areas[1].width as usize);
             frame.render_widget(
                 Paragraph::new(think),
                 ratatui::layout::Rect {
@@ -1909,22 +2145,27 @@ where
         // Row 0 gets the ❯ prompt; continuation rows a matching 2-space indent.
         // Unless the dial has the box, in which case there is no prompt at
         // all — that absence is what says a mode is running.
-        let input_lines: Vec<Line> = match (dial, &picker) {
-            (Some(cursor), _) => dial_lines(&view.effort(), cursor),
-            (_, Some((_, lines))) => lines.clone(),
-            _ => input_layout
-                .rows
-                .iter()
-                .enumerate()
-                .skip(first_input_row)
-                .take(visible_height)
-                .map(|(i, row)| {
-                    Line::from(vec![
-                        Span::styled(if i == 0 { "❯ " } else { "  " }, caret),
-                        Span::styled(row.to_string(), Style::default().fg(FG)),
-                    ])
-                })
-                .collect(),
+        let input_lines: Vec<Line> = if let Some(prompt) = &authorization {
+            hit.authorization_size = (input_area.width.saturating_sub(2) as usize, visible_height);
+            authorization_panel::lines(prompt, hit.authorization_size.0, hit.authorization_size.1)
+        } else {
+            match (dial, &picker) {
+                (Some(cursor), _) => dial_lines(&view.effort(), cursor),
+                (_, Some((_, lines))) => lines.clone(),
+                _ => input_layout
+                    .rows
+                    .iter()
+                    .enumerate()
+                    .skip(first_input_row)
+                    .take(visible_height)
+                    .map(|(i, row)| {
+                        Line::from(vec![
+                            Span::styled(if i == 0 { "❯ " } else { "  " }, caret),
+                            Span::styled(row.to_string(), Style::default().fg(FG)),
+                        ])
+                    })
+                    .collect(),
+            }
         };
         frame.render_widget(
             Paragraph::new(input_lines).block(
@@ -1956,7 +2197,9 @@ where
         // a report on things you cannot touch until you take it — and the way
         // out is written in these keys and nowhere else, which is also why this
         // half of the bar is not configurable.
-        let (keys, mode): (Vec<Span>, bool) = if view.panel() == Some(AT_COMPONENTS) {
+        let (keys, mode): (Vec<Span>, bool) = if authorization.is_some() {
+            (vec![Span::styled(authorization_panel::KEYS, dimmed)], true)
+        } else if view.panel() == Some(AT_COMPONENTS) {
             (
                 vec![Span::styled(
                     "↑↓ choose · Enter wiring · u remove · ← → tabs · Esc close",
@@ -1964,22 +2207,31 @@ where
                 )],
                 true,
             )
-        } else if view.panel().is_some() {
+        } else if view.panel() == Some(panels::AT_GRANTS) {
             (
                 vec![Span::styled(
-                    "↑↓ PgUp/PgDn scroll · ← → tabs · Esc close",
+                    if view
+                        .grant_panel()
+                        .is_some_and(|panel| panel.confirming.is_some())
+                    {
+                        "Enter confirm revoke · PgUp/PgDn details · Esc cancel"
+                    } else {
+                        "Up/Down select · d revoke · r refresh · PgUp/PgDn scroll · Esc close"
+                    },
                     dimmed,
                 )],
                 true,
             )
-        } else if view.pending_auth().is_some() {
+        } else if view.panel().is_some() {
             (
-                vec![
-                    // Warm, not cool: this is not a handle, it is a demand.
-                    // Nothing else moves until it is answered.
-                    Span::styled("⚠ authorization waiting", Style::default().fg(WARM)),
-                    Span::styled(" · y allow · n refuse", dimmed),
-                ],
+                vec![Span::styled(
+                    if view.panel() == Some(panels::AT_EXPERTS) {
+                        "Experts · PgUp/PgDn scroll"
+                    } else {
+                        "↑↓ PgUp/PgDn scroll · ← → tabs · Esc close"
+                    },
+                    dimmed,
+                )],
                 true,
             )
         } else if view.scroll() > 0 && more_below {
@@ -2022,7 +2274,17 @@ where
             (vec![Span::styled("Ctrl-D quit", dimmed)], false)
         };
 
-        let bar = areas[6];
+        let mut bar = areas[6];
+        if view.interface_permission() && bar.width >= 10 {
+            let padding = u16::from(bar.width > 10);
+            let badge =
+                ratatui::layout::Rect::new(bar.right() - 10 - padding, bar.y, 10, bar.height);
+            frame.render_widget(
+                Paragraph::new("permission").style(Style::default().fg(ratatui::style::Color::Red)),
+                badge,
+            );
+            bar.width -= 10 + padding;
+        }
         let keys_w: usize = keys.iter().map(|s| wrap::str_cols(&s.content)).sum();
         let mut state = if mode { Vec::new() } else { status_state(view) };
         // Too narrow: shed readouts from the far end, one at a time, and never
@@ -2193,6 +2455,10 @@ mod background_baseline;
 mod compact_tests;
 
 #[cfg(test)]
+#[path = "interruption_tests.rs"]
+mod interruption_tests;
+
+#[cfg(test)]
 mod tests {
     // Exercise the same entry dispatch and indentation as the real transcript.
     fn tool_lines(
@@ -2220,6 +2486,9 @@ mod tests {
         assert!(!super::animating(&u));
         assert!(u.thinking().is_empty());
         assert!(u.streaming().is_empty());
+        // This fixture has no real timestamps. Keep the animation comparison
+        // independent of live elapsed time; the summary clock has controlled tests.
+        u.turn_clock = Default::default();
         let frame = snapshot(&u, 100, 30).rows.join("\n");
         assert!(frame.contains("Waiting for results"), "{frame}");
         assert!(!frame.contains("Done"));
@@ -2236,6 +2505,7 @@ mod tests {
             core_events::USER_MESSAGE,
             lattice::components::minimal_loop::WAITING,
             core_events::MODEL_CALL_STARTED,
+            core_events::MODEL_CALL_COMPLETED,
             core_events::TURN_COMPLETED,
         ]
         .into_iter()
@@ -2244,6 +2514,9 @@ mod tests {
             let mut event = test_event(kind, &[]);
             event.seq = index as u64 + 1;
             event.id = format!("ev_{}_waiting", event.seq);
+            if index >= 3 {
+                event.causes = vec![format!("ev_{}_waiting", event.seq - 1)];
+            }
             event
         })
         .collect();
@@ -2252,7 +2525,8 @@ mod tests {
         u.absorb(&events[2], 30);
         assert!(!u.waiting());
         assert!(u.busy());
-        u.absorb(&events[3], 40);
+        u.absorb(&events[3], 39);
+        u.absorb(&events[4], 40);
         assert!(!u.waiting());
         assert!(!u.busy());
         assert_eq!(u.domain.turns.done_at(), Some(40));
@@ -2848,6 +3122,7 @@ mod tests {
         domain.turns.seed_busy(busy);
         Ui {
             domain,
+            turn_clock: Default::default(),
             workspace: "/tmp/work".to_string(),
             bar: Vec::new(),
             entries,
@@ -2855,6 +3130,8 @@ mod tests {
             links: link_actions::LinkOpener::default(),
             event_facts: None,
             cards: None,
+            transcript_cache: Default::default(),
+            interface_permission: false,
             navigation: None,
             tab_line: String::new(),
             replayed_through: 0,
@@ -2870,6 +3147,8 @@ mod tests {
             panel: panels::navigation::PanelNavigation::default(),
             documents: None,
             controls: ModelControls::default(),
+            experts: expert_controls::ExpertControls::default(),
+            grants: grant_controls::GrantControls::default(),
         }
     }
 
@@ -3456,9 +3735,9 @@ mod tests {
         u.parts = vec![
             (
                 "fs".into(),
-                "fs-tools".into(),
+                "fs-reader".into(),
                 "in-process",
-                "Read Write".into(),
+                "Read Ls".into(),
                 false,
                 vec![
                     "trust.forward → fs.execute".into(),
@@ -4542,8 +4821,11 @@ mod tests {
         assert!(u.domain.turns.busy() && u.domain.turns.waiting());
         u.tick = 10;
         fold_render(&mut u, RenderEvent::Quiescent).unwrap();
-        assert!(!u.domain.turns.busy() && u.domain.turns.waiting());
-        assert_eq!(u.domain.turns.done_at(), Some(10));
+        assert!(u.domain.turns.busy() && u.domain.turns.waiting());
+        assert!(
+            u.domain.turns.done_at().is_none(),
+            "a late quiet notice cannot settle optimistic input"
+        );
         fold_render(
             &mut u,
             RenderEvent::Appended(Box::new(test_event(
@@ -4553,23 +4835,24 @@ mod tests {
         )
         .unwrap();
         assert_eq!(u.domain.turns.history(), history);
-        assert!(!u.domain.turns.busy() && u.domain.turns.waiting());
-        assert_eq!(u.domain.turns.done_at(), Some(10));
+        assert!(u.domain.turns.busy() && u.domain.turns.waiting());
+        assert!(u.domain.turns.done_at().is_none());
         for purpose in [serde_json::Value::Null, json!("condense")] {
             let mut background = test_event(core_events::MODEL_CALL_STARTED, &[]);
             background.payload = json!({"purpose":purpose});
             u.domain.unseen.restore(vec!["not yet shown".into()]);
             fold_render(&mut u, RenderEvent::Appended(Box::new(background))).unwrap();
-            assert!(
-                u.domain.unseen.lines().is_empty(),
-                "background requests still clear the unseen list"
+            assert_eq!(
+                u.domain.unseen.lines(),
+                ["not yet shown"],
+                "background requests do not consume pending input"
             );
             assert_eq!(u.domain.turns.history(), history);
-            assert!(!u.domain.turns.busy() && u.domain.turns.waiting());
-            assert_eq!(u.domain.turns.done_at(), Some(10));
+            assert!(u.domain.turns.busy() && u.domain.turns.waiting());
+            assert!(u.domain.turns.done_at().is_none());
         }
         u.note_turn_boundary(&test_event(core_events::INTERRUPTED, &[]), 13);
-        assert_eq!(u.domain.turns.done_at(), Some(10));
+        assert!(u.domain.turns.done_at().is_none());
         u.note_turn_boundary(&test_event(core_events::USER_MESSAGE, &[]), 14);
         assert!(
             u.domain.turns.busy()
@@ -5268,24 +5551,12 @@ mod tests {
         );
     }
 
-    /// The question the turn is waiting on must be LOUD. Asserted on the style
-    /// rather than through a frame snapshot, because a snapshot keeps the
-    /// characters and throws the colours away — the very thing under test.
     #[test]
-    fn an_approval_question_is_drawn_in_the_error_colour() {
+    fn approval_history_never_allocates_transcript_rows() {
         let entry = Entry::Approval("run wants in\n    y = allow".to_string());
-        let lines = entry_lines(&entry, ' ', false, 80);
-        assert_eq!(lines.len(), 2, "one line per line of the question");
-        for (line, _) in &lines {
-            for span in &line.spans {
-                assert_eq!(
-                    span.style.fg,
-                    Some(ERR),
-                    "every part of the question is in the error colour"
-                );
-            }
-        }
-        assert!(lines[0].0.spans[0].content.contains('⚠'));
+        assert!(entry_lines(&entry, ' ', false, 80).is_empty());
+        let u = ui(vec![entry.clone(), entry], false);
+        assert!(transcript_body(&u, ' ', 80).is_empty());
     }
 
     /// Every region the frame lays out must get its own rows. A region added
@@ -5325,6 +5596,30 @@ mod tests {
         );
     }
 
+    #[test]
+    fn idle_input_enters_transcript_without_a_pending_flash() {
+        let mut u = ui(vec![], false);
+        u.domain.turns.submitted_input();
+        let input = serde_json::from_value(serde_json::json!({
+            "v":1, "id":"idle-input", "seq":1, "stream":"main", "time":"t",
+            "type":core_events::USER_MESSAGE, "source":"ui", "causes":[],
+            "payload":{"text":"visible immediately"}
+        }))
+        .unwrap();
+        fold_render(&mut u, RenderEvent::Appended(Box::new(input))).unwrap();
+        assert!(u.unseen().is_empty());
+        assert_eq!(u.entry_count(), 1);
+        let screen = snapshot(&u, 76, 20);
+        assert_eq!(
+            screen
+                .rows
+                .iter()
+                .filter(|row| row.contains("visible immediately"))
+                .count(),
+            1
+        );
+    }
+
     /// A line said while a question was already out is on the ledger — it was
     /// really said — but the model has not been shown it. That is a fact about
     /// right now, not about what happened, so it belongs beside the input box
@@ -5346,6 +5641,12 @@ mod tests {
             reason: None,
             payload: serde_json::json!({"text": text}),
         };
+        let active = lattice::EventEnvelope {
+            event_type: core_events::MODEL_CALL_STARTED.to_string(),
+            payload: serde_json::json!({"input":{"parts":[]}}),
+            ..said("active question")
+        };
+        fold_render(&mut u, RenderEvent::Appended(Box::new(active))).unwrap();
         // Through the LIVE path, not by calling the fold step directly. The
         // display half of this feature was dead from the day it was written
         // — the live drain simply never called `note_unseen` — and a test
@@ -5359,14 +5660,15 @@ mod tests {
         assert_eq!(u.unseen(), ["wait, also this"]);
         let s = snapshot(&u, 76, 20);
         assert!(s.has("wait, also this"), "it shows while it waits");
-        // ABOVE the input line — beside where the reader's own words are
-        // typed, not among the things that have already happened
-        // It shows in TWO places, and they say different things: the
-        // transcript records that the line was said, the queued area says it
-        // has not been carried to the model yet. Locate the queued one by
-        // taking the last occurrence — a transcript user card is drawn with
-        // the same `❯` the input line uses, so neither can be found by
-        // prefix alone.
+        assert_eq!(
+            s.rows
+                .iter()
+                .filter(|row| row.contains("wait, also this"))
+                .count(),
+            1
+        );
+        assert_eq!(u.entry_count(), 0, "pending input is not a transcript card");
+        // The sole copy waits above the editor until a request includes it.
         let last_of = |needle: &str| {
             s.rows
                 .iter()
@@ -5383,6 +5685,7 @@ mod tests {
         // The next question carries it; the box clears
         let asked = lattice::EventEnvelope {
             event_type: core_events::MODEL_CALL_STARTED.to_string(),
+            payload: serde_json::json!({"input":{"parts":[{"event":"wait, also this"}]}}),
             ..said("q")
         };
         fold_render(&mut u, RenderEvent::Appended(Box::new(asked))).unwrap();
@@ -5582,7 +5885,172 @@ mod tests {
     }
 
     #[test]
-    fn authorization_keys_advance_without_receipts_but_do_not_steal_typing() {
+    fn authorization_panel_replaces_prompt_and_restores_it_after_cancellation() {
+        let mut u = ui(
+            vec![Entry::Approval(
+                "Browser request\n    click a button\n    y = allow · n = refuse".into(),
+            )],
+            false,
+        );
+        u.draft.edit().insert_str("unsent draft");
+        u.panel.show(AT_COMMANDS);
+        let mut ask = test_event(trust_policy::AUTH_REQUESTED, &["call-a"]);
+        ask.id = "question-a".into();
+        ask.payload = json!({"tool":"Browser", "summary":"click a button"});
+        u.note_authorization(&ask);
+        for (width, height) in [(80, 30), (24, 12)] {
+            let mut term = Terminal::new(TestBackend::new(width, height)).unwrap();
+            draw(&mut term, &u).unwrap();
+            let text = screen(&term);
+            assert!(text.contains("> Refuse request"), "{text}");
+            if width >= 80 {
+                assert!(
+                    text.contains("click a button"),
+                    "authorization must expose details in its own panel: {text}"
+                );
+            }
+            assert!(
+                !text.contains("unsent draft"),
+                "draft must be hidden: {text}"
+            );
+            assert!(
+                !text.contains("y = allow"),
+                "old shortcuts must not be advertised"
+            );
+        }
+        u.note_authorization(&test_event(core_events::INTERRUPTED, &["call-a"]));
+        assert!(u.authorization_prompt().unwrap().is_none());
+        let mut term = Terminal::new(TestBackend::new(80, 30)).unwrap();
+        draw(&mut term, &u).unwrap();
+        assert!(screen(&term).contains("unsent draft"));
+    }
+
+    #[test]
+    fn authorization_details_scroll_in_the_panel_and_leave_no_history_residue() {
+        use ratatui::crossterm::event::KeyEvent;
+        let summary = format!("{}\nLAST-REVIEW-LINE", "review this command\n".repeat(35));
+        let mut ask = test_event(trust_policy::AUTH_REQUESTED, &["call"]);
+        ask.id = "scroll-question".into();
+        ask.payload = json!({"tool":"Run", "summary":summary});
+        let mut u = ui(
+            vec![Entry::Approval("HISTORICAL-APPROVAL-ONLY".into())],
+            false,
+        );
+        u.note_authorization(&ask);
+        u.draft.edit().insert_str("saved draft");
+        let mut term = Terminal::new(TestBackend::new(80, 30)).unwrap();
+        let mut hit = draw(&mut term, &u).unwrap();
+        assert!(!screen(&term).contains("LAST-REVIEW-LINE"));
+        assert!(!screen(&term).contains("HISTORICAL-APPROVAL-ONLY"));
+        let transcript_offset = u.browsing.offset();
+        for _ in 0..20 {
+            on_key(&mut u, None, KeyEvent::from(KeyCode::PageDown), &hit);
+            hit = draw(&mut term, &u).unwrap();
+            if screen(&term).contains("LAST-REVIEW-LINE") {
+                break;
+            }
+        }
+        assert!(screen(&term).contains("LAST-REVIEW-LINE"));
+        assert_eq!(u.browsing.offset(), transcript_offset);
+        assert_eq!(u.input(), "saved draft");
+        let last = u.authorization_prompt().unwrap().unwrap().detail_line;
+        on_key(&mut u, None, KeyEvent::from(KeyCode::PageUp), &hit);
+        assert!(u.authorization_prompt().unwrap().unwrap().detail_line < last);
+        on_key(&mut u, None, KeyEvent::from(KeyCode::Esc), &hit);
+        draw(&mut term, &u).unwrap();
+        let shown = screen(&term);
+        assert!(shown.contains("saved draft"));
+        assert!(!shown.contains("LAST-REVIEW-LINE"));
+        assert!(!shown.contains("HISTORICAL-APPROVAL-ONLY"));
+    }
+
+    #[test]
+    fn authorization_panel_ignores_modified_submit_and_repeat_keys() {
+        use ratatui::crossterm::event::KeyEvent;
+        let mut u = ui(vec![], false);
+        u.draft.edit().insert_str("draft");
+        let hit = Hit::default();
+        on_key(
+            &mut u,
+            None,
+            KeyEvent::new(KeyCode::Left, KeyModifiers::NONE),
+            &hit,
+        );
+        let cursor = u.cursor();
+        u.domain
+            .authorizations
+            .restore(vec![("first".into(), "call-a".into())]);
+        for key in [
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT),
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT),
+            KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL),
+            KeyEvent::new(KeyCode::Char('v'), KeyModifiers::CONTROL),
+            KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE),
+            KeyEvent::new_with_kind(KeyCode::Enter, KeyModifiers::NONE, KeyEventKind::Repeat),
+        ] {
+            on_key(&mut u, None, key, &hit);
+        }
+        assert_eq!(u.pending_auth(), Some("first"));
+        assert_eq!(u.input(), "draft");
+        assert_eq!(u.cursor(), cursor);
+        assert!(!u.domain.turns.busy(), "no chat submission or interrupt");
+        u.panel.show(AT_COMMANDS);
+        u.panel.scroll_down(3);
+        let panel_scroll = u.panel_scroll();
+        on_mouse(
+            &mut u,
+            ratatui::crossterm::event::MouseEvent {
+                kind: ratatui::crossterm::event::MouseEventKind::ScrollUp,
+                column: 0,
+                row: 0,
+                modifiers: KeyModifiers::NONE,
+            },
+            &hit,
+        );
+        assert_eq!(
+            u.panel_scroll(),
+            panel_scroll,
+            "suspended panel must not consume scrolling"
+        );
+    }
+
+    #[test]
+    fn authorization_panel_preserves_draft_and_enter_answers_only_one_request() {
+        use ratatui::crossterm::event::KeyEvent;
+        let mut u = ui(vec![], false);
+        u.draft.edit().insert('x');
+        u.domain.authorizations.restore(vec![
+            ("first".into(), "call-a".into()),
+            ("second".into(), "call-b".into()),
+        ]);
+        let cursor = u.cursor();
+        let hit = Hit::default();
+        for code in [KeyCode::Char('y'), KeyCode::Backspace, KeyCode::Left] {
+            on_key(&mut u, None, KeyEvent::new(code, KeyModifiers::NONE), &hit);
+        }
+        absorb_paste(&mut u, "not chat input");
+        assert_eq!(u.input(), "x", "authorization must isolate the draft");
+        assert_eq!(u.cursor(), cursor);
+        on_key(
+            &mut u,
+            None,
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+            &hit,
+        );
+        assert_eq!(u.pending_auth(), Some("second"));
+        on_key(
+            &mut u,
+            None,
+            KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
+            &hit,
+        );
+        assert_eq!(u.pending_auth(), None);
+        assert_eq!(u.input(), "x");
+        assert_eq!(u.cursor(), cursor);
+    }
+
+    #[test]
+    fn authorization_keys_advance_without_receipts_and_isolate_typing() {
         use ratatui::crossterm::event::KeyEvent;
         let mut u = ui(vec![], false);
         for (question, call) in [("first", "call-a"), ("second", "call-b")] {
@@ -5594,7 +6062,7 @@ mod tests {
         let hit = Hit::default();
         u.draft.edit().insert('x');
         on_key(&mut u, None, key('y', KeyModifiers::NONE), &hit);
-        assert_eq!(u.draft.editor().text(), "xy");
+        assert_eq!(u.draft.editor().text(), "x");
         assert_eq!(u.pending_auth(), Some("first"));
         u.draft.edit().clear();
         on_key(&mut u, None, key('y', KeyModifiers::CONTROL), &hit);
@@ -5602,10 +6070,34 @@ mod tests {
         on_key(&mut u, None, key('n', KeyModifiers::ALT), &hit);
         assert_eq!(u.pending_auth(), Some("first"));
         u.draft.edit().clear();
-        on_key(&mut u, None, key('y', KeyModifiers::NONE), &hit);
+        on_key(
+            &mut u,
+            None,
+            KeyEvent::new(KeyCode::Up, KeyModifiers::NONE),
+            &hit,
+        );
+        assert_eq!(
+            u.authorization_prompt().unwrap().unwrap().selected,
+            view::AuthorizationChoice::Permanent
+        );
+        on_key(
+            &mut u,
+            None,
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+            &hit,
+        );
         assert_eq!(u.pending_auth(), Some("second"));
+        assert_eq!(
+            u.authorization_prompt().unwrap().unwrap().selected,
+            view::AuthorizationChoice::Refuse
+        );
         assert!(u.busy());
-        on_key(&mut u, None, key('n', KeyModifiers::NONE), &hit);
+        on_key(
+            &mut u,
+            None,
+            KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
+            &hit,
+        );
         assert_eq!(u.pending_auth(), None);
         assert!(
             !u.busy(),
@@ -5646,6 +6138,7 @@ mod tests {
         owner[4] = Some("mid".to_string());
         let hit = Hit {
             input_width: 36,
+            authorization_size: (0, 0),
             area: ratatui::layout::Rect::new(0, 2, 40, 3),
             offset: 3,
             more_above: false,
@@ -5694,6 +6187,7 @@ mod tests {
         // 50 rows in a 6-high viewport: the top is reached at 44 rows up.
         let hit = Hit {
             input_width: 56,
+            authorization_size: (0, 0),
             area: ratatui::layout::Rect::new(0, 1, 60, 6),
             offset: 0,
             more_above: false,
@@ -5877,10 +6371,15 @@ mod tests {
         // is the point.)
         let session = scripted_session();
         run_slash(&mut u, "/model sonnet", Some(&session));
-        // Waited on causally: the session answers with a notice and then goes
-        // quiet, so the quiet IS the signal that the answer has arrived.
-        while let Some(render) = session.next_render() {
-            let done = matches!(render, RenderEvent::Quiescent);
+        // Startup and interface control can also become quiescent. Wait for
+        // this command's receipt, not an unrelated earlier quiet notification.
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let render = session
+                .next_render_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+                .expect("model swap must produce a receipt");
+            let done = matches!(&render, RenderEvent::Notice { source, payload }
+                if source == "model" && payload["note"].is_string());
             fold_render(&mut u, render).unwrap();
             if done {
                 break;
@@ -5973,6 +6472,7 @@ mod tests {
             context_window: 64_000,
             usage_input_field: "input_tokens".into(),
             profile: None,
+            entry_id: None,
             catalog_problems: Vec::new(),
             system: "Test model.".into(),
             thinking: None,
@@ -6234,9 +6734,9 @@ mod tests {
             ),
             (
                 "fs".to_string(),
-                "fs-tools".to_string(),
+                "fs-reader".to_string(),
                 "in-process",
-                "Read Ls Write Edit".to_string(),
+                "Read Ls".to_string(),
                 false,
                 Vec::new(),
             ),
@@ -6251,11 +6751,11 @@ mod tests {
         };
 
         assert!(head(100).contains("provides"), "{}", head(100));
-        assert!(fs(100).contains("Read Ls Write Edit"), "{}", fs(100));
+        assert!(fs(100).contains("Read Ls"), "{}", fs(100));
 
         // The last column is the first to go, and what stays is whole.
         assert!(!head(46).contains("provides"), "{}", head(46));
-        assert!(fs(46).contains("fs-tools"), "{}", fs(46));
+        assert!(fs(46).contains("fs-reader"), "{}", fs(46));
 
         // Nothing ever runs past the panel's edge.
         for width in [30usize, 46, 60, 100, 160] {
@@ -6594,6 +7094,7 @@ mod tests {
         u.domain.background.fixture_push(view::Live {
             kind: "expert",
             key: "expert:1".to_string(),
+            reference: None,
             label: "explorer".to_string(),
             standing: false,
             fires: 0,

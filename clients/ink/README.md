@@ -1,96 +1,94 @@
-# @lattice/ink
+# Lattice Ink client
 
-A React/[Ink](https://github.com/vadimdemedes/ink) frontend for the Lattice daemon.
+[简体中文](README.zh-CN.md) · [Documentation](../../docs/README.md) · [Developer reference (Chinese)](development.zh-CN.md)
 
-It connects to the daemon over its Unix socket and speaks **only the wire
-protocol** (NDJSON — one JSON object per line). It contains no Rust and knows
-nothing about the core's internals; the core does not know it is written in
-JavaScript. This is Lattice's "language-agnostic frontend" made real: the
-frontend is just another driver on the pure-data boundary.
+Ink is an alternative terminal interface for Lattice, with tabs for viewing multiple conversations. Configure a model and start the Lattice background service first, then open the client to connect to it.
 
-## Run
+<a id="run"></a>
 
-先按根目录 README 配置模型目录与密钥环境变量，再从仓库根目录启动 Rust daemon：
+## Start the daemon, then the client
 
-```
+Prepare Node.js 18 or newer and npm. Running the background service from source also needs the [Rust build prerequisites](../../docs/guides/installation.md#source-build-available-now).
+
+**1. Prepare model configuration.** Follow [Model configuration](../../docs/guides/model-configuration.md). Make configuration and keys available in the terminal that starts the **background service**, which reads them at startup. Prepare the initial configuration through the ordinary terminal setup guide or by editing the configuration file before starting the service.
+
+**2. Start the service** from the repository root:
+
+```bash
 cargo run --bin lattice -- serve
 ```
 
-Then, here:
+This uses the repository as the working directory. To work in another project, run your built `lattice serve` from that project directory. Tools can also access files outside the working directory.
 
-```
+**3. Start the client** in another terminal, from the repository root:
+
+```bash
+cd clients/ink
 npm install
 npm start
 ```
 
-- `Enter` sends · `Esc` interrupts a running turn · `Ctrl-C` quits
-- `Tab` / `Shift+Tab` cycle tabs
-- Slashes are parsed in the driver (the core knows none of them):
-  - `/new [name]` — open a new conversation in a new tab
-  - `/btw [question]` — open a **sidechannel** derived from the current tab: a
-    new conversation that observes the parent read-only (marked `⌥`), without
-    disturbing it
-  - `/tab <n>` — switch to tab n · `/close` — close the current tab
-  - `/exit` quits · `/clear` clears the current tab
+The default connection path is `~/.lattice/daemon.sock`. When changing it with `LATTICE_SOCKET`, use the same value on both ends. `LATTICE_STREAM` selects the conversation name, defaulting to `main`. Two clients using the same name operate on the same conversation.
 
-Environment:
+If connection fails, check that the service is running and the paths match, then reopen the client to connect. Keep existing socket files; another service may be using them. See [Troubleshooting](../../docs/guides/troubleshooting.md) for account or startup errors.
 
-- `LATTICE_SOCKET` — socket path (default `~/.lattice/daemon.sock`)
-- `LATTICE_STREAM` — which conversation to attach to (default `main`); two
-  clients attaching to the same stream watch the same conversation
+## Everyday controls
 
-## 历史分页
+| Control | What it does |
+| --- | --- |
+| `Enter` | Send the input draft. |
+| `Tab` | Switch tabs. |
+| `Esc` | Request interruption of the current busy conversation; other clients sharing it also see the change. |
+| `/new [name]` | Open a tab for the named conversation. Omitting the name generates a new one; an existing name attaches to that conversation. |
+| `/btw [question]` | Open a side conversation that can read the current conversation's history to discuss something else. The current conversation keeps running; tools in the side conversation can also perform actions. |
+| `/tab <n>` | Switch to tab n. |
+| `/close` | Close the current tab while keeping the background conversation; the last tab stays open. |
+| `/exit` or `Ctrl-C` | Exit the client. The background service and its tasks continue. |
+| `/clear` | Clear the current tab's live display. Model context, saved history, running tasks, permissions and the older page being viewed remain in place. |
 
-客户端在握手时声明 `history-pages`。首次只接收最近一页，同时接收截至该页边界的忙碌、等待、未答授权和技能菜单状态；这些状态不会因为查看旧页而倒退。`/older` 每次向前读取一页，`/latest` 重新附着回到最新位置。界面只保留最近 500 条显示记录和当前旧页，不自动下载整本账。
+Other slash-prefixed text, such as `/reset`, is sent to the model as a message. Use the listed commands for client operations.
 
-服务端每页最多 128 条事件，原始记录字节预算为 128 KiB；单条超大的事件单独发送，预算不是网络编码后的严格字节上限。游标绑定流、附着代次和历史边界，只能顺序消费；新事件仍实时到达，旧页不混入边界之后的事件。读取失败返回携带原游标的 `history_error`，不推进位置。未声明分页能力的旧客户端只能附着到一页以内的历史，超出后明确要求升级，不静默截断。
+<a id="历史分页"></a>
 
-## The protocol, in one screen
+## Read earlier history
 
-Client → daemon (externally tagged, snake_case):
+Use `/older` to move back one page and `/latest` to return to the latest position. `/latest` reattaches this tab to the conversation and ends its previous temporary permission; reopen the client to reconnect after a lost network connection.
 
-```json
-{"attach": {"stream": "main", "template": null}}
-{"send_text": {"stream": "main", "text": "hello"}}
-{"interrupt": {"stream": "main"}}
-```
+The interface displays up to 500 recent live records plus the older page you are viewing. The complete history stays in the service, and model context is managed separately. New messages continue to arrive while viewing older pages; permission and work state reflect the current service state. A failed page read preserves your position so you can try again.
 
-Daemon → client:
+<a id="操作授权"></a>
 
-```json
-{"attached": {"stream": "main", "replay": [<event>, ...]}}
-{"appended": {"stream": "main", "event": <event>}}
-{"notice": {"stream": "main", "source": "model", "payload": {"chunk": "he"}}}
-{"quiescent": {"stream": "main"}}
-{"error": {"message": "..."}}
-```
+## Understand authorization before approving
 
-An `<event>` is a Lattice envelope: `{ v, id, seq, stream, time, type, source,
-causes, origin?, reason?, payload }`. Render it with `renderLine` in
-`src/protocol.js` (a byte-for-byte mirror of the Rust `render_line`).
+The service sends a card when approval is needed. With an empty input draft, use these shortcuts:
 
-## Layout
+- `y`: approve this request once; `n`: refuse.
+- `f`: save the conversation-scoped permission shown on the card, when offered.
+- `p`: permanently trust the request shown on the card, when offered.
 
-- `src/connection.js` — the socket, NDJSON framing, encode/decode
-- `src/protocol.js` — `encode`, `decode`, `renderLine` (the whole protocol)
-- `src/state.js` — the multi-tab state as a pure, testable reducer
-- `src/app.js` — the Ink UI (React via [htm](https://github.com/developit/htm),
-  no build step): tab bar, header, colored role markers, wrapped multi-line
-  messages, a hand-rolled spinner while the agent works, a rounded input box
-- `src/theme.js` — the palette and speaker markers
-- `bin/lattice.js` — entry point
+Command-prefix grants allow added arguments. For example, after approving `git push origin`, it uses the working directory and `origin` configuration at execution time. The grant may still apply after the directory, remote address or executable contents change. Choose one-time approval when you want to confirm each action separately.
 
-## Tests
+| Command or key | What it does |
+| --- | --- |
+| `/permission [on\|off]` | Inspect or change temporary action permission for this tab's attachment to the conversation. |
+| `Shift+Tab` | Toggle temporary action permission while keeping the input draft. |
+| `/grants` | View conversation-scoped grants. |
+| `/revoke <id>` | Request revocation of a listed grant and wait for service confirmation. |
 
-```
-npm test
-```
+An already displayed approval card still needs its own answer after temporary permission is enabled. Closing the tab, disconnecting, reattaching the current conversation with `/latest` or restarting the service ends that temporary permission. Conversation grants are saved separately, and permanent trust is managed separately again. Completed actions remain in effect after revocation.
 
-- `test/client.test.js` — protocol + a full turn round-tripped against a mock
-  daemon (`scripts/mock-daemon.js`)
-- `test/state.test.js` — the multi-tab reducer (open/switch/close, per-tab isolation)
-- `test/render.test.js` — the real Ink app mounted headlessly, incl. /new + /btw tabs
+These shortcuts require a matching background service. Older services may lack some controls, and a legacy `y` can grant permanent trust. Check the scope displayed on the card before approving.
 
-`scripts/xlang-smoke.js` is a cross-language check against a real Rust daemon
-(not in `npm test`). `node scripts/preview.js` prints a sample frame so you can
-eyeball the layout without a live terminal.
+## Data and help
+
+Conversations and tool output are saved and sent to the configured model service; they can contain file contents and keys. Completed actions remain in effect after cancelling work, closing tabs or exiting the client. See [Data and permissions](../../docs/guides/getting-started.md#data-and-permissions) for more information.
+
+For help, describe the feature or step and include an error excerpt with keys and private content removed; see [Support](../../SUPPORT.md).
+
+<a id="the-protocol-in-one-screen"></a>
+<a id="layout"></a>
+<a id="tests"></a>
+
+## Developer reference
+
+See the [developer reference (Chinese)](development.zh-CN.md) for the protocol, source layout and tests.

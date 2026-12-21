@@ -31,10 +31,53 @@ pub(crate) fn rows(view: &dyn View, width: usize) -> Vec<(String, String)> {
             } else {
                 l.label.clone()
             };
-            rows.push((l.key.clone(), fit(&note, width.saturating_sub(24))));
+            if let Some(reference) = &l.reference {
+                let kind = match reference.identity.kind {
+                    lattice::background_aliases::Kind::Expert => "Expert",
+                    lattice::background_aliases::Kind::Run => "Run",
+                    lattice::background_aliases::Kind::Timer => "Timer",
+                    lattice::background_aliases::Kind::Watch => "Watch",
+                };
+                rows.push((
+                    reference.alias.clone(),
+                    format!("{kind:<7} {note} · stream: {}", reference.identity.stream),
+                ));
+            } else {
+                rows.push((l.key.clone(), fit(&note, width.saturating_sub(24))));
+            }
         }
     }
     rows
+}
+
+/// Wrap complete identifiers instead of clipping them into unusable prefixes.
+pub(crate) fn lines(view: &dyn View, width: usize) -> Vec<ratatui::text::Line<'static>> {
+    use crate::terminal_host::theme::{ACCENT, FG};
+    use lattice::wrap::{self, Run};
+    use ratatui::{
+        style::Style,
+        text::{Line, Span},
+    };
+    let mut lines = super::compose::lines(super::AT_BACKGROUND, width, Vec::new(), Vec::new());
+    let available = width.saturating_sub(2).max(1);
+    for (alias, note) in rows(view, width) {
+        let runs = if alias.is_empty() {
+            vec![Run::new(note, 0)]
+        } else {
+            vec![Run::new(format!("{alias}  "), 1), Run::new(note, 0)]
+        };
+        for row in wrap::wrap(&runs, available) {
+            let mut spans = vec![Span::raw("  ")];
+            spans.extend(row.into_iter().map(|run| {
+                Span::styled(
+                    run.text,
+                    Style::default().fg(if run.style == 1 { ACCENT } else { FG }),
+                )
+            }));
+            lines.push(Line::from(spans));
+        }
+    }
+    lines
 }
 
 fn compact(n: u64) -> String {

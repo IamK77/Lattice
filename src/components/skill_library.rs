@@ -6,17 +6,18 @@
 //!
 //! Three-tier loading: the resident cost is one listing line per skill (the
 //! assembly generator computes it via [`listing_prompt`] and carries it as
-//! this instance's prompt override); the body enters context only when
-//! load_skill is called; bundled files only when fetched by name. Scripts are
-//! run by the model through the ordinary Run tool, so the effects policy
-//! governs them like any other execution — the `allowed-tools` frontmatter
-//! field is accepted for compatibility and deliberately ignored.
+//! the consumer instance's prompt override); the body enters context through
+//! LoadSkill or explicit slash expansion; bundled files only when fetched by
+//! name. The consumer never executes scripts or installs anything. Executing
+//! bundled scripts requires a separately assembled execution tool and follows
+//! that assembly's gates. The `allowed-tools` frontmatter field is accepted
+//! for compatibility and deliberately ignored.
 //!
 //! Skills are resolved from the configured directories on every call (first
-//! directory wins on a name clash), so a folder dropped in mid-session is
-//! loadable immediately; only the resident listing waits for a restart.
-//! install_skill fetches from a local path or a git URL, validates against
-//! the canon before anything lands, and records a reasoned decision event.
+//! directory wins on a name clash), so new folders are immediately loadable.
+//! Refresh updates the menu; resident prompt adoption follows cache rules.
+//! The separate installer fetches from a local path or git URL, validates
+//! before landing, records a decision, and notifies connected consumers.
 
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -31,7 +32,8 @@ use crate::contracts::core_events as ce;
 use crate::contracts::event::{EventDraft, EventEnvelope, EventTypeDecl};
 use crate::kernel::host::{Component, Ctx};
 
-pub const NAME: &str = "skill-library";
+pub const CONSUMER: &str = "skill-consumer";
+pub const INSTALLER: &str = "skill-installer";
 
 /// Decision event recorded for every installation (reason mandatory).
 pub const SKILL_INSTALLED: &str = "skill.installed";
@@ -65,12 +67,46 @@ fn frontmatter_canon() -> &'static jsonschema::Validator {
     })
 }
 
-pub fn manifest() -> ComponentManifest {
+pub fn installer_manifest() -> ComponentManifest {
     ComponentManifest {
-        name: NAME.to_string(),
+        name: INSTALLER.into(),
+        version: env!("CARGO_PKG_VERSION").into(),
+        runtime: RuntimeKind::Inproc,
+        entry: format!("builtin:{INSTALLER}"),
+        inputs: vec![PortDecl::new("execute", &[ce::TOOL_EXEC_STARTED])],
+        outputs: vec![
+            PortDecl::new("outcome", &[ce::TOOL_EXEC_COMPLETED]),
+            PortDecl::new("audit", &[SKILL_INSTALLED]),
+            PortDecl::new("changed", &[ce::WAKE]),
+        ],
+        events: vec![EventTypeDecl::decision(SKILL_INSTALLED, "A skill was installed into the library")
+            .with_schema(json!({"type":"object", "required":["name","source"],
+                "properties":{"name":{"type":"string"},"source":{"type":"string"},"sha256":{"type":"string"}}}))],
+        default_wiring: vec![],
+        capabilities: Some(EffectSurface {
+            reads: vec!["*".into()], writes: vec!["<skills>".into()],
+            network: vec!["*".into()], executes: true, reversible: false,
+            admits: Some("skills".into()),
+        }),
+        implements: vec!["tool-provider".into()],
+        tools: vec![json!({
+            "name":"InstallSkill",
+            "description":"Install a skill from a local directory or git URL. The source must contain SKILL.md and pass frontmatter validation. A reason is mandatory and audited. The skill is immediately loadable; the connected consumer refreshes its menu, while prompt changes follow normal cache rules.",
+            "parameters":{"type":"object","properties":{"source":{"type":"string"},"reason":{"type":"string"}},"required":["source","reason"]},
+            "effects":{"reads":["*"],"writes":["<skills>"],"network":["*"],"executes":true,"admits":"skills"}
+        })],
+        prompt: None,
+        handle_timeout_ms: Some(120_000),
+        concurrency: None,
+    }
+}
+
+pub fn consumer_manifest() -> ComponentManifest {
+    ComponentManifest {
+        name: CONSUMER.to_string(),
         version: env!("CARGO_PKG_VERSION").to_string(),
         runtime: RuntimeKind::Inproc,
-        entry: format!("builtin:{NAME}"),
+        entry: format!("builtin:{CONSUMER}"),
         inputs: vec![
             PortDecl::new("execute", &[ce::TOOL_EXEC_STARTED]),
             // A "my folders changed" wake comes back here (see the `changed`
@@ -86,9 +122,8 @@ pub fn manifest() -> ComponentManifest {
         ],
         outputs: vec![
             PortDecl::new("outcome", &[ce::TOOL_EXEC_COMPLETED]),
-            // Unwired by default: installations land on the ledger for audit,
-            // they are not routed anywhere
-            PortDecl::new("audit", &[SKILL_INSTALLED, SKILL_LISTING]),
+            // The consumer owns menu snapshots, never installation decisions.
+            PortDecl::new("audit", &[SKILL_LISTING]),
             // The standing watch on the skill folders fires here; wire it
             // back to `refresh` (a legal ring) so a folder dropped in by hand
             // is sensed without a restart and without costing a model call
@@ -96,39 +131,27 @@ pub fn manifest() -> ComponentManifest {
             // The far side of the expansion station (see `input`)
             PortDecl::new("expanded", &[ce::USER_MESSAGE]),
         ],
-        events: vec![
-            EventTypeDecl::decision(SKILL_INSTALLED, "A skill was installed into the library")
-                .with_schema(json!({
-                    "type": "object",
-                    "required": ["name", "source"],
-                    "properties": {
-                        "name": {"type": "string"},
-                        "source": {"type": "string"},
-                        "sha256": {"type": "string"},
-                    },
-                })),
-            EventTypeDecl::new(
-                SKILL_LISTING,
-                "The current invokable-skills menu (frontends fold it into their / palette)",
-            )
-            .with_schema(json!({
-                "type": "object",
-                "required": ["skills"],
-                "properties": {
-                    "skills": {
-                        "type": "array",
-                        "items": {
-                            "type": "object",
-                            "required": ["name", "description"],
-                            "properties": {
-                                "name": {"type": "string"},
-                                "description": {"type": "string"},
-                            },
+        events: vec![EventTypeDecl::new(
+            SKILL_LISTING,
+            "The current invokable-skills menu (frontends fold it into their / palette)",
+        )
+        .with_schema(json!({
+            "type": "object",
+            "required": ["skills"],
+            "properties": {
+                "skills": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "required": ["name", "description"],
+                        "properties": {
+                            "name": {"type": "string"},
+                            "description": {"type": "string"},
                         },
                     },
                 },
-            })),
-        ],
+            },
+        }))],
         // The self-referential ring no environment rule could guess: the
         // standing watch on the skill folders comes back to refresh
         default_wiring: vec![WireSuggestion {
@@ -137,57 +160,29 @@ pub fn manifest() -> ComponentManifest {
         }],
         capabilities: Some(EffectSurface {
             reads: vec!["<skills>".to_string()],
-            writes: vec!["<skills>".to_string()],
-            network: vec!["*".to_string()],
-            executes: true,
-            reversible: false,
-            // Installing a skill puts new INSTRUCTIONS in front of the model,
-            // which is an admission as much as new code is.
-            admits: Some("skills".to_string()),
+            reversible: true,
+            ..Default::default()
         }),
         implements: vec!["tool-provider".to_string()],
-        tools: vec![
-            json!({
-                "name": "LoadSkill",
-                "description": "Load a skill by name: returns the skill's full \
-                    instructions (its SKILL.md body). Pass `file` to fetch a bundled \
-                    file from the same skill's folder instead (a reference document, \
-                    a template). The result carries `dir`, the skill's directory — \
-                    use it as the path prefix when running the skill's bundled \
-                    scripts with the Run tool.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "name": {"type": "string"},
-                        "file": {"type": "string"},
-                    },
-                    "required": ["name"],
+        tools: vec![json!({
+            "name": "LoadSkill",
+            "description": "Load a skill by name: returns the skill's full \
+                instructions (its SKILL.md body). Pass `file` to fetch a bundled \
+                file from the same skill's folder instead (a reference document, \
+                a template). The result carries `dir`, the skill's directory — \
+                use it as the path prefix when running the skill's bundled \
+                scripts, if this assembly provides an execution tool. Loading \
+                a skill does not grant execution or installation capabilities.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string"},
+                    "file": {"type": "string"},
                 },
-                "effects": {"reads": ["<skills>"], "reversible": true},
-            }),
-            json!({
-                "name": "InstallSkill",
-                "description": "Install a skill into the library from a local \
-                    directory path or a git repository URL. The source must be a \
-                    single skill (a folder with SKILL.md at its root); it is \
-                    validated against the frontmatter canon before anything lands. \
-                    `reason` is mandatory — it is recorded on the audit ledger as a \
-                    decision event. The skill is loadable immediately; it enters the \
-                    resident listing on the next restart.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "source": {"type": "string"},
-                        "reason": {"type": "string"},
-                    },
-                    "required": ["source", "reason"],
-                },
-                // `admits`: this call INTRODUCES new instructions the model
-                // will follow — the marker the trust gate keys on
-                "effects": {"writes": ["<skills>"], "network": ["*"], "executes": true,
-                            "admits": "skills"},
-            }),
-        ],
+                "required": ["name"],
+            },
+            "effects": {"reads": ["<skills>"], "reversible": true},
+        })],
         prompt: None,
         handle_timeout_ms: Some(120_000),
         concurrency: None,
@@ -235,8 +230,19 @@ fn split_frontmatter(text: &str) -> Option<(&str, &str)> {
 /// Returns (frontmatter, body) or a one-line reason the skill is unusable.
 fn read_skill_text(text: &str, dir_name: &str) -> Result<(Value, String), String> {
     let (yaml, body) = split_frontmatter(text).ok_or("SKILL.md has no YAML frontmatter")?;
-    let mut front: Value =
-        serde_yaml::from_str(yaml).map_err(|e| format!("frontmatter is not valid YAML: {e}"))?;
+    let mut front: Value = serde_saphyr::from_str_with_options(
+        yaml,
+        serde_saphyr::options! {
+            with_snippet: false,
+            strict_booleans: true,
+            duplicate_keys: serde_saphyr::DuplicateKeyPolicy::Error,
+            merge_keys: serde_saphyr::MergeKeyPolicy::AsOrdinary,
+            reject_unsupported_tags: true,
+            non_finite_float_policy: serde_saphyr::NonFiniteFloatPolicy::Reject,
+            budget: serde_saphyr::budget! { max_documents: 1 },
+        },
+    )
+    .map_err(|e| format!("frontmatter is not valid YAML: {e}"))?;
     if !front.is_object() {
         return Err("frontmatter is not a YAML mapping".to_string());
     }
@@ -304,7 +310,7 @@ fn scan(dirs: &[String]) -> Vec<Discovered> {
 }
 
 /// The resident listing: one line per skill, computed by the assembly
-/// generator at startup and carried as the skill-library instance's prompt
+/// generator at startup and carried as the skill-consumer instance's prompt
 /// override. None when no skills exist (zero resident cost when unused).
 pub fn listing_prompt(dirs: &[String]) -> Option<String> {
     let found = scan(dirs);
@@ -346,35 +352,30 @@ fn menu_payload(dirs: &[String]) -> Value {
 
 // ── The component ───────────────────────────────────────
 
-pub struct SkillLibrary {
+pub struct SkillConsumer {
     dirs: Vec<String>,
-    /// Where install_skill lands new skills (defaults to the first directory)
-    install_dir: String,
-    /// Largest content returned by load_skill; extra is truncated with a marker
     max_bytes: usize,
     exclusive: bool,
 }
 
-impl SkillLibrary {
+fn configured_dirs(config: Option<&Value>) -> Vec<String> {
+    config
+        .and_then(|c| c.get("dirs"))
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .map(String::from)
+                .collect()
+        })
+        .unwrap_or_else(default_dirs)
+}
+
+impl SkillConsumer {
     pub fn from_config(config: Option<&Value>) -> Self {
         let get = |key: &str| config.and_then(|c| c.get(key));
-        let dirs: Vec<String> = get("dirs")
-            .and_then(Value::as_array)
-            .map(|a| {
-                a.iter()
-                    .filter_map(Value::as_str)
-                    .map(String::from)
-                    .collect()
-            })
-            .unwrap_or_else(default_dirs);
-        let install_dir = get("installDir")
-            .and_then(Value::as_str)
-            .map(String::from)
-            .or_else(|| dirs.first().cloned())
-            .unwrap_or_else(|| "./.lattice/skills".to_string());
         Self {
-            dirs,
-            install_dir,
+            dirs: configured_dirs(config),
             max_bytes: get("maxBytes").and_then(Value::as_u64).unwrap_or(262_144) as usize,
             exclusive: get("exclusive").and_then(Value::as_bool).unwrap_or(false),
         }
@@ -430,9 +431,9 @@ impl SkillLibrary {
     /// are appended, mirroring the ecosystem convention.
     fn expand(&self, text: &str) -> Option<String> {
         let rest = text.strip_prefix('/')?;
-        let (name, args) = match rest.split_once(char::is_whitespace) {
-            Some((name, args)) => (name, args.trim()),
-            None => (rest.trim_end(), ""),
+        let (name, args) = match rest.find(char::is_whitespace) {
+            Some(at) => (&rest[..at], rest[at..].trim_start_matches([' ', '\t'])),
+            None => (rest, ""),
         };
         if name.is_empty() {
             return None;
@@ -463,7 +464,7 @@ impl SkillLibrary {
 
     // ── load_skill ──────────────────────────────────────
 
-    fn load(&self, arguments: &Value, ctx: &Ctx) -> Value {
+    fn load(&self, arguments: &Value) -> Value {
         let Some(name) = arguments["name"].as_str() else {
             return error(
                 "skill.bad_request",
@@ -504,37 +505,8 @@ impl SkillLibrary {
         };
         let digest = sha256_hex(body.as_bytes());
 
-        // Already on the ledger with identical content? Answer with a note
-        // instead of re-injecting the full body — the original is in context
-        // (or recoverable via recall_event).
-        let already = match ctx
-            .log()
-            .scan_back_types(&[ce::TOOL_EXEC_COMPLETED], |event, _| {
-                Ok((event.payload["status"] == "ok"
-                    && event.payload["result"]["skill"] == name
-                    && event.payload["result"]["sha256"] == digest.as_str()
-                    && event.payload["result"]["content"].is_string())
-                .then(|| event.id.clone()))
-            }) {
-            Ok(already) => already,
-            Err(problem) => {
-                return error(
-                    "skill.history_read_failed",
-                    &problem.to_string(),
-                    "environment",
-                )
-            }
-        };
-        if let Some(at) = already {
-            return json!({"status": "ok", "result": {
-                "skill": name,
-                "dir": dir_display,
-                "sha256": digest,
-                "note": format!(
-                    "already loaded at event {at}; content unchanged — follow that copy"
-                ),
-            }});
-        }
+        // Ledger history does not prove that the body is still in the model's
+        // active context. Every explicit request returns usable content.
 
         json!({"status": "ok", "result": {
             "skill": name,
@@ -581,8 +553,25 @@ impl SkillLibrary {
             )
         })
     }
+}
 
-    // ── install_skill ───────────────────────────────────
+pub struct SkillInstaller {
+    install_dir: String,
+    exclusive: bool,
+}
+
+impl SkillInstaller {
+    pub fn from_config(config: Option<&Value>) -> Self {
+        let get = |key: &str| config.and_then(|c| c.get(key));
+        Self {
+            install_dir: get("installDir")
+                .and_then(Value::as_str)
+                .map(String::from)
+                .or_else(|| configured_dirs(config).first().cloned())
+                .unwrap_or_else(|| "./.lattice/skills".into()),
+            exclusive: get("exclusive").and_then(Value::as_bool).unwrap_or(false),
+        }
+    }
 
     /// Returns the outcome payload, plus (name, sha256) on success for the
     /// caller to record the decision event.
@@ -690,13 +679,51 @@ impl SkillLibrary {
             "installed": name,
             "dir": target.display().to_string(),
             "sha256": digest,
-            "note": "loadable immediately via load_skill; enters the resident listing on restart",
+            "note": "loadable immediately via LoadSkill when the consumer scans this directory; a connected consumer refreshes its menu now and its resident prompt under the normal cache rules",
         }});
         (payload, Some((name, digest)))
     }
 }
 
-impl Component for SkillLibrary {
+impl Component for SkillInstaller {
+    fn handle(&mut self, _port: &str, event: &EventEnvelope, ctx: &mut Ctx) {
+        let tool = event.payload["tool"].as_str().unwrap_or("");
+        if tool != "InstallSkill" && !self.exclusive {
+            return;
+        }
+        let arguments = &event.payload["arguments"];
+        let (mut payload, installed) = if tool == "InstallSkill" {
+            self.install(arguments, ctx)
+        } else {
+            (
+                error("tool.unknown", &format!("unknown tool: {tool}"), "request"),
+                None,
+            )
+        };
+        if let Some((name, sha256)) = installed {
+            ctx.emit(
+                "audit",
+                EventDraft::new(
+                    SKILL_INSTALLED,
+                    &[&event.id],
+                    json!({"name":name,"source":arguments["source"],"sha256":sha256}),
+                )
+                .with_reason(arguments["reason"].as_str().unwrap_or("")),
+            );
+            // Refresh the consumer without starting a model turn. These are
+            // same-cause siblings; neither guesses the other's ledger ID.
+            ctx.emit("changed", EventDraft::new(ce::WAKE, &[&event.id],
+                json!({"source":"skill-installer","summary":"skill installed","body":{"name":name}})));
+        }
+        payload["call"] = event.payload["call"].clone();
+        ctx.emit(
+            "outcome",
+            EventDraft::new(ce::TOOL_EXEC_COMPLETED, &[&event.id], payload),
+        );
+    }
+}
+
+impl Component for SkillConsumer {
     /// Put the OS notification on the skill folders (the ones that exist):
     /// any change injects a wake through `changed`, which the assembly wires
     /// back to `refresh`. Runs on every start — fresh or reopened — so the
@@ -715,7 +742,11 @@ impl Component for SkillLibrary {
             // The expansion station (see the `input` port declaration)
             let text = event.payload["text"].as_str().unwrap_or("");
             let payload = match self.expand(text) {
-                Some(expanded) => json!({"text": expanded}),
+                Some(expanded) => {
+                    let mut payload = event.payload.clone();
+                    payload["text"] = json!(expanded);
+                    payload
+                }
                 None => event.payload.clone(),
             };
             ctx.emit(
@@ -736,34 +767,13 @@ impl Component for SkillLibrary {
             return;
         }
         let tool = event.payload["tool"].as_str().unwrap_or("");
-        let ours = tool == "LoadSkill" || tool == "InstallSkill";
+        let ours = tool == "LoadSkill";
         if !ours && !self.exclusive {
             return; // someone else's tool; the fan-out convention is silence
         }
         let arguments = &event.payload["arguments"];
         let mut payload = match tool {
-            "LoadSkill" => self.load(arguments, ctx),
-            "InstallSkill" => {
-                let (payload, installed) = self.install(arguments, ctx);
-                if let Some((name, sha256)) = installed {
-                    // The reasoned decision record; the audit port is unwired
-                    // by default, so this lands on the ledger and goes nowhere
-                    ctx.emit(
-                        "audit",
-                        EventDraft::new(
-                            SKILL_INSTALLED,
-                            &[&event.id],
-                            json!({
-                                "name": name,
-                                "source": arguments["source"],
-                                "sha256": sha256,
-                            }),
-                        )
-                        .with_reason(arguments["reason"].as_str().unwrap_or("")),
-                    );
-                }
-                payload
-            }
+            "LoadSkill" => self.load(arguments),
             other => error("tool.unknown", &format!("unknown tool: {other}"), "request"),
         };
         payload["call"] = event.payload["call"].clone();
@@ -802,4 +812,103 @@ fn sha256_hex(bytes: &[u8]) -> String {
     let mut hasher = Sha256::new();
     hasher.update(bytes);
     format!("{:x}", hasher.finalize())
+}
+
+#[cfg(test)]
+mod yaml_tests {
+    use super::*;
+
+    fn parse(header: &str) -> Result<(Value, String), String> {
+        read_skill_text(&format!("---\n{header}\n---\nBody\n"), "sample")
+    }
+
+    #[test]
+    fn yaml_preserves_data_types_aliases_and_literal_variables() {
+        let (front, body) = parse(
+            "description: &desc Example\ncompatibility: *desc\nmetadata:\n  flag: false\n  count: 3\n  quoted: '3'\n  items: [one, two]\n  variable: '${HOME}'\n  expression: '${{ github.ref }}'",
+        )
+        .unwrap();
+        assert_eq!(front["name"], "sample");
+        assert_eq!(front["description"], "Example");
+        assert_eq!(front["compatibility"], "Example");
+        assert_eq!(
+            front["metadata"],
+            json!({
+                "flag": false, "count": 3, "quoted": "3", "items": ["one", "two"],
+                "variable": "${HOME}", "expression": "${{ github.ref }}"
+            })
+        );
+        assert_eq!(body, "Body\n");
+        assert_eq!(
+            parse("description: |\n  First\n  Second\n").unwrap().0["description"],
+            "First\nSecond\n"
+        );
+    }
+
+    #[test]
+    fn yaml_uses_explicit_scalar_and_merge_policies() {
+        for word in ["on", "off", "yes", "no"] {
+            assert_eq!(
+                parse(&format!("description: {word}")).unwrap().0["description"],
+                word
+            );
+        }
+        let (front, _) = parse("description: !!str true\nmetadata:\n  base: &base {item: original}\n  child:\n    <<: *base\n    own: value").unwrap();
+        assert_eq!(front["description"], "true");
+        assert_eq!(
+            parse("description: Example\nmetadata: {upper: True, caps: FALSE}")
+                .unwrap()
+                .0["metadata"],
+            json!({"upper": true, "caps": false})
+        );
+        assert_eq!(
+            front["metadata"]["child"],
+            json!({"<<": {"item": "original"}, "own": "value"})
+        );
+        for number in [".nan", ".inf", "1e999"] {
+            assert!(parse(&format!(
+                "description: Example\nmetadata: {{number: {number}}}"
+            ))
+            .is_err());
+        }
+        let deep = format!(
+            "description: Example\nmetadata: {{deep: {}0{}}}",
+            "[".repeat(100),
+            "]".repeat(100)
+        );
+        assert!(parse(&deep).is_err(), "parser nesting budget was disabled");
+    }
+
+    #[test]
+    fn yaml_diagnostics_do_not_embed_the_header() {
+        let error =
+            parse("description: example\nmetadata: {private-note: synthetic-content-marker\n")
+                .unwrap_err();
+        assert!(error.contains("frontmatter is not valid YAML"));
+        assert!(!error.contains("synthetic-content-marker"), "{error}");
+        assert!(!error.contains('\n'), "{error}");
+    }
+
+    #[test]
+    fn yaml_does_not_interpret_external_content_tags() {
+        for tag in ["!include", "!env", "!python/object"] {
+            let header = format!("description: {tag} synthetic-unread-path");
+            assert!(parse(&header).is_err(), "accepted unsupported tag: {tag}");
+        }
+    }
+
+    #[test]
+    fn yaml_rejects_ambiguous_or_malformed_headers() {
+        for header in [
+            "description: first\ndescription: second",
+            "description: Example\nmetadata: {key: one, key: two}",
+            "description: [unclosed",
+            "description: *missing",
+            "description: &cycle [*cycle]",
+            "- not\n- a mapping",
+            "description: false",
+        ] {
+            assert!(parse(header).is_err(), "accepted invalid header: {header}");
+        }
+    }
 }

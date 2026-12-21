@@ -35,6 +35,7 @@ impl Main {
                 model: ModelState::new(self.models, self.running, self.effort, effective_window),
                 ..domain_state::Live::default()
             },
+            turn_clock: Default::default(),
             workspace: self.workspace,
             bar: configured_bar(),
             entries: Vec::new(),
@@ -42,6 +43,8 @@ impl Main {
             links: link_actions::LinkOpener::default(),
             event_facts: None,
             cards: None,
+            transcript_cache: Default::default(),
+            interface_permission: false,
             navigation: None,
             tab_line: String::new(),
             replayed_through: 0,
@@ -57,6 +60,8 @@ impl Main {
             panel: panels::navigation::PanelNavigation::default(),
             documents: self.documents,
             controls: ModelControls::default(),
+            experts: expert_controls::ExpertControls::default(),
+            grants: grant_controls::GrantControls::default(),
         };
         if let Some(trace) = startup.as_mut() {
             ui.replay_prefix_traced(

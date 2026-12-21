@@ -10,7 +10,7 @@ Events enter an append-only causal history before they reach the next component.
 
 **English** · [简体中文](README.zh-CN.md)
 
-[Get started](docs/getting-started.md) · [Make it yours](#make-it-yours) · [Contribute](CONTRIBUTING.md)
+[Get started](docs/guides/getting-started.md) · [Make it yours](#make-it-yours) · [Documentation](docs/README.md) · [Contribute](CONTRIBUTING.md)
 
 ## Why Lattice
 
@@ -31,13 +31,13 @@ Component A ──→ Record event ──→ Deliver ──→ Component B
 
 **The ledger is on the delivery path, not an afterthought.** The kernel records events and routes them along the assembly's connections. The model, loop, context manager, policies, tools, and interface live in replaceable components around it.
 
-Explore the [architecture (Chinese)](docs/架构总览.md), inspect the [JSON contracts](schemas/), or start with the agent below.
+Explore the [architecture (Chinese)](docs/development/architecture-overview.zh-CN.md), inspect the [JSON contracts](schemas/), or start with the agent below.
 
 ## Get started
 
 Build from source, connect your model, and launch in your project.
 
-**Build requirements:** Rust/Cargo and a C toolchain; on Linux, also OpenSSL development libraries and `pkg-config`. Native packaging is tested on Ubuntu 24.04 x86-64 and macOS 15 Apple Silicon. See the [installation and upgrade guide](docs/installation.md) for platform setup and release status.
+**Build requirements:** Rust/Cargo and a C toolchain; on Linux, also OpenSSL development libraries and `pkg-config`. Native packaging is tested on Ubuntu 24.04 x86-64 and macOS 15 Apple Silicon. See the [installation and upgrade guide](docs/guides/installation.md) for platform setup and release status.
 
 ```sh
 git clone https://github.com/IamK77/Lattice.git
@@ -45,7 +45,7 @@ cd Lattice
 cargo build --locked --release --bin lattice
 ```
 
-**Next: [connect your model account and start your first conversation](docs/getting-started.md).** The guide takes you through credentials, launching in your project, and returning to saved work.
+**Next: [connect your model account and start your first conversation](docs/guides/getting-started.md).** The guide takes you through credentials, launching in your project, and returning to saved work.
 
 ## Put it to work
 
@@ -57,34 +57,43 @@ Start a conversation with a concrete task:
 | Make a focused change | “Investigate this failing test, make a small fix, and run the affected tests. Show me the changes and results.” |
 | Build a tool for your workflow | “Help me turn this repeated task into a tool. Design it, test it, and walk me through installation.” |
 
-Use `/model` to switch configured models, return to saved conversations, and inspect the requests and results behind the work.
+Use `/model` to switch configured models. When you return, [continue your previous conversation](docs/guides/getting-started.md#4-return-to-a-conversation).
 
 ## Make it yours
 
-Start with the included setup. Customize one thing at a time:
+Start with the included setup. Customize one thing at a time.
 
-- **Your model:** connect Chat Completions, Responses, or Anthropic Messages endpoints and switch configured models with `/model`. See the [model setup guide](docs/getting-started.md#2-connect-a-model).
-- **Your project:** add conventions and testing instructions to your project's `AGENTS.md` or `CLAUDE.md`. Lattice reads project rules at startup; start a new session after changing them. See [project customization](docs/getting-started.md#5-add-your-project-conventions).
-- **Your tools:** extend the agent with components rather than changing the entire application. External components are not restricted to Rust. Browse the [examples](examples/) and the [tool-building walkthrough (Chinese)](docs/演示-agent自造工具.md).
+### Configure existing capabilities
 
-- **Your runtime:** export the assembly with `lattice assembly`, then select your own with `LATTICE_ASSEMBLY`. Replace the components and connections that shape the agent's behavior. See [assembly configuration (Chinese)](docs/装配配置.md).
+- **Your model:** connect Chat Completions, Responses, or Anthropic Messages endpoints and switch configured models with `/model`. See [model configuration](docs/guides/model-configuration.md).
+- **Your project:** add conventions and testing instructions to your project's `AGENTS.md` or `CLAUDE.md`. Lattice reads project rules at startup; start a new session after changing them. See [project customization](docs/guides/getting-started.md#5-add-your-project-conventions).
+- **Optional integrations:** check the [tools and client guides](docs/README.md#configure-and-customize) for their prerequisites and permissions.
 
-## Know what you are giving it access to
+### Develop components and assemblies
 
-Lattice's tools can read and change files, run programs, and access the network. **It is not a sandbox.** Use a workspace and permissions you are comfortable granting, and review changes before relying on them.
+These are development tasks, not prerequisites for using the agent.
 
-Conversations, tool requests, results, and attachments are stored locally and may be sent to your selected model provider. Secrets read by tools are not guaranteed to be redacted. Browser and desktop screenshots may also be retained and sent to the model. Cancellation does not undo an action that has already happened.
+- **Your tools:** extend the agent with components rather than changing the entire application. External components are not restricted to Rust. Browse the [examples](examples/) and the [tool-building walkthrough (Chinese)](docs/development/tool-building-walkthrough.zh-CN.md).
 
-Read [data, permissions, and recovery limits](docs/getting-started.md#data-and-permissions) before using sensitive files or accounts.
+- **Your runtime:** export the assembly with `lattice assembly`, then select your own with `LATTICE_ASSEMBLY`. Replace the components and connections that shape the agent's behavior. See [assembly configuration (Chinese)](docs/development/assembly-configuration.zh-CN.md).
+
+<a id="know-what-you-are-giving-it-access-to"></a>
+
+## File operations and data storage
+
+Lattice's tools can read and change files, run programs and access the network, including files outside the current project directory. Save existing work before working on important files and review the changes afterward. Changes already made remain in place after cancellation.
+
+Conversations, tool operations and attachments are stored locally and may be sent to your chosen model service. Keys and other secrets read by tools remain in the records and may travel with the conversation; browser and desktop screenshots are also retained and sent. Check records for sensitive content before sharing them.
+
+See [Data and permissions](docs/guides/getting-started.md#data-and-permissions) for more details.
 
 ## Explore further
 
-- [Getting started](docs/getting-started.md) — from building to your first conversation.
-- [Contributing](CONTRIBUTING.md) — changes, checks, and reporting problems.
-- [JavaScript terminal client (Chinese)](clients/ink/README.md) — an alternative client and daemon connection.
-- [Architecture overview (Chinese)](docs/架构总览.md) and [design decisions (Chinese)](docs/架构决策.md) — for developers extending the runtime.
-- [Contracts (Chinese)](docs/contracts/) and [JSON schemas](schemas/) — component and event interfaces.
-- [Desktop setup (Chinese)](docs/桌面操作.md) — the optional macOS desktop integration.
+The [documentation index](docs/README.md) has three task-based routes:
+
+- [Use Lattice](docs/README.md#use-lattice) — install, start, resume, understand access and find help.
+- [Configure and customize](docs/README.md#configure-and-customize) — model settings, project rules and existing integrations.
+- [Develop and maintain](docs/README.md#develop-and-maintain) — components, assemblies, architecture, contracts, contribution and releases.
 
 The English entry path is available here; deeper architecture and integration documentation is currently in Chinese.
 

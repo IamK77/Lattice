@@ -150,25 +150,57 @@ impl ResponsesModel {
             body["instructions"] = json!(system);
         }
         let fallback = model_common::thinking_from_config(self.config.get("thinking"));
-        if let Some(thinking) = model_common::thinking_for_call(&event.payload, fallback.as_ref()) {
+        let thinking = model_common::thinking_for_call(&event.payload, fallback.as_ref());
+        let rungs = self.config["effort"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|value| value.as_str().map(str::to_owned))
+            .collect::<Vec<_>>();
+        if let Some(thinking) = thinking.as_ref() {
             let effort = match thinking {
                 model_common::Thinking::Off => "none".to_string(),
-                model_common::Thinking::Rung(rung) => {
-                    let available: Vec<String> = self.config["effort"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter_map(|v| v.as_str().map(str::to_owned))
-                        .collect();
-                    model_common::place(rung, &available)
-                        .unwrap_or(rung.name())
-                        .to_string()
-                }
-                model_common::Thinking::Raw(word) => word,
+                model_common::Thinking::Rung(rung) => model_common::place(*rung, &rungs)
+                    .unwrap_or(rung.name())
+                    .to_string(),
+                model_common::Thinking::Raw(word) => word.clone(),
             };
             body["reasoning"] = json!({"effort": effort, "summary": "auto"});
         }
+        if let Some(note) = super::model_compat::responses_request(
+            self.config["baseUrl"].as_str().ok_or("missing base URL")?,
+            &mut body,
+            &rungs,
+            matches!(thinking, Some(model_common::Thinking::Raw(_))),
+        ) {
+            ctx.notify(json!({"note":note}));
+        }
         Ok(body)
+    }
+}
+
+/// Trigger compaction consumes retained hosted items even when new searches
+/// are disabled in the current profile. Declare only what the input requires;
+/// requesting search sources is unnecessary for this provider operation.
+fn declare_compaction_web_history(body: &mut Value) {
+    let has_web_history = body["input"]
+        .as_array()
+        .is_some_and(|items| items.iter().any(|item| item["type"] == "web_search_call"));
+    if !has_web_history {
+        return;
+    }
+    let tools = body["tools"].as_array_mut().expect("request tools array");
+    let mut declared = false;
+    tools.retain(|tool| {
+        if tool["type"] != "web_search" {
+            return true;
+        }
+        let first = !declared;
+        declared = true;
+        first
+    });
+    if !declared {
+        tools.push(json!({"type":"web_search"}));
     }
 }
 
@@ -227,6 +259,7 @@ impl Component for ResponsesModel {
                         .remove("reasoning");
                 }
                 if trigger_compact {
+                    declare_compaction_web_history(&mut body);
                     body["input"]
                         .as_array_mut()
                         .expect("materialized input array")
@@ -244,7 +277,6 @@ impl Component for ResponsesModel {
                     "responses"
                 };
                 let token = ctx.cancellation();
-                let purpose = event.payload.get("purpose").cloned();
                 self.runtime.block_on(async {
                     let work = async {
                         let mut request = self.client
@@ -336,13 +368,20 @@ impl Component for ResponsesModel {
                             if response_bytes == 0 && !bytes.is_empty() { trace.checkpoint("first_response_bytes"); }
                             response_bytes = response_bytes.saturating_add(bytes.len() as u64);
                             for value in parser.push(&bytes) {
+                                let value = match value {
+                                    Ok(value) => value,
+                                    Err(error) => return error.failure(),
+                                };
+                                if value["response"]["usage"].is_object() {
+                                    ctx.notify(model_common::stream_notice(
+                                        event, json!({"usage":value["response"]["usage"]}),
+                                    ));
+                                }
                                 match value["type"].as_str() {
                                     Some("response.output_text.delta") => {
-                                        let mut note = json!({"chunk":value["delta"]});
-                                        if let Some(purpose) = &purpose {
-                                            note["purpose"] = purpose.clone();
-                                        }
-                                        ctx.notify(note);
+                                        ctx.notify(model_common::stream_notice(
+                                            event, json!({"chunk":value["delta"]}),
+                                        ));
                                     }
                                     Some("response.output_item.done") if trigger_compact => {
                                         compact_items.push(value["item"].clone());
@@ -400,6 +439,9 @@ impl Component for ResponsesModel {
                                 }
                             }
                         }
+                        if let Err(error) = parser.finish() {
+                            return error.failure();
+                        }
                         failure(
                             "transport.incomplete",
                             "stream ended before a terminal response",
@@ -443,5 +485,65 @@ impl Component for ResponsesModel {
             "result",
             EventDraft::new(ce::MODEL_CALL_COMPLETED, &[&event.id], result),
         );
+    }
+}
+
+#[cfg(test)]
+#[path = "responses_provider_tests.rs"]
+mod provider_tests;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compaction_declaration_preserves_options_and_other_tools_idempotently() {
+        let local = json!({"type":"function","name":"web_search","parameters":{"type":"object"}});
+        let hosted = json!({"type":"web_search","search_context_size":"low","filters":{"allowed_domains":["example.invalid"]}});
+        for declarations in [
+            vec![],
+            vec![hosted.clone()],
+            vec![
+                hosted.clone(),
+                json!({"type":"web_search","search_context_size":"high"}),
+            ],
+        ] {
+            let mut tools = vec![local.clone()];
+            tools.extend(declarations.clone());
+            tools.push(json!({"type":"image_generation"}));
+            let mut body = json!({
+                "input":[{"type":"web_search_call","id":"ws_one"},{"type":"web_search_call","id":"ws_two"}],
+                "tools":tools,
+                "include":["reasoning.encrypted_content"]
+            });
+            let input = body["input"].clone();
+            declare_compaction_web_history(&mut body);
+            let expected = if declarations.is_empty() {
+                json!([local, {"type":"image_generation"}, {"type":"web_search"}])
+            } else {
+                json!([local, hosted, {"type":"image_generation"}])
+            };
+            assert_eq!(body["tools"], expected);
+            assert_eq!(body["input"], input);
+            assert_eq!(body["include"], json!(["reasoning.encrypted_content"]));
+            let once = body.clone();
+            declare_compaction_web_history(&mut body);
+            assert_eq!(body, once);
+        }
+    }
+
+    #[test]
+    fn compaction_declaration_ignores_text_and_nested_hosted_items() {
+        let mut body = json!({
+            "input":[
+                {"type":"message","role":"user","content":"{\"type\":\"web_search_call\"}"},
+                {"type":"function_call_output","call_id":"local_call","output":{"type":"web_search_call"}}
+            ],
+            "tools":[{"type":"web_search"},{"type":"web_search","search_context_size":"low"}],
+            "include":[]
+        });
+        let before = body.clone();
+        declare_compaction_web_history(&mut body);
+        assert_eq!(body, before, "no hosted history means no request changes");
     }
 }

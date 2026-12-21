@@ -19,10 +19,12 @@ chrono = { version = "0.4", features = ["clock", "serde"] }
 sha2 = "0.10"
 tokio-util = { version = "0.7", default-features = false }
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "time", "macros", "io-util", "process", "sync"] }
-reqwest = { version = "0.12", features = ["json", "stream"] }
+# Keep the pre-0.13 native TLS backend and feature selection explicit.
+reqwest = { version = "0.13", default-features = false, features = ["native-tls-no-alpn", "charset", "http2", "system-proxy", "json", "stream"] }
 futures-util = "0.3"
-jsonschema = { version = "0.49", default-features = false }
-serde_yaml = "0.9"
+jsonschema = { version = "0.59", default-features = false }
+# Parse data only: no YAML serialization, includes, or property expansion.
+serde-saphyr = { version = "2.0", default-features = false, features = ["deserialize"] }
 # On macOS use kernel notifications without registering with fseventsd.
 notify = { version = "8", default-features = false, features = ["macos_kqueue"] }
 unicode-width = "0.2"
@@ -32,18 +34,23 @@ similar = "2.7"
 # can drop it with default-features = false. The lib core never uses them.
 ratatui = { version = "0.30", optional = true }
 ctrlc = { version = "3", optional = true }
+inquire = { version = "=0.9.4", default-features = false, features = ["crossterm"], optional = true }
 ignore = "0.4.31"
 grep-searcher = "0.1.17"
 grep-regex = "0.1.14"
 grep-matcher = "0.1"
 globset = "0.4.19"
 html2text = "0.17.1"
-html5ever = "0.39.0"
-syntect = { version = "5.3.0", default-features = false, features = ["default-onig"] }
-base64 = "0.22"
+html5ever = "0.40.1"
+# Bundled syntaxes and themes only; no YAML, plist, or HTML loaders.
+syntect = { version = "5.3.0", default-features = false, features = ["default-syntaxes", "default-themes", "regex-onig"] }
+base64 = "0.23"
 png = "0.18"
-tungstenite = "0.28"
+tungstenite = "0.30"
 tempfile = "3"
+# Parse complete shell syntax before matching command authorization prefixes.
+tree-sitter = "0.26.13"
+tree-sitter-bash = "0.25"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
@@ -51,7 +58,7 @@ libc = "0.2"
 [features]
 default = ["cli"]
 # The `lattice` binary (in-process TUI + `serve` daemon)
-cli = ["dep:ratatui", "dep:ctrlc"]
+cli = ["dep:ratatui", "dep:ctrlc", "dep:inquire"]
 
 [[bin]]
 name = "lattice"
@@ -64,7 +71,8 @@ name = "chat"
 required-features = ["cli"]
 
 [dev-dependencies]
+vt100 = "=0.16.2"
 tokio = { version = "1", features = ["test-util"] }
 tempfile = "3"
 sha2 = "0.10"
-jsonschema = { version = "0.49", default-features = false }
+jsonschema = { version = "0.59", default-features = false }

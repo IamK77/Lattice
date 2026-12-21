@@ -159,12 +159,13 @@ impl Component for AnthropicModel {
             ctx.emit("result", done(json!({"status": "error", "error": error})));
             return;
         }
-        let messages = match materialize(
+        let messages = match materialize_for_endpoint(
             &parts,
             ctx.log(),
             ctx.ledger_path()
                 .map(crate::contracts::document::documents_dir)
                 .as_deref(),
+            &self.base_url,
         ) {
             Ok(messages) => messages,
             Err(problem) => {
@@ -207,7 +208,7 @@ impl Component for AnthropicModel {
             }
         };
         let system = carried.0.as_str().or(self.system.as_deref());
-        let body = build_request(
+        let mut body = build_request(
             &self.model,
             self.max_tokens,
             thinking.as_ref(),
@@ -216,7 +217,15 @@ impl Component for AnthropicModel {
             messages,
             carried.1.as_array(),
         );
-        let url = format!("{}/v1/messages", self.base_url);
+        if let Some(note) = super::model_compat::messages_request(
+            &self.base_url,
+            &mut body,
+            &self.rungs,
+            matches!(thinking, Some(Thinking::Raw(_))),
+        ) {
+            ctx.notify(json!({"note":note}));
+        }
+        let url = super::model_compat::messages_url(&self.base_url);
         let token = ctx.cancellation();
         let client = self.client.clone();
         // A background call (e.g. the condenser) carries a `purpose`; tag its
@@ -254,17 +263,25 @@ impl Component for AnthropicModel {
                         }
                         Some(Ok(bytes)) => {
                             for data in parser.push(&bytes) {
+                                let data = match data {
+                                    Ok(data) => data,
+                                    Err(error) => return accumulator.finish_invalid_stream(error),
+                                };
                                 if let Some(fragment) = accumulator.apply(&data) {
-                                    let mut note = fragment.note();
-                                    if let Some(p) = &purpose {
-                                        note["purpose"] = p.clone();
-                                    }
-                                    ctx.notify(note);
+                                    ctx.notify(super::model_common::stream_notice(event, fragment.note()));
+                                }
+                                if data["message"]["usage"].is_object() || data["usage"].is_object() {
+                                    ctx.notify(super::model_common::stream_notice(
+                                        event, json!({"usage": accumulator.usage}),
+                                    ));
                                 }
                             }
                         }
                     }
                 }
+            }
+            if let Err(error) = parser.finish() {
+                return accumulator.finish_invalid_stream(error);
             }
             accumulator.finish()
         });
@@ -284,11 +301,7 @@ async fn send_with_retries(
     body: &Value,
     token: &tokio_util::sync::CancellationToken,
 ) -> Result<reqwest::Response, Value> {
-    let request = client
-        .post(url)
-        .header("x-api-key", api_key)
-        .header("anthropic-version", "2023-06-01")
-        .json(body);
+    let request = super::model_compat::messages_auth(client.post(url), url, api_key).json(body);
     super::model_http::send_chat(client, request, url, token).await
 }
 
@@ -431,6 +444,7 @@ fn push_tool_result(
     part: &Value,
     log: &LogReader,
     docs: Option<&std::path::Path>,
+    background_refs: &mut super::model_common::BackgroundReferences<'_>,
 ) -> Result<(), String> {
     let (id, note) = match (part["event"].as_str(), part["digest"]["of"].as_str()) {
         (Some(id), _) => (id, None),
@@ -466,6 +480,7 @@ fn push_tool_result(
         Some(text) => text.to_string(),
         None => crate::components::model_common::completion_text_at(&event.payload, &event.id),
     };
+    let content = background_refs.annotate(&event, content)?;
     let images = if note.is_none() && !is_error {
         super::media_document::tool_pngs(&event.payload["result"], docs)?
     } else {
@@ -502,11 +517,35 @@ pub fn materialize(
     log: &LogReader,
     docs: Option<&std::path::Path>,
 ) -> Result<Vec<Value>, String> {
+    materialize_inner(parts, log, docs, false)
+}
+
+pub fn materialize_for_endpoint(
+    parts: &[Value],
+    log: &LogReader,
+    docs: Option<&std::path::Path>,
+    base: &str,
+) -> Result<Vec<Value>, String> {
+    materialize_inner(
+        parts,
+        log,
+        docs,
+        super::model_compat::compatible_messages(base),
+    )
+}
+
+fn materialize_inner(
+    parts: &[Value],
+    log: &LogReader,
+    docs: Option<&std::path::Path>,
+    compatible: bool,
+) -> Result<Vec<Value>, String> {
     // Where each call's answer sits, so an assistant turn is followed
     // IMMEDIATELY by its results — this wire requires it, and the ledger's
     // order is causal, not conversational. A call with no answer at all is
     // dropped rather than replayed.
     let answers = crate::components::model_common::answer_index(parts, log)?;
+    let mut background_refs = super::model_common::BackgroundReferences::new(log);
     let mut placed: std::collections::HashSet<usize> = std::collections::HashSet::new();
     let mut messages: Vec<Value> = Vec::new();
     for (at, part) in parts.iter().enumerate() {
@@ -520,22 +559,25 @@ pub fn materialize(
         // A digest part: present the note instead of the original (contract
         // 02, third part kind). The note carries the recall id in its text.
         if let Some(digest) = part.get("digest") {
-            if digest["of"]
+            let original = digest["of"]
                 .as_str()
                 .map(|id| log.get(id))
                 .transpose()
                 .map_err(|e| e.to_string())?
-                .flatten()
-                .is_some_and(|event| {
-                    event
-                        .payload
-                        .get("nativeCompaction")
-                        .is_some_and(|v| !v.is_null())
-                })
-            {
+                .flatten();
+            if original.as_ref().is_some_and(|event| {
+                event
+                    .payload
+                    .get("nativeCompaction")
+                    .is_some_and(|v| !v.is_null())
+            }) {
                 return Err("native Responses compaction requires its originating dialect".into());
             }
-            let text = digest["text"].as_str().unwrap_or_default();
+            let text = digest["text"].as_str().unwrap_or_default().to_string();
+            let text = match original {
+                Some(event) => background_refs.annotate(&event, text)?,
+                None => text,
+            };
             messages.push(json!({
                 "role": "user",
                 "content": [{"type": "text", "text": format!("[digested] {text}")}],
@@ -567,16 +609,14 @@ pub fn materialize(
             ce::WAKE => messages.push(json!({
                 "role": "user",
                 "content": [{"type": "text",
-                    "text": crate::components::model_common::wake_text(&event.payload)}],
+                    "text": background_refs.wake(&event)?}],
             })),
             ce::MODEL_CALL_COMPLETED => {
                 let mut content = Vec::new();
-                // Dialect law: a turn that called a tool must carry its
-                // thinking back, and the thinking blocks must LEAD the turn.
-                // The demand is unconditional — the endpoint makes it whether
-                // or not the request asked for thinking — so a turn with
-                // nothing to say still leads with an empty block rather than
-                // with its tool call.
+                // Keep the legacy DeepSeek/custom-gateway empty-thinking rule
+                // separate from other Messages endpoints. Compatibility APIs
+                // retain actual reasoning even on non-tool turns, but must not
+                // receive a thinking block invented from no provider output.
                 let calls: Vec<&Value> = event.payload["toolCalls"]
                     .as_array()
                     .map(|calls| {
@@ -590,9 +630,9 @@ pub fn materialize(
                             .collect()
                     })
                     .unwrap_or_default();
-                if !calls.is_empty() {
+                if compatible || !calls.is_empty() {
                     let mut thinking = thinking_blocks(&event.payload);
-                    if thinking.is_empty() {
+                    if thinking.is_empty() && !compatible {
                         // Nothing readable survived, or the turn never thought.
                         // Either way the block itself is what is required.
                         thinking.push(json!({"type": "thinking", "thinking": ""}));
@@ -623,7 +663,13 @@ pub fn materialize(
                 // below, which is what this wire wants for parallel calls.
                 for id in ids {
                     if let Some(&answer_at) = answers.get(&id) {
-                        push_tool_result(&mut messages, &parts[answer_at], log, docs)?;
+                        push_tool_result(
+                            &mut messages,
+                            &parts[answer_at],
+                            log,
+                            docs,
+                            &mut background_refs,
+                        )?;
                         placed.insert(answer_at);
                     }
                 }
@@ -635,7 +681,7 @@ pub fn materialize(
             ce::INTERRUPTED | ce::TOOL_EXEC_COMPLETED
                 if crate::components::model_common::is_chosen_answer(&answers, parts, at, log)? =>
             {
-                push_tool_result(&mut messages, part, log, docs)?
+                push_tool_result(&mut messages, part, log, docs, &mut background_refs)?
             }
             // Started events and control events carry no message content
             _ => {}
@@ -652,7 +698,9 @@ enum Block {
     Tool {
         id: String,
         name: String,
+        input: Value,
         args: String,
+        closed: bool,
     },
     /// Thinking, and the signature the provider will demand back with it.
     /// They live in one block because they belong to one another.
@@ -675,6 +723,8 @@ pub struct Accumulator {
     usage: Map<String, Value>,
     stop_reason: Option<String>,
     error: Option<String>,
+    tool_error: Option<String>,
+    message_stopped: bool,
 }
 
 impl Accumulator {
@@ -687,8 +737,24 @@ impl Accumulator {
                 None
             }
             "content_block_start" => {
-                let index = data["index"].as_u64()?;
                 let block = &data["content_block"];
+                let is_tool = block["type"] == "tool_use";
+                let Some(index) = data["index"].as_u64() else {
+                    if is_tool {
+                        self.tool_error
+                            .get_or_insert("tool block has no valid index".into());
+                    }
+                    return None;
+                };
+                if (is_tool && self.message_stopped)
+                    || (self.blocks.contains_key(&index)
+                        && (is_tool || matches!(self.blocks.get(&index), Some(Block::Tool { .. }))))
+                {
+                    self.tool_error.get_or_insert(format!(
+                        "tool block {index}: duplicate index or start after message_stop"
+                    ));
+                    return None;
+                }
                 match block["type"].as_str().unwrap_or_default() {
                     "tool_use" => {
                         self.blocks.insert(
@@ -696,7 +762,9 @@ impl Accumulator {
                             Block::Tool {
                                 id: block["id"].as_str().unwrap_or_default().to_string(),
                                 name: block["name"].as_str().unwrap_or_default().to_string(),
+                                input: block["input"].clone(),
                                 args: String::new(),
+                                closed: false,
                             },
                         );
                     }
@@ -728,8 +796,21 @@ impl Accumulator {
                 None
             }
             "content_block_delta" => {
-                let index = data["index"].as_u64()?;
                 let delta = &data["delta"];
+                let Some(index) = data["index"].as_u64() else {
+                    if delta["type"] == "input_json_delta" {
+                        self.tool_error
+                            .get_or_insert("input_json_delta has no valid block index".into());
+                    }
+                    return None;
+                };
+                if matches!(self.blocks.get(&index), Some(Block::Tool { .. }))
+                    && delta["type"] != "input_json_delta"
+                {
+                    self.tool_error
+                        .get_or_insert(format!("tool block {index}: expected input_json_delta"));
+                    return None;
+                }
                 match delta["type"].as_str()? {
                     "text_delta" => {
                         let chunk = delta["text"].as_str()?.to_string();
@@ -752,15 +833,42 @@ impl Accumulator {
                         None
                     }
                     "input_json_delta" => {
-                        if let Some(Block::Tool { args, .. }) = self.blocks.get_mut(&index) {
-                            args.push_str(delta["partial_json"].as_str().unwrap_or_default());
+                        match (self.blocks.get_mut(&index), delta["partial_json"].as_str()) {
+                            (Some(Block::Tool { args, closed, .. }), Some(partial))
+                                if !*closed && !self.message_stopped =>
+                            {
+                                args.push_str(partial)
+                            }
+                            _ => {
+                                self.tool_error.get_or_insert(format!("tool block {index}: invalid, orphaned, or late input_json_delta"));
+                            }
                         }
                         None
                     }
                     _ => None,
                 }
             }
+            "content_block_stop" => {
+                let index = data["index"].as_u64()?;
+                if let Some(Block::Tool { closed, .. }) = self.blocks.get_mut(&index) {
+                    if *closed || self.message_stopped {
+                        self.tool_error.get_or_insert(format!(
+                            "tool block {index}: duplicate or late content_block_stop"
+                        ));
+                    }
+                    *closed = true;
+                }
+                None
+            }
+            "message_stop" => {
+                self.message_stopped = true;
+                None
+            }
             "message_delta" => {
+                if self.message_stopped {
+                    self.tool_error
+                        .get_or_insert("message_delta arrived after message_stop".into());
+                }
                 if let Some(usage) = data["usage"].as_object() {
                     self.usage.extend(usage.clone());
                 }
@@ -777,17 +885,58 @@ impl Accumulator {
         }
     }
 
-    fn tool_calls(&self) -> Vec<Value> {
-        self.blocks
-            .values()
-            .filter_map(|block| match block {
-                Block::Tool { id, name, args } => {
-                    let arguments: Value = serde_json::from_str(args).unwrap_or_else(|_| json!({}));
-                    Some(json!({"id": id, "tool": name, "arguments": arguments}))
-                }
-                _ => None,
-            })
-            .collect()
+    fn tool_calls(&self) -> Result<Vec<Value>, String> {
+        if let Some(error) = &self.tool_error {
+            return Err(error.clone());
+        }
+        let mut calls = Vec::new();
+        let mut ids = std::collections::BTreeSet::new();
+        for (index, block) in &self.blocks {
+            let Block::Tool {
+                id,
+                name,
+                input,
+                args,
+                closed,
+            } = block
+            else {
+                continue;
+            };
+            if id.trim().is_empty() || name.trim().is_empty() || !ids.insert(id) {
+                return Err(format!(
+                    "tool block {index}: missing name/id or duplicate tool id"
+                ));
+            }
+            if !input.is_object() {
+                return Err(format!(
+                    "tool block {index}: initial input must be an object"
+                ));
+            }
+            // Initial input is not a prefix or patch for the delta JSON. Like
+            // the Python SDK, retain it if deltas are absent or only empty.
+            let arguments: Value = if args.is_empty() {
+                input.clone()
+            } else {
+                serde_json::from_str(args).map_err(|error| {
+                    format!("tool block {index}: invalid argument JSON: {error}")
+                })?
+            };
+            if !arguments.is_object() {
+                return Err(format!(
+                    "tool block {index}: arguments must be a JSON object"
+                ));
+            }
+            if !closed {
+                return Err(format!("tool block {index}: missing content_block_stop"));
+            }
+            calls.push(json!({"id": id, "tool": name, "arguments": arguments}));
+        }
+        if !calls.is_empty()
+            && (!self.message_stopped || self.stop_reason.as_deref() != Some("tool_use"))
+        {
+            return Err("tool response lacks message_stop or the tool_use stop reason".into());
+        }
+        Ok(calls)
     }
 
     /// The reasoning parts of this call, in contract shape and in block order.
@@ -831,7 +980,12 @@ impl Accumulator {
         // Defense borrowed from pi: a response truncated by max_tokens can
         // carry tool-call JSON that parses but is silently incomplete —
         // executing it would act on half an intention. Fail the whole call.
-        if self.stop_reason.as_deref() == Some("max_tokens") && !self.tool_calls().is_empty() {
+        if self.stop_reason.as_deref() == Some("max_tokens")
+            && self
+                .blocks
+                .values()
+                .any(|block| matches!(block, Block::Tool { .. }))
+        {
             return self.with_reasoning(json!({
                 "status": "error",
                 "error": error_info(
@@ -854,9 +1008,19 @@ impl Accumulator {
         if !self.text.is_empty() {
             payload["text"] = json!(self.text);
         }
-        let calls = self.tool_calls();
-        if !calls.is_empty() {
-            payload["toolCalls"] = json!(calls);
+        match self.tool_calls() {
+            Ok(calls) if !calls.is_empty() => payload["toolCalls"] = json!(calls),
+            Ok(_) => {}
+            Err(error) => {
+                payload["status"] = json!("error");
+                payload["error"] = error_info(
+                    "provider.invalid_tool_call",
+                    &error,
+                    "provider",
+                    false,
+                    false,
+                );
+            }
         }
         self.with_reasoning(payload)
     }
@@ -865,6 +1029,13 @@ impl Accumulator {
         self.with_reasoning(json!({
             "status": "cancelled", "text": self.text, "usage": self.usage,
         }))
+    }
+
+    fn finish_invalid_stream(&self, error: super::model_common::SseError) -> Value {
+        let mut payload = error.failure();
+        payload["text"] = json!(self.text);
+        payload["usage"] = Value::Object(self.usage.clone());
+        self.with_reasoning(payload)
     }
 
     pub fn finish_error(&self, error: &str) -> Value {
@@ -876,6 +1047,14 @@ impl Accumulator {
         }))
     }
 }
+
+#[cfg(test)]
+#[path = "anthropic_provider_tests.rs"]
+mod provider_tests;
+
+#[cfg(test)]
+#[path = "anthropic_tool_tests.rs"]
+mod tool_tests;
 
 #[cfg(test)]
 mod tests {
@@ -963,6 +1142,61 @@ mod tests {
         assert!(
             said.contains("cancelled") && said.contains("half of it"),
             "the tool's own word, cut-short marked and partial output kept: {said}"
+        );
+    }
+
+    #[test]
+    fn compatible_messages_preserve_actual_reasoning_without_inventing_empty_blocks() {
+        let mut log = EventLog::in_memory(core_event_decls(), "main");
+        let asked = log.append(EventDraft::new(ce::MODEL_CALL_COMPLETED, &[], json!({
+            "status":"ok", "toolCalls":[{"id":"call_synthetic", "tool":"Inspect", "arguments":{}}]
+        })), "model").unwrap();
+        let answer = log
+            .append(
+                EventDraft::new(
+                    ce::TOOL_EXEC_COMPLETED,
+                    &[&asked.id],
+                    json!({
+                        "call":"call_synthetic", "status":"ok", "result":"done"
+                    }),
+                ),
+                "tool",
+            )
+            .unwrap();
+        let thought = log.append(EventDraft::new(ce::MODEL_CALL_COMPLETED, &[&answer.id], json!({
+            "status":"ok", "text":"answer", "toolCalls":[],
+            "reasoning":[{"kind":"text","text":"original thought","opaque":{"signature":"SYNTHETIC_SIGNATURE"}}]
+        })), "model").unwrap();
+        let parts = vec![
+            json!({"event":asked.id}),
+            json!({"event":answer.id}),
+            json!({"event":thought.id}),
+        ];
+        for base in [
+            "https://api.minimax.io/anthropic",
+            "https://openrouter.ai/api",
+        ] {
+            let messages = materialize_for_endpoint(&parts, &log.reader(), None, base).unwrap();
+            assert_eq!(
+                messages[0]["content"],
+                json!([{"type":"tool_use", "id":"call_synthetic", "name":"Inspect", "input":{}}])
+            );
+            assert_eq!(messages[1]["content"][0]["tool_use_id"], "call_synthetic");
+            assert_eq!(
+                messages[2]["content"][0],
+                json!({"type":"thinking","thinking":"original thought","signature":"SYNTHETIC_SIGNATURE"})
+            );
+        }
+        let legacy = materialize_for_endpoint(
+            &parts,
+            &log.reader(),
+            None,
+            "https://api.deepseek.com/anthropic",
+        )
+        .unwrap();
+        assert_eq!(
+            legacy[0]["content"][0],
+            json!({"type":"thinking", "thinking":""})
         );
     }
 
@@ -1194,12 +1428,14 @@ mod tests {
             "data: {\"type\":\"content_block_start\",\"index\":3,\"content_block\":{\"type\":\"tool_use\",\"id\":\"toolu_9\",\"name\":\"calc\",\"input\":{}}}\n\n",
             "data: {\"type\":\"content_block_delta\",\"index\":3,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"numbers\\\":\"}}\n\n",
             "data: {\"type\":\"content_block_delta\",\"index\":3,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"[1,2]}\"}}\n\n",
+            "data: {\"type\":\"content_block_stop\",\"index\":3}\n\n",
             "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"},\"usage\":{\"output_tokens\":25}}\n\n",
             "data: {\"type\":\"message_stop\"}\n\n",
         );
         // Feed in awkward slices to prove incremental parsing
         for piece in fixture.as_bytes().chunks(17) {
             for data in parser.push(piece) {
+                let data = data.unwrap();
                 if let Some(chunk) = accumulator.apply(&data) {
                     chunks.push(chunk);
                 }
@@ -1275,6 +1511,7 @@ mod tests {
             let mut chunks = Vec::new();
             for piece in fixture.as_bytes().chunks(chunk_size) {
                 for data in parser.push(piece) {
+                    let data = data.unwrap();
                     if let Some(chunk) = accumulator.apply(&data) {
                         chunks.push(chunk);
                     }

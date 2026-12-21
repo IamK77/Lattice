@@ -113,6 +113,7 @@ pub struct TrustPolicy {
     /// "deny" (unattended-safe default) or "ask" (needs a wired answerer)
     ask: bool,
     grants_path: PathBuf,
+    authorization: super::operation_policy::AuthorizationSources,
     /// Reviewed calls this gate has already acted on, since it started.
     ///
     /// The ledger is still the authority — a restarted gate reads it and
@@ -142,6 +143,7 @@ impl TrustPolicy {
         Self {
             ask: get("stance").and_then(Value::as_str) == Some("ask"),
             grants_path,
+            authorization: super::operation_policy::AuthorizationSources::from_config(config),
             settled: Default::default(),
             waiting: Default::default(),
         }
@@ -245,7 +247,7 @@ impl TrustPolicy {
         // rather than the exception. Read the declarations, not the reference
         // to them — a gate that cannot see a declaration treats the call as
         // undeclared, which is the safe direction but the wrong answer.
-        ce::try_declared_effects(
+        let offered = ce::try_declared_effects::<String>(
             |id| {
                 let Some(mut event) = ctx.log().get(id).map_err(|e| e.to_string())? else {
                     return Ok(None);
@@ -255,7 +257,17 @@ impl TrustPolicy {
             },
             request_id,
             tool,
-        )
+        )?;
+        // When no historical surface was offered (including direct frontend
+        // calls), use the actual assembled provider, never caller-supplied
+        // effects. A non-null historical surface always wins.
+        Ok(offered.or_else(|| {
+            ctx.tool_decls()
+                .into_iter()
+                .find(|declaration| declaration["name"] == tool)
+                .and_then(|declaration| declaration.get("effects").cloned())
+                .filter(|effects| !effects.is_null())
+        }))
     }
 
     fn review(&mut self, event: &EventEnvelope, ctx: &mut Ctx) {
@@ -278,8 +290,38 @@ impl TrustPolicy {
         };
 
         let key = admission_key(&event.payload["arguments"]);
-        let summary = admission_summary(&tool, &event.payload["arguments"]);
+        let summary = event.payload["admissionReview"]
+            .as_str()
+            .map(str::to_owned)
+            .unwrap_or_else(|| admission_summary(&tool, &event.payload["arguments"]));
         if self.granted(&key, &effects) {
+            ctx.emit(
+                "forward",
+                EventDraft::new(ce::TOOL_EXEC_STARTED, &[&event.id], event.payload.clone()),
+            );
+            return;
+        }
+
+        let authorization =
+            match self
+                .authorization
+                .allowance_with_effects(ctx.log(), event, Some(&effects))
+            {
+                Ok(authorization) => authorization,
+                Err(error) => {
+                    self.fail_history(ctx, error.to_string());
+                    return;
+                }
+            };
+        if let Some(authorization) =
+            authorization.filter(|evidence| self.ask || evidence["scope"] == "flow")
+        {
+            if !self.settled.insert(event.id.clone()) {
+                return;
+            }
+            ctx.emit("decision", EventDraft::new(DECISION, &[&event.id], json!({
+                "verdict":"granted", "key":key, "admits":admits, "authorization":authorization,
+            })).with_reason("The admission is covered by flow authorization or a source interface's live permission; no permanent trust grant was written"));
             ctx.emit(
                 "forward",
                 EventDraft::new(ce::TOOL_EXEC_STARTED, &[&event.id], event.payload.clone()),
@@ -412,13 +454,20 @@ impl TrustPolicy {
         let causes = [reviewed.id.as_str(), event.id.as_str()];
 
         if event.payload["approve"] == true {
-            if let Err(problem) = self.record_grant(
-                &key,
-                admits,
-                &requested.payload["effects"],
-                summary,
-                &event.id,
-            ) {
+            let persistence = if event.source == self.authorization.operations
+                && event.payload["persistTrust"] == false
+            {
+                Ok(())
+            } else {
+                self.record_grant(
+                    &key,
+                    admits,
+                    &requested.payload["effects"],
+                    summary,
+                    &event.id,
+                )
+            };
+            if let Err(problem) = persistence {
                 ctx.emit(
                     "verdict",
                     EventDraft::new(

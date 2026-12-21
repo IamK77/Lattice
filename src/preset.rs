@@ -30,11 +30,15 @@ pub const MAIN_MODEL: &str = "model";
 pub const CONDENSE_MODEL: &str = "cmodel";
 
 /// Which brain, where it lives, and where the agent may work.
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct PresetConfig {
     /// "openai" | "anthropic" | "scripted"
     pub adapter: String,
     pub model: String,
+    /// Selected catalog identity, independent of the underlying model name.
+    /// Programmatic/legacy configurations may omit it and use the model name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry_id: Option<String>,
     pub base_url: String,
     pub key_env: String,
     /// Directory to confine the fs/search/shell tools to. `None` — the
@@ -89,6 +93,7 @@ impl PresetConfig {
             return Self {
                 adapter: "scripted".to_string(),
                 model: "scripted".to_string(),
+                entry_id: None,
                 base_url: String::new(),
                 key_env: String::new(),
                 profile: None,
@@ -161,6 +166,7 @@ impl PresetConfig {
             adapter: entry.adapter,
             system: default_system(),
             model: entry.model,
+            entry_id: Some(entry.id),
             base_url: entry.base_url,
             key_env: entry.key_env,
             profile: entry.profile,
@@ -310,6 +316,11 @@ pub const FRAGMENTS_HEADING: &str = "# Your setup";
 /// install more of its own at any time, which is exactly why the list must not
 /// be allowed to grow without bound inside the cached prefix.
 pub const DEFERRED_TOOLS: &[&str] = &[
+    "InspectExpert",
+    "ActivateExpert",
+    "ListExperts",
+    "SaveExpert",
+    "DeleteExpert",
     "CancelExpert",
     "Browser",
     "Desktop",
@@ -380,8 +391,8 @@ fn workspace_dir() -> Option<String> {
     std::env::var("LATTICE_WORKSPACE").ok()
 }
 
-/// What the gate needs to know about the model it is budgeting for: how big
-/// its window is, and what its provider calls the usage numbers.
+/// What the gate needs from the effective selected-entry profile: its window,
+/// provider usage fields, and validated locally authored system supplement.
 ///
 /// The model's own profile is authoritative; the startup config stands in only
 /// where no profile ships. Both fields used to be written here as constants,
@@ -396,14 +407,18 @@ fn workspace_dir() -> Option<String> {
 /// waiting for a cold cache — promoting a newly installed tool, adopting a
 /// changed system prompt — therefore happened immediately, every time, which
 /// is precisely what deferring them was meant to avoid.
-pub fn model_profile(cfg: &PresetConfig) -> Value {
+pub fn model_profile(cfg: &PresetConfig) -> Result<Value, String> {
     let entry = running_entry(cfg);
     let window = entry.context_window().unwrap_or(cfg.context_window);
     let mut fields = entry.usage_fields();
     if fields.is_empty() {
         fields.insert("input".to_string(), json!(cfg.usage_input_field));
     }
-    json!({"contextWindow": window, "usageFields": fields})
+    let mut profile = json!({"contextWindow": window, "usageFields": fields});
+    if let Some(text) = entry.system_prompt_supplement()? {
+        profile["systemPromptSupplement"] = json!(text);
+    }
+    Ok(profile)
 }
 
 /// The catalog entry describing what this config actually runs.
@@ -414,10 +429,7 @@ pub fn model_profile(cfg: &PresetConfig) -> Value {
 /// go through the same code.
 pub fn running_entry(cfg: &PresetConfig) -> crate::models::Entry {
     crate::models::Entry {
-        // A name for the row it will occupy in the list. The model's own
-        // identifier is the only short name we have that is certainly about
-        // this model rather than about somebody's preferences.
-        id: cfg.model.clone(),
+        id: cfg.entry_id.clone().unwrap_or_else(|| cfg.model.clone()),
         adapter: cfg.adapter.clone(),
         model: cfg.model.clone(),
         base_url: cfg.base_url.clone(),
@@ -478,13 +490,15 @@ pub fn main_model_config(entry: &crate::models::Entry, thinking: Option<&Value>)
 /// about thinking, and left unsaid otherwise, because an endpoint that rejects
 /// the parameter must not meet it here either.
 pub fn condenser_config(entry: &crate::models::Entry) -> Value {
+    let native =
+        crate::components::model_compat::native_compaction(&entry.adapter, &entry.base_url);
     json!({
         "model": entry.model,
         "baseUrl": entry.base_url,
         "apiKeyEnv": entry.key_env,
         "maxTokens": 1024,
-        "compactionProtocol": if entry.adapter == "responses" { json!("trigger") } else { Value::Null },
-        "system": if entry.adapter == "responses" { Value::Null } else { json!(CONDENSER_SYSTEM) },
+        "compactionProtocol": if native { json!("trigger") } else { Value::Null },
+        "system": if native { Value::Null } else { json!(CONDENSER_SYSTEM) },
         // Same component as the main brain, so it carries the same fragment —
         // and every fragment lands in the MAIN model's system. Null suppresses
         // it, or the interruption passage arrives twice.
@@ -556,14 +570,10 @@ fn validate_model_endpoint(adapter: &str, model: &str, base_url: &str) -> Result
     Ok(())
 }
 
-/// The same assembly, built for a stream that is already `depth` subagents
-/// deep. The only thing depth changes is whether `Task` is offered onward —
-/// everything else about a subagent's stream is an ordinary stream, which is
-/// why there is one assembly and not two.
-pub fn standard_at_depth(cfg: &PresetConfig, depth: u64) -> Result<StandardAssembly, String> {
-    validate_model_endpoint(&cfg.adapter, &cfg.model, &cfg.base_url)?;
-    let brain = brain_name(&cfg.adapter);
-
+/// Local implementations, without consulting mutable product configuration.
+/// Captured assemblies use these factories without rebuilding their recipe.
+pub(crate) fn builtin_implementations(
+) -> (HashMap<String, ComponentManifest>, HashMap<String, Factory>) {
     let registry: HashMap<String, ComponentManifest> = [
         (silent_ui::NAME, silent_ui::manifest()),
         (environment::NAME, environment::manifest()),
@@ -581,7 +591,8 @@ pub fn standard_at_depth(cfg: &PresetConfig, depth: u64) -> Result<StandardAssem
         (responses_model::NAME, responses_model::manifest()),
         (anthropic_model::NAME, anthropic_model::manifest()),
         (scripted_model::NAME, scripted_model::manifest()),
-        (fs_tools::NAME, fs_tools::manifest()),
+        (fs_tools::READER, fs_tools::reader_manifest()),
+        (fs_tools::WRITER, fs_tools::writer_manifest()),
         (
             crate::components::browser_tools::NAME,
             crate::components::browser_tools::manifest(),
@@ -600,10 +611,34 @@ pub fn standard_at_depth(cfg: &PresetConfig, depth: u64) -> Result<StandardAssem
         (web_search::NAME, web_search::manifest()),
         (timer_tools::NAME, timer_tools::manifest()),
         (subagent::NAME, subagent::manifest()),
+        (
+            crate::components::expert_ui::NAME,
+            crate::components::expert_ui::manifest(),
+        ),
+        (
+            crate::components::expert_definitions::NAME,
+            crate::components::expert_definitions::manifest(),
+        ),
+        (
+            crate::components::expert_definitions::review::NAME,
+            crate::components::expert_definitions::review::manifest(),
+        ),
         (fs_watch::NAME, fs_watch::manifest()),
         (workshop_sink::NAME, workshop_sink::manifest()),
-        (skill_library::NAME, skill_library::manifest()),
+        (skill_library::CONSUMER, skill_library::consumer_manifest()),
+        (
+            skill_library::INSTALLER,
+            skill_library::installer_manifest(),
+        ),
         (trust_policy::NAME, trust_policy::manifest()),
+        (
+            crate::components::operation_policy::NAME,
+            crate::components::operation_policy::manifest(),
+        ),
+        (
+            crate::components::interface_permissions::NAME,
+            crate::components::interface_permissions::manifest(),
+        ),
     ]
     .into_iter()
     .map(|(name, manifest)| (name.to_string(), manifest))
@@ -670,8 +705,12 @@ pub fn standard_at_depth(cfg: &PresetConfig, depth: u64) -> Result<StandardAssem
         }),
     );
     factories.insert(
-        fs_tools::NAME.to_string(),
-        Box::new(|c| Box::new(fs_tools::FsTools::from_config(c))),
+        fs_tools::READER.to_string(),
+        Box::new(|c| Box::new(fs_tools::FsReader::from_config(c))),
+    );
+    factories.insert(
+        fs_tools::WRITER.to_string(),
+        Box::new(|c| Box::new(fs_tools::FsWriter::from_config(c))),
     );
     factories.insert(
         search_tools::NAME.to_string(),
@@ -702,8 +741,28 @@ pub fn standard_at_depth(cfg: &PresetConfig, depth: u64) -> Result<StandardAssem
         Box::new(|c| Box::new(subagent::Subagent::from_config(c))),
     );
     factories.insert(
-        skill_library::NAME.to_string(),
-        Box::new(|c| Box::new(skill_library::SkillLibrary::from_config(c))),
+        crate::components::expert_ui::NAME.to_string(),
+        Box::new(|_| Box::new(crate::components::expert_ui::ExpertUi::default())),
+    );
+    factories.insert(
+        crate::components::expert_definitions::NAME.to_string(),
+        Box::new(|c| {
+            Box::new(crate::components::expert_definitions::ExpertDefinitions::from_config(c))
+        }),
+    );
+    factories.insert(
+        crate::components::expert_definitions::review::NAME.to_string(),
+        Box::new(|c| {
+            Box::new(crate::components::expert_definitions::review::ExpertReview::from_config(c))
+        }),
+    );
+    factories.insert(
+        skill_library::CONSUMER.to_string(),
+        Box::new(|c| Box::new(skill_library::SkillConsumer::from_config(c))),
+    );
+    factories.insert(
+        skill_library::INSTALLER.to_string(),
+        Box::new(|c| Box::new(skill_library::SkillInstaller::from_config(c))),
     );
     factories.insert(
         fs_watch::NAME.to_string(),
@@ -714,12 +773,32 @@ pub fn standard_at_depth(cfg: &PresetConfig, depth: u64) -> Result<StandardAssem
         Box::new(|c| Box::new(trust_policy::TrustPolicy::from_config(c))),
     );
     factories.insert(
+        crate::components::operation_policy::NAME.to_string(),
+        Box::new(|c| {
+            Box::new(crate::components::operation_policy::OperationPolicy::from_config(c))
+        }),
+    );
+    factories.insert(
+        crate::components::interface_permissions::NAME.to_string(),
+        Box::new(|c| {
+            Box::new(crate::components::interface_permissions::InterfacePermissions::from_config(c))
+        }),
+    );
+    factories.insert(
         workshop_sink::NAME.to_string(),
         Box::new(|_| Box::new(workshop_sink::WorkshopSink)),
     );
+    (registry, factories)
+}
 
+/// Build the independent standard recipe at the requested delegation depth.
+pub fn standard_at_depth(cfg: &PresetConfig, depth: u64) -> Result<StandardAssembly, String> {
+    validate_model_endpoint(&cfg.adapter, &cfg.model, &cfg.base_url)?;
+    let brain = brain_name(&cfg.adapter);
+    let (registry, factories) = builtin_implementations();
     let scripted = cfg.adapter == "scripted";
     let entry = running_entry(cfg);
+    let supplement = entry.system_prompt_supplement()?;
     let model_config = if scripted {
         cfg.scripted
             .clone()
@@ -740,7 +819,7 @@ pub fn standard_at_depth(cfg: &PresetConfig, depth: u64) -> Result<StandardAssem
     // keyless smoke run has no real usage to weigh) — but it still carries the
     // system prompt, so a scripted run assembles the SAME prompt the product
     // does, and the smoke test covers it. Real mode adds the window + condense.
-    let gate_config = if scripted {
+    let mut gate_config = if scripted {
         Some(json!({
             "system": cfg.system,
             "modelName": cfg.model,
@@ -750,10 +829,10 @@ pub fn standard_at_depth(cfg: &PresetConfig, depth: u64) -> Result<StandardAssem
         }))
     } else {
         Some(json!({
-            "profile": model_profile(cfg),
+            "profile": model_profile(cfg)?,
             "modelName": cfg.model,
             "condense": true,
-            "nativeCompaction": cfg.adapter == "responses",
+            "nativeCompaction": crate::components::model_compat::native_compaction(&cfg.adapter, &cfg.base_url),
             "nativeTarget": {"model": cfg.model, "baseUrl": cfg.base_url},
             "system": cfg.system,
             "fragmentsHeading": FRAGMENTS_HEADING,
@@ -761,6 +840,12 @@ pub fn standard_at_depth(cfg: &PresetConfig, depth: u64) -> Result<StandardAssem
             "deferTools": DEFERRED_TOOLS,
         }))
     };
+
+    if scripted {
+        if let (Some(config), Some(text)) = (gate_config.as_mut(), supplement) {
+            config["profile"] = json!({"systemPromptSupplement": text});
+        }
+    }
 
     // The resident skill listing is computed here, at assembly time, and
     // carried as the instance's prompt override; a restart re-scans. No
@@ -854,7 +939,11 @@ pub fn standard_at_depth(cfg: &PresetConfig, depth: u64) -> Result<StandardAssem
             ),
             (
                 "fs".to_string(),
-                instance(fs_tools::NAME, confine("root"), TOOLS),
+                instance(fs_tools::READER, confine("root"), TOOLS),
+            ),
+            (
+                "fs-write".to_string(),
+                instance(fs_tools::WRITER, confine("root"), TOOLS),
             ),
             (
                 // Looking costs only reading here — the same questions asked
@@ -891,19 +980,39 @@ pub fn standard_at_depth(cfg: &PresetConfig, depth: u64) -> Result<StandardAssem
                 "subagent".to_string(),
                 instance(
                     subagent::NAME,
-                    Some(json!({"depth": depth, "experts": expert_roster()})),
+                    Some(json!({"depth": depth, "experts": expert_roster(), "definitions": expert_definition_config(cfg)})),
                     TOOLS,
                 ),
             ),
-            // The frontends can answer the authorization pair (ui.answer →
-            // trust.answer below), so the gate ASKS: an ungranted admission
-            // puts a card in front of the human and the turn waits. Headless
-            // runs that want refusal instead: config {"stance": "deny"}.
+            (
+                "expert-definitions".to_string(),
+                instance(crate::components::expert_definitions::NAME, expert_definition_config(cfg), TOOLS),
+            ),
+            (
+                "expert-review".to_string(),
+                instance(crate::components::expert_definitions::review::NAME, expert_definition_config(cfg), &[]),
+            ),
+            (
+                "expert-ui".to_string(),
+                instance(crate::components::expert_ui::NAME, None, &[]),
+            ),
+            // Main-stream frontends answer through the operation broker.
+            // Independent unattended templates deny new questions rather
+            // than waiting for a person who is not attached to their stream.
+            (
+                "permissions".to_string(),
+                instance(crate::components::interface_permissions::NAME, None, &[]),
+            ),
+            (
+                "operations".to_string(),
+                instance(crate::components::operation_policy::NAME,
+                    Some(json!({"stance": if depth == 0 { "ask" } else { "deny" }})), &[]),
+            ),
             (
                 "trust".to_string(),
                 instance(
                     trust_policy::NAME,
-                    Some(json!({"stance": "ask"})),
+                    Some(json!({"stance": if depth == 0 { "ask" } else { "deny" }})),
                     &["policy"],
                 ),
             ),
@@ -913,7 +1022,11 @@ pub fn standard_at_depth(cfg: &PresetConfig, depth: u64) -> Result<StandardAssem
             ),
             (
                 "skills".to_string(),
-                instance(skill_library::NAME, Some(skills_config), TOOLS),
+                instance(skill_library::CONSUMER, Some(skills_config), TOOLS),
+            ),
+            (
+                "skill-installer".to_string(),
+                instance(skill_library::INSTALLER, Some(json!({"dirs": skill_dirs})), TOOLS),
             ),
         ]
         .into(),
@@ -974,19 +1087,14 @@ fn check_ask_has_an_answerer(
     assembly: &AssemblyManifest,
 ) -> Result<(), String> {
     for (name, inst) in &assembly.instances {
-        let asks = inst.component == trust_policy::NAME
+        let asks = (inst.component == trust_policy::NAME
+            || inst.component == crate::components::operation_policy::NAME)
             && inst.config.as_ref().and_then(|c| c["stance"].as_str()) == Some("ask");
         if !asks {
             continue;
         }
         let answer_port = format!("{name}.answer");
-        let answered = assembly.wires.iter().any(|wire| {
-            wire.to == answer_port
-                && crate::contracts::assembly::parse_endpoint(&wire.from)
-                    .and_then(|(src, _)| assembly.instances.get(src))
-                    .and_then(|i| registry.get(&i.component))
-                    .is_some_and(|m| m.implements.iter().any(|p| p == "frontend-authorize"))
-        });
+        let answered = has_authorization_frontend(registry, assembly, &answer_port);
         if !answered {
             return Err(format!(
                 "assembly contradiction: trust instance \"{name}\" has stance \"ask\", but no \
@@ -997,6 +1105,44 @@ fn check_ask_has_an_answerer(
         }
     }
     Ok(())
+}
+
+// The operation broker relays answers, but is not itself a frontend. Only
+// traverse its declared answer route; an arbitrary component's input does not
+// promise to relay human decisions. The visited set also rejects broker cycles.
+fn has_authorization_frontend(
+    registry: &HashMap<String, ComponentManifest>,
+    assembly: &AssemblyManifest,
+    answer_port: &str,
+) -> bool {
+    let mut pending = vec![answer_port.to_string()];
+    let mut visited = std::collections::HashSet::new();
+    while let Some(port) = pending.pop() {
+        if !visited.insert(port.clone()) {
+            continue;
+        }
+        for wire in assembly.wires.iter().filter(|wire| wire.to == port) {
+            let Some((source, output)) = crate::contracts::assembly::parse_endpoint(&wire.from)
+            else {
+                continue;
+            };
+            let Some(instance) = assembly.instances.get(source) else {
+                continue;
+            };
+            if registry
+                .get(&instance.component)
+                .is_some_and(|m| m.implements.iter().any(|p| p == "frontend-authorize"))
+            {
+                return true;
+            }
+            if instance.component == crate::components::operation_policy::NAME
+                && output == "answered"
+            {
+                pending.push(format!("{source}.answer"));
+            }
+        }
+    }
+    false
 }
 
 /// Every wire of the standard assembly, in black and white.
@@ -1012,15 +1158,26 @@ fn standard_wires() -> Vec<Wire> {
         Wire::new("ctx.forward", "model.request"),
         Wire::new("ctx.condense", "cmodel.request"),
         Wire::new("cmodel.result", "ctx.condensed"),
+        Wire::new("ctx.summary", "ctx.handoff"),
+        Wire::new("ctx.decision", "ctx.handoff"),
+        Wire::new("ctx.interrupted", "loop.faults"),
         Wire::new("model.result", "loop.model"),
         // Every tool request passes the trust gate: non-admissions are
         // forwarded untouched (the audit-visible hop), install-class
         // calls only when granted
-        Wire::new("loop.run", "trust.review"),
+        Wire::new("loop.run", "expert-review.review"),
+        Wire::new("expert-review.forward", "operations.review"),
+        Wire::new("operations.forward", "trust.review"),
+        Wire::new("operations.verdict", "loop.tools"),
+        Wire::new("operations.interrupted", "loop.faults"),
+        Wire::new("ui.interrupt", "operations.control"),
+        Wire::new("expert-review.verdict", "loop.tools"),
         Wire::new("trust.verdict", "loop.tools"),
-        // The human's authorization answers reach the gate
-        Wire::new("ui.answer", "trust.answer"),
-        Wire::new("ui.answer", "web-browser.answer"),
+        // Scoped answers pass through the operation broker before admission.
+        Wire::new("ui.answer", "operations.answer"),
+        Wire::new("ui.answer", "permissions.control"),
+        Wire::new("operations.answered", "trust.answer"),
+        Wire::new("operations.answered", "web-browser.answer"),
         Wire::new("trust.forward", "web-browser.execute"),
         Wire::new("web-browser.outcome", "loop.tools"),
         Wire::new("web-browser.interrupted", "loop.faults"),
@@ -1038,6 +1195,8 @@ fn standard_wires() -> Vec<Wire> {
         Wire::new("tool-catalog.outcome", "loop.tools"),
         Wire::new("trust.forward", "fs.execute"),
         Wire::new("fs.outcome", "loop.tools"),
+        Wire::new("trust.forward", "fs-write.execute"),
+        Wire::new("fs-write.outcome", "loop.tools"),
         Wire::new("trust.forward", "search.execute"),
         Wire::new("search.outcome", "loop.tools"),
         Wire::new("trust.forward", "code.execute"),
@@ -1056,6 +1215,19 @@ fn standard_wires() -> Vec<Wire> {
         Wire::new("timer.wake", "loop.input"),
         Wire::new("trust.forward", "subagent.execute"),
         Wire::new("subagent.outcome", "loop.tools"),
+        Wire::new("trust.forward", "expert-definitions.execute"),
+        Wire::new("expert-definitions.outcome", "loop.tools"),
+        Wire::new("operations.answered", "expert-definitions.answer"),
+        Wire::new("ui.interrupt", "expert-definitions.control"),
+        Wire::new("expert-definitions.interrupted", "loop.faults"),
+        Wire::new("ui.answer", "expert-ui.input"),
+        Wire::new("expert-ui.run", "expert-review.review"),
+        Wire::new("expert-review.verdict", "expert-ui.completed"),
+        Wire::new("operations.verdict", "expert-ui.completed"),
+        Wire::new("operations.interrupted", "expert-ui.completed"),
+        Wire::new("trust.verdict", "expert-ui.completed"),
+        Wire::new("expert-definitions.outcome", "expert-ui.completed"),
+        Wire::new("expert-definitions.interrupted", "expert-ui.completed"),
         // A subagent's answer arrives the way a finished background command's
         // does; the host emits it through this instance's injector
         Wire::new("subagent.wake", "loop.input"),
@@ -1067,28 +1239,32 @@ fn standard_wires() -> Vec<Wire> {
         Wire::new("workshop.outcome", "loop.tools"),
         Wire::new("trust.forward", "skills.execute"),
         Wire::new("skills.outcome", "loop.tools"),
+        Wire::new("trust.forward", "skill-installer.execute"),
+        Wire::new("skill-installer.outcome", "loop.tools"),
+        Wire::new("skill-installer.changed", "skills.refresh"),
         // The skill folders' standing watch, wired back to the library:
         // a folder dropped in by hand refreshes the listing, no model turn
         Wire::new("skills.changed", "skills.refresh"),
         Wire::new("loop.out", "ui.display"),
         Wire::new("ui.interrupt", "model.control"),
+        Wire::new("ui.interrupt", "cmodel.control"),
+        Wire::new("ui.interrupt", "ctx.faults"),
     ]
 }
 
 /// A kind of subagent: which of the standard tools it keeps, and what it is
 /// told it is for.
 ///
-/// There is nothing else to an expert. "Only reads" is not a promise it makes
-/// — the writing components are simply not in the assembly it runs in, so
-/// there is nothing to reach for. That is a harder boundary than any gate,
-/// because it does not depend on anyone being honest.
-pub struct Expert {
-    pub name: &'static str,
+/// Shipped mutation tools are separate assembly choices. This bounds the
+/// provided operations, not arbitrary processes or provider-side behavior;
+/// model networking and runtime-owned audit writes remain.
+pub struct Expert<'a> {
+    pub name: &'a str,
     /// Shown to the model when it asks who is available
-    pub description: &'static str,
+    pub description: &'a str,
     /// Tool instances kept, on top of the ones every stream needs
-    pub tools: &'static [&'static str],
-    pub prompt: &'static str,
+    pub tools: &'a [&'a str],
+    pub prompt: &'a str,
 }
 
 /// Instances every stream needs whatever it is for: the loop, the model, the
@@ -1102,6 +1278,9 @@ const EXPERT_CORE: &[&str] = &[
     "env",
     "zz-project-rules",
     "trust",
+    "operations",
+    "permissions",
+    "expert-review",
     "tool-catalog",
     // Structural, not a tool: what the user says reaches the loop THROUGH it
     // (ui.user → skills.input → skills.expanded → loop.input). Dropping it as
@@ -1111,11 +1290,11 @@ const EXPERT_CORE: &[&str] = &[
     "skills",
 ];
 
-pub const EXPERTS: &[Expert] = &[
+pub const EXPERTS: &[Expert<'static>] = &[
     Expert {
         name: "explorer",
         description: "Reads and searches to answer a question about what is there. \
-                      Cannot change anything.",
+                      Has no user-file mutation, installation, or command-execution tools.",
         tools: &["fs", "search"],
         prompt: "You are an explorer. You were sent one question and you answer it. \
                  Read and search as widely as you need, then reply with the ANSWER and \
@@ -1126,8 +1305,8 @@ pub const EXPERTS: &[Expert] = &[
     },
     Expert {
         name: "researcher",
-        description: "Reads the web to answer a question. Cannot change anything on this \
-                      machine.",
+        description: "Reads the web to answer a question. Has no user-file mutation, \
+                      installation, or command-execution tools.",
         tools: &["net", "search-web"],
         prompt: "You are a researcher. You were sent one question and you answer it from \
                  what you can read on the web. Reply with the ANSWER and the URLs it rests \
@@ -1139,7 +1318,7 @@ pub const EXPERTS: &[Expert] = &[
         name: "worker",
         description: "Reads, searches, and runs commands. Use when the work needs doing, \
                       not just finding out — but you will not see the steps.",
-        tools: &["fs", "search", "shell", "skills"],
+        tools: &["fs", "fs-write", "search", "shell", "skill-installer"],
         prompt: "You are a worker. You were sent one job and you do it. Whoever sent you \
                  will see only your final reply, so it must say what you actually changed \
                  — which files, what happened — and say plainly what you did not finish.",
@@ -1154,6 +1333,35 @@ pub fn expert_roster() -> Value {
             .map(|e| json!({"name": e.name, "description": e.description}))
             .collect(),
     )
+}
+
+fn expert_definition_config(cfg: &PresetConfig) -> Option<Value> {
+    let home = PathBuf::from(std::env::var_os("HOME")?);
+    let cwd = std::env::current_dir().ok()?;
+    let workspace = cfg
+        .workspace
+        .as_ref()
+        .map(PathBuf::from)
+        .unwrap_or_else(|| cwd.clone());
+    let model_catalog = crate::models::path()?;
+    let model_catalog = if model_catalog.is_absolute() {
+        model_catalog
+    } else {
+        cwd.join(model_catalog)
+    };
+    let mut defaults = cfg.clone();
+    defaults.assembly = None;
+    defaults.overlay = None;
+    defaults.system.clear();
+    defaults.catalog_problems.clear();
+    defaults.workspace = Some(workspace.to_string_lossy().into_owned());
+    Some(json!(crate::experts::catalog::Config {
+        workspace,
+        home,
+        model_catalog,
+        gate: "trust".into(),
+        defaults,
+    }))
 }
 
 /// The product's expert host, with the same startup credential boundaries as
@@ -1181,7 +1389,10 @@ pub fn expert_host(cfg: &PresetConfig) -> crate::StreamHost {
 /// One expert's assembly: the standard one at depth 1, with every tool it does
 /// not get removed — and `subagent` removed always, because an expert that
 /// cannot hand work on had better not be offered the tool for it.
-pub fn expert_assembly(cfg: &PresetConfig, expert: &Expert) -> Result<StandardAssembly, String> {
+pub fn expert_assembly(
+    cfg: &PresetConfig,
+    expert: &Expert<'_>,
+) -> Result<StandardAssembly, String> {
     // Experts are independent templates, not filtered copies of a user's
     // custom conversation baseline: filtering a custom gate could bypass it.
     let mut expert_cfg = cfg.clone();
@@ -1205,6 +1416,25 @@ pub fn expert_assembly(cfg: &PresetConfig, expert: &Expert) -> Result<StandardAs
                 .is_some_and(|instance| keep.contains(instance))
         })
     });
+    // Only advertise deferred tools owned by the final expert assembly, not
+    // unused implementations in the registry or the main stream's tool list.
+    let available: std::collections::HashSet<&str> = assembly
+        .instances
+        .values()
+        .flat_map(|instance| registry[&instance.component].tools.iter())
+        .filter_map(|tool| tool["name"].as_str())
+        .collect();
+    for (instance, key) in [("tool-catalog", "deferred"), ("ctx", "deferTools")] {
+        if let Some(names) = assembly
+            .instances
+            .get_mut(instance)
+            .and_then(|i| i.config.as_mut())
+            .and_then(|c| c.get_mut(key))
+            .and_then(Value::as_array_mut)
+        {
+            names.retain(|name| name.as_str().is_some_and(|name| available.contains(name)));
+        }
+    }
     // What this expert is for, said to the expert itself. The base system text
     // lives in the context gate's config — it is the gate that assembles the
     // prompt (base text plus each component's fragment), so replacing it there
@@ -1282,6 +1512,23 @@ mod tests {
         assert_eq!(config["compactionProtocol"], "trigger");
         assert!(config["system"].is_null());
         assert_eq!(config["baseUrl"], model.base_url);
+        for base in [
+            "https://api.groq.com/openai/v1",
+            "https://openrouter.ai/api/v1",
+            "https://api.x.ai/v1",
+            "https://api.deepseek.com",
+            "https://api.minimax.io/v1",
+            "https://api.moonshot.ai/v1",
+            "https://open.bigmodel.cn/api/v1",
+            "https://ark.cn-beijing.volces.com/api/v3",
+            "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        ] {
+            model.base_url = base.into();
+            let config = condenser_config(&model);
+            assert!(config["compactionProtocol"].is_null());
+            assert_eq!(config["system"], CONDENSER_SYSTEM);
+            assert_eq!(config["baseUrl"], base);
+        }
         model.adapter = "openai".into();
         let config = condenser_config(&model);
         assert!(config["compactionProtocol"].is_null());
