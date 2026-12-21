@@ -9,8 +9,10 @@
 //!   digits, whichever is the shortest exact one, such as
 //!   `2026-12-21T08:30:05.123456+00:00`. A few side records use it.
 //!
-//! Reading accepts any RFC 3339 offset, so records written by older versions
-//! or edited by hand remain readable.
+//! Reading accepts RFC 3339 with any offset, so records written by older
+//! versions or edited by hand remain readable. It also accepts the more lenient
+//! forms jiff parses, such as ISO 8601 basic format and RFC 9557 `[...]`
+//! annotations.
 
 use jiff::fmt::temporal::DateTimePrinter;
 use jiff::tz::Offset;
@@ -51,14 +53,18 @@ pub fn rfc3339(time: Timestamp) -> String {
         .timestamp_with_offset_to_string(&time, Offset::UTC)
 }
 
-/// Parse an RFC 3339 timestamp with any offset.
+/// Parse an RFC 3339 timestamp with any offset, or a more lenient form that
+/// jiff accepts.
 pub fn parse(text: &str) -> Option<Timestamp> {
     text.parse().ok()
 }
 
-/// Epoch milliseconds of an RFC 3339 timestamp with any offset.
+/// Epoch milliseconds of a timestamp [`parse`] accepts, rounded toward
+/// negative infinity as chrono's `timestamp_millis` did. jiff's
+/// `as_millisecond` truncates toward zero, which differs before 1970.
 pub fn parse_millis(text: &str) -> Option<i64> {
-    parse(text).map(Timestamp::as_millisecond)
+    let nanos = parse(text)?.as_nanosecond();
+    i64::try_from(nanos.div_euclid(1_000_000)).ok()
 }
 
 #[cfg(test)]
@@ -125,6 +131,14 @@ mod tests {
             assert_eq!(parse_millis(text), Some(expected), "{text}");
         }
         assert_eq!(parse_millis("2026-12-21T08:30:05Z"), Some(SECOND * 1_000));
+    }
+
+    #[test]
+    fn millis_before_1970_round_down() {
+        assert_eq!(parse_millis("1969-12-31T23:59:59.9995Z"), Some(-1));
+        assert_eq!(parse_millis("1969-12-31T23:59:59.999Z"), Some(-1));
+        assert_eq!(parse_millis("1969-12-31T23:59:59.000001Z"), Some(-1_000));
+        assert_eq!(parse_millis("1970-01-01T00:00:00.0005Z"), Some(0));
     }
 
     #[test]

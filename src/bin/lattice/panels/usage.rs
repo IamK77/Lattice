@@ -123,8 +123,15 @@ pub(crate) fn calendar(days: &BTreeMap<String, Day>, width: usize) -> Vec<Line<'
         return Vec::new();
     };
     let weeks = ((width.saturating_sub(8)) / 2).clamp(8, 53);
-    let end = last + i64::from(6 - last.weekday().to_monday_zero_offset()).days();
-    let start = end - ((weeks * 7 - 1) as i64).days();
+    // Every drawn day lies in start..=end, so checking both ends keeps the
+    // loops below in range; dates near jiff's year-9999 limit draw nothing.
+    let Ok(end) = last.checked_add(i64::from(6 - last.weekday().to_monday_zero_offset()).days())
+    else {
+        return Vec::new();
+    };
+    let Ok(start) = end.checked_sub(((weeks * 7 - 1) as i64).days()) else {
+        return Vec::new();
+    };
     // Intensity is relative to the full history, not just the visible window.
     let peak = days.values().map(|d| d.prompt).max().unwrap_or(1).max(1);
     let shade = |tokens: u64| -> (char, Color) {

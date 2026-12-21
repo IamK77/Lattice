@@ -91,3 +91,12 @@ fn absent_history_and_zero_denominators_do_not_invent_rates() {
     let invalid = BTreeMap::from([("not-a-date".into(), day(1))]);
     assert!(calendar(&invalid, 80).is_empty());
 }
+
+#[test]
+fn calendar_near_the_last_representable_date_draws_nothing_instead_of_panicking() {
+    // 9999-12-26 is a Sunday: its week ends in range, the next day's does not.
+    let last_full_week = BTreeMap::from([("9999-12-26".into(), day(1))]);
+    assert!(!calendar(&last_full_week, 80).is_empty());
+    let past_the_limit = BTreeMap::from([("9999-12-27".into(), day(1))]);
+    assert!(calendar(&past_the_limit, 80).is_empty());
+}
