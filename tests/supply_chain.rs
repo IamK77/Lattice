@@ -55,6 +55,20 @@ fn native_artifacts_use_read_only_hosts_and_non_cached_distribution_paths() {
         .as_str()
         .unwrap()
         .contains("workflow_dispatch"));
+    let triggers: Vec<&str> = include_str!("../.github/workflows/artifacts.yml")
+        .lines()
+        .skip_while(|line| *line != "on:")
+        .skip(1)
+        .take_while(|line| line.is_empty() || line.starts_with(' '))
+        .filter_map(|line| line.strip_prefix("  "))
+        .filter(|line| !line.starts_with(' '))
+        .map(|line| line.trim_end_matches(':'))
+        .collect();
+    assert_eq!(
+        triggers,
+        ["workflow_dispatch", "workflow_call"],
+        "ordinary pull requests must not build packages"
+    );
     let steps = job["steps"].as_array().unwrap();
     for step in steps {
         if let Some(action) = step["uses"].as_str() {
