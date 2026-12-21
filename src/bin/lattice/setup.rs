@@ -119,6 +119,7 @@ fn api_name(adapter: &str) -> &str {
     match adapter {
         "openai" => "OpenAI Chat Completions",
         "responses" => "OpenAI Responses",
+        "interactions" => "Google Interactions",
         "anthropic" => "Anthropic Messages",
         other => other,
     }
@@ -234,7 +235,7 @@ fn ready(cfg: &PresetConfig) -> bool {
 }
 fn validate_target(spec: &Value) -> std::result::Result<(), String> {
     let field = |key| spec.get(key).and_then(Value::as_str).unwrap_or("");
-    if !["openai", "anthropic", "responses"].contains(&field("adapter")) {
+    if !["openai", "anthropic", "responses", "interactions"].contains(&field("adapter")) {
         return Err("choose a supported API protocol".into());
     }
     if field("model").trim().is_empty() || field("model").chars().any(char::is_control) {

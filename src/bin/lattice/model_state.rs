@@ -106,9 +106,15 @@ impl ModelState {
                 && (key_env.is_empty() || row.key_env == key_env)
         });
         let component = event.payload["to"].as_str().unwrap_or_default();
-        if let Some(dialect) = ["anthropic", "scripted", "openai", "responses"]
-            .into_iter()
-            .find(|adapter| preset::brain_name(adapter) == component)
+        if let Some(dialect) = [
+            "anthropic",
+            "scripted",
+            "openai",
+            "responses",
+            "interactions",
+        ]
+        .into_iter()
+        .find(|adapter| preset::brain_name(adapter) == component)
         {
             self.running.adapter = dialect.to_string();
         }

@@ -271,6 +271,7 @@ pub(super) fn configure(
                                 ("openai", "OpenAI Chat Completions"),
                                 ("responses", "OpenAI Responses"),
                                 ("anthropic", "Anthropic Messages"),
+                                ("interactions", "Google Interactions"),
                             ]
                         });
                     let mut options: Vec<_> = protocols

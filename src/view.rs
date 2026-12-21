@@ -229,10 +229,19 @@ impl ModelForm {
         if model.is_empty() {
             return Err("the endpoint has to be told which model to run".to_string());
         }
-        if !["openai", "anthropic", "responses", "scripted"].contains(&adapter) {
+        if ![
+            "openai",
+            "anthropic",
+            "responses",
+            "interactions",
+            "scripted",
+        ]
+        .contains(&adapter)
+        {
             return Err(format!(
                 "no dialect called {adapter:?} — use openai for Chat Completions, \
-                 responses for Responses, or anthropic for Messages"
+                 responses for Responses, interactions for Google Interactions, \
+                 or anthropic for Messages"
             ));
         }
         let (api_key, key_env) = (api_key.trim(), key_env.trim());

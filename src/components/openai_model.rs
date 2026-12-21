@@ -675,6 +675,18 @@ pub(crate) fn materialize_with_reasoning(
                             })
                             .collect::<Vec<_>>());
                     }
+                    if let Some(steps) = event.payload["interactionsSteps"].as_array() {
+                        // The same rule for Interactions steps, whose calls carry `id`.
+                        message["_interactions_steps"] = json!(steps
+                            .iter()
+                            .filter(|step| {
+                                step["type"] != "function_call"
+                                    || step["id"]
+                                        .as_str()
+                                        .is_some_and(|id| answers.contains_key(id))
+                            })
+                            .collect::<Vec<_>>());
+                    }
                 }
                 let ids: Vec<String> = calls
                     .iter()

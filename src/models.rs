@@ -154,6 +154,11 @@ impl Entry {
                 "output": "output_tokens",
                 "cacheRead": "input_tokens_details.cached_tokens",
             }),
+            "interactions" => serde_json::json!({
+                "input": "total_input_tokens",
+                "output": "total_output_tokens",
+                "cacheRead": "total_cached_tokens",
+            }),
             // Chat Completions endpoints, DeepSeek among them.
             _ => serde_json::json!({
                 "input": "prompt_tokens",
@@ -378,10 +383,18 @@ pub(crate) fn merge(document: &Value, here: &str) -> (Vec<Entry>, Vec<String>) {
         };
         // A misspelled adapter would otherwise fall through to the OpenAI
         // dialect silently and talk the wrong wire format at the endpoint.
-        if !["openai", "anthropic", "responses", "scripted"].contains(&adapter) {
+        if ![
+            "openai",
+            "anthropic",
+            "responses",
+            "interactions",
+            "scripted",
+        ]
+        .contains(&adapter)
+        {
             said.push(format!(
                 "{here}: model \"{id}\" skipped — no adapter called \"{adapter}\" \
-                 (known: openai, anthropic, responses, scripted)"
+                 (known: openai, anthropic, responses, interactions, scripted)"
             ));
             continue;
         }

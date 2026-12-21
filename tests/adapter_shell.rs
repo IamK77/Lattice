@@ -267,6 +267,11 @@ fn transport_candidates() -> Vec<Candidate> {
         manifest: responses_model::manifest(),
         factory: Box::new(|c| Box::new(responses_model::ResponsesModel::from_config(c))),
     });
+    use lattice::components::interactions_model;
+    candidates.push(Candidate {
+        manifest: interactions_model::manifest(),
+        factory: Box::new(|c| Box::new(interactions_model::InteractionsModel::from_config(c))),
+    });
     candidates
 }
 
@@ -277,6 +282,18 @@ fn happy_sse(adapter: &str) -> &'static str {
             "data: ",
             r#"{"type":"response.completed","response":{"status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"ok"}]}]}}"#,
             "\n\n"
+        )
+    } else if adapter == lattice::components::interactions_model::NAME {
+        concat!(
+            "event: step.start\ndata: ",
+            r#"{"event_type":"step.start","index":0,"step":{"type":"model_output"}}"#,
+            "\n\nevent: step.delta\ndata: ",
+            r#"{"event_type":"step.delta","index":0,"delta":{"type":"text","text":"ok"}}"#,
+            "\n\nevent: step.stop\ndata: ",
+            r#"{"event_type":"step.stop","index":0}"#,
+            "\n\nevent: interaction.completed\ndata: ",
+            r#"{"event_type":"interaction.completed","interaction":{"status":"completed","usage":{"total_input_tokens":3,"total_output_tokens":1}}}"#,
+            "\n\nevent: done\ndata: [DONE]\n\n"
         )
     } else if adapter == openai_model::NAME {
         "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"},\"finish_reason\":null}]}\n\ndata: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: {\"choices\":[],\"usage\":{\"prompt_tokens\":3,\"completion_tokens\":1}}\n\ndata: [DONE]\n\n"

@@ -94,6 +94,7 @@ Open or create `models.json` in an editor. Add models to the existing contents w
 | `openai` | Chat Completions |
 | `responses` | Responses |
 | `anthropic` | Anthropic Messages |
+| `interactions` | Google Interactions |
 
 See [model configuration fields](../../schemas/model_catalog.json) and [model profile fields](../../schemas/model_profile.json) for other options.
 

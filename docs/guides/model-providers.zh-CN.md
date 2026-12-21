@@ -6,9 +6,9 @@
 
 ## 格式与默认选择
 
-**Chat** 指 OpenAI Chat Completions，**Messages** 指 Anthropic Messages，**Responses** 指 OpenAI Responses。格式同名，不代表鉴权、选填参数和计费方式相同。下表排在第一位的是**新建条目时的 Lattice 默认项**，不冒充每家服务商的官方推荐。已有条目不会自动迁移。
+**Chat** 指 OpenAI Chat Completions，**Messages** 指 Anthropic Messages，**Responses** 指 OpenAI Responses，**Interactions** 指 Google Interactions API。格式同名，不代表鉴权、选填参数和计费方式相同。下表排在第一位的是**新建条目时的 Lattice 默认项**，不冒充每家服务商的官方推荐。已有条目不会自动迁移。
 
-本表记录 #95 之后、#98 中逐家核对官方资料的结果。**没有使用真实账号或发起付费推理验证。**“只确认此格式”仅指这三种适配件之内，不代表服务商没有其他接口。
+本表记录 #95 之后、#98 中逐家核对官方资料的结果。**没有使用真实账号或发起付费推理验证。**“只确认此格式”仅指 Lattice 的适配件之内，不代表服务商没有其他接口。Google Interactions 一行是之后单独核对加上的，见下文。
 
 | 服务商 | 服务或地区 | 可选格式，默认在前 | 默认依据与官方资料 |
 |---|---|---|---|
@@ -23,10 +23,10 @@
 | 硅基流动／SiliconFlow | 中国站、全球站 | **Chat**、Messages | [官方推荐 Chat，并说明地区等价入口](https://github.com/siliconflow/siliconflow-open-source-tasks)；[Messages](https://docs.siliconflow.cn/docs/api/messages-post) |
 | OpenRouter | 标准 API | **Chat**、Messages、Responses | Lattice 保留 Chat；[Messages 文档](https://openrouter.ai/docs/api/api-reference/anthropic-messages/create-a-message)、[Responses 文档](https://openrouter.ai/docs/api/api-reference/responses/create-a-response)没有确立统一首选格式 |
 | xAI | 全球入口、美国区域入口 | 全球：**Responses**、Chat；美国区域：**Responses** | [官方推荐 Responses](https://docs.x.ai/developers/model-capabilities/text/comparison)、[地区说明](https://docs.x.ai/developers/advanced-api-usage/regions)；不提供已弃用的 Messages，也没有把未经单独确认的美国区域 Chat 加进去 |
-| Google Gemini | 开发者 API | **Chat** | [这三种适配件中只确认此格式](https://ai.google.dev/gemini-api/docs/openai)。Google 对原生 Gemini API 的推荐，不等于推荐这个兼容入口 |
-| Mistral | 标准、欧盟、美国区域入口 | **Chat** | 这三种适配件中只确认此格式；[地区说明](https://docs.mistral.ai/inference/regional-inference)。Mistral Conversations 不是 OpenAI Responses |
+| Google Gemini | 开发者 API | **Interactions**、Chat | [Google 推荐新项目使用 Interactions](https://aistudio.google.com/docs/interactions-overview)；[Chat 兼容入口](https://ai.google.dev/gemini-api/docs/openai)仍可选 |
+| Mistral | 标准、欧盟、美国区域入口 | **Chat** | 这些适配件中只确认此格式；[地区说明](https://docs.mistral.ai/inference/regional-inference)。Mistral Conversations 不是 OpenAI Responses |
 | Groq | 标准 API | **Chat**、Responses | Lattice 保留 Chat；[Responses 文档标为测试版](https://console.groq.com/docs/responses-api) |
-| Together AI | 标准 API | **Chat** | [这三种适配件中只确认此格式](https://docs.together.ai/docs/inference/openai-compatibility) |
+| Together AI | 标准 API | **Chat** | [这些适配件中只确认此格式](https://docs.together.ai/docs/inference/openai-compatibility) |
 
 百炼预设保留官方仍支持的共享 `dashscope` 地址。阿里云建议生产环境使用工作空间专属域名；请在**修改连接**中填写你自己的工作空间地址，不猜工作空间编号。各地区的密钥和模型仍然独立。
 
@@ -50,11 +50,20 @@ GLM Messages 故意**不作为普通标准账号预设**。其 `/api/anthropic` 
 
 MiniMax Responses 文档还有一个明确缺口：输出思考使用 `content`，输入结构却描述 `summary`。Lattice 不把两者悄悄改写成同一种东西。其完整思考回传和准确的流式结束行为仍需真实端点验证；不能接受这一不确定性时，使用官方推荐的 Messages 路线。
 
+## Google Interactions
+
+Lattice 以无状态方式使用 Interactions API：每次请求都发送 `store: false` 和本地账本里的完整历史，不发送 `previous_interaction_id`，也不依赖 Google 保存的对话。请求发往 `{base}/interactions`，密钥放在 `x-goog-api-key` 请求头。预设基址是 `https://generativelanguage.googleapis.com/v1beta`。依据 2026-12-21 读的官方资料：[总览](https://aistudio.google.com/docs/interactions-overview)、[函数调用](https://aistudio.google.com/docs/function-calling)、[思考](https://aistudio.google.com/docs/thinking)、[流式](https://aistudio.google.com/docs/streaming)和[破坏性变更](https://aistudio.google.com/docs/interactions-breaking-changes-may-2026)（2026 年 5 月 `outputs` 改为 `steps`）。
+
+- 步骤由 `step.start`、`step.delta`、`step.stop` 事件拼成。调用以 `interaction.completed` 中的状态结束；`failed`、`cancelled`、流内的 `error` 事件或提前断开的流都按失败处理，不当作部分结果。函数调用的参数要等这一步结束才解析，不是完整 JSON 对象的参数不会执行。
+- 思考步骤连同签名一起保存，下一轮按原位置原样发回，这是思考文档对无状态用法的要求。可读的思考摘要通过 `thinking_summaries: "auto"` 请求。思考档位对应 `thinking_level`；Interactions 文档没有关闭思考的取值，要求关闭时会提示并采用服务默认。
+- 模型列表使用 Google 的 OpenAI 格式目录，用同一个密钥。Google 文档中的模型编号是不带前缀的形式，例如 `gemini-3.8-flash`；该目录实际返回的编号是否完全如此，没有用真实账号核对。
+- 不支持：Google 托管的工具（搜索、代码执行、网址上下文等）、图片或音频输出、Lattice 的原生压缩、后台模式和 Vertex AI 入口。已有对话切换到 Interactions 时，其他格式留下的思考没有 Google 签名，不会发回；Google 是否接受这样的历史工具调用，没有用真实账号验证。
+
 ## 订阅账号与验证
 
 这些预设针对标准 API。聊天会员不等于 API 凭据。Kimi Code、百炼编程套餐、GLM 编程套餐和 MiniMax 订阅可能使用不同凭据、地址或允许的客户端。请按服务商当前说明使用**自定义配置**，不要猜域名、把密钥挪到另一套服务。
 
-本地测试固定了各地区的格式和默认项、替代格式的 POST 路径；逐个选项在中英文向导中完成不发请求的保存；检查地区凭据隔离，并用合成回复跑带鉴权的 HTTP 工具往返。新增 Messages 测试检查各入口的请求头与签名回传；Responses 测试检查选填字段、明文思考、调用编号和工具返回。既有 Chat 测试覆盖 [Gemini 签名](https://ai.google.dev/gemini-api/docs/generate-content/thought-signatures)、[OpenRouter 推理](https://openrouter.ai/docs/guides/best-practices/reasoning-tokens)、[Mistral 分块内容](https://docs.mistral.ai/studio/conversations/reasoning)、[Together 思考](https://docs.together.ai/docs/inference/chat/reasoning)和 [MiniMax 内联思考](https://platform.minimax.io/docs/api-reference/text-openai-api)。
+本地测试固定了各地区的格式和默认项、替代格式的 POST 路径；逐个选项在中英文向导中完成不发请求的保存；检查地区凭据隔离，并用合成回复跑带鉴权的 HTTP 工具往返。新增 Messages 测试检查各入口的请求头与签名回传；Responses 测试检查选填字段、明文思考、调用编号和工具返回。Interactions 测试检查密钥请求头、`store: false`、流式步骤拼装、带签名思考的回传、调用编号和函数结果，以及拒绝被截断的参数。既有 Chat 测试覆盖 [Gemini 签名](https://ai.google.dev/gemini-api/docs/generate-content/thought-signatures)、[OpenRouter 推理](https://openrouter.ai/docs/guides/best-practices/reasoning-tokens)、[Mistral 分块内容](https://docs.mistral.ai/studio/conversations/reasoning)、[Together 思考](https://docs.together.ai/docs/inference/chat/reasoning)和 [MiniMax 内联思考](https://platform.minimax.io/docs/api-reference/text-openai-api)。
 
 合成回复只证明测试实际覆盖的行为。短连接测试不等于完整兼容性考试。#98 分别记录官方资料证据与本地验证，真实型号、真实账号的验收仍未完成。本页不意味着取得了凭据、发起付费请求、安装程序或发布版本。
 
