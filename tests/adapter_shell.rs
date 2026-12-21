@@ -737,6 +737,15 @@ fn interactions_failures_and_unfinished_calls_never_execute_tools() {
         format!("{call}data: {{\"event_type\":\"step.stop\",\"index\":0}}\n\ndata: {{\"event_type\":\"step.start\",\"index\":0,\"step\":{{\"type\":\"function_call\",\"id\":\"d\",\"name\":\"Run\",\"arguments\":{{}}}}}}\n\ndata: {{\"event_type\":\"interaction.completed\",\"interaction\":{{\"status\":\"requires_action\"}}}}\n\n")
             .into_boxed_str(),
     );
+    // Steps echoed in the terminal event never stood the start/stop checks,
+    // so they cannot add a call the stream did not finish.
+    let echoed = "data: {\"event_type\":\"interaction.completed\",\"interaction\":{\"status\":\"requires_action\",\"steps\":[{\"type\":\"function_call\",\"id\":\"c\",\"name\":\"Run\",\"arguments\":{}}]}}\n\n";
+    let (url, _, _) = fake_api(vec![Canned::Sse(echoed)]);
+    let payload = run_call(candidate(), &url, None);
+    assert!(
+        payload["toolCalls"].as_array().is_none_or(Vec::is_empty),
+        "{payload}"
+    );
     for response in [
         Canned::Status(400),
         Canned::CutMidStream("data: {"),

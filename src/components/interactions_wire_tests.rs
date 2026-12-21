@@ -187,11 +187,31 @@ fn malformed_streams_are_rejected_without_unbounded_allocation() {
     assert!(fold(&[event("step.stop", json!({"index":0}))]).is_err());
     assert!(fold(&[event("step.start", json!({"index":0}))]).is_err());
     assert!(fold(&[event("step.start", json!({"step":{"type":"model_output"}}))]).is_err());
-    assert!(fold(&[event(
-        "step.start",
-        json!({"index":u64::MAX,"step":{"type":"model_output"}})
-    )])
-    .is_err());
+    // A far index costs one entry, not a gap; only the step count is capped.
+    assert_eq!(
+        fold(&[
+            event(
+                "step.start",
+                json!({"index":u64::MAX,"step":{"type":"model_output"}})
+            ),
+            event("step.stop", json!({"index":u64::MAX})),
+        ])
+        .unwrap()
+        .len(),
+        1
+    );
+    let sparse: Vec<Value> = (0..=MAX_STEPS as u64)
+        .map(|n| {
+            event(
+                "step.start",
+                json!({"index":n * 1_000_000,"step":{"type":"model_output"}}),
+            )
+        })
+        .collect();
+    assert_eq!(
+        fold(&sparse).unwrap_err(),
+        "too many steps in one interaction"
+    );
 }
 
 #[test]

@@ -237,13 +237,10 @@ impl Component for InteractionsModel {
                                                 json!({"usage":usage}),
                                             ));
                                         }
-                                        // Steps are normally absent here; when a
-                                        // provider does send them, they are the
-                                        // authoritative final form.
-                                        let assembled = match interaction["steps"].as_array() {
-                                            Some(sent) if !sent.is_empty() => Ok(sent.clone()),
-                                            _ => std::mem::take(&mut steps).finish(),
-                                        };
+                                        // Only streamed steps count: they passed the
+                                        // start/stop checks that keep unfinished
+                                        // calls from executing.
+                                        let assembled = std::mem::take(&mut steps).finish();
                                         let status =
                                             interaction["status"].as_str().unwrap_or_default();
                                         if matches!(status, "failed" | "cancelled") {

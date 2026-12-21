@@ -45,11 +45,15 @@ fn text_turn() -> String {
 }
 
 fn exchange(thinking: Value) -> Vec<(String, Value)> {
+    exchange_with(thinking, Value::Null)
+}
+
+fn exchange_with(thinking: Value, effort: Value) -> Vec<(String, Value)> {
     model_test_server::round_trip(
         manifest(),
         move |address| {
             let config = json!({"baseUrl":format!("http://{HOST}:{}/v1beta", address.port()),
-                "model":"synthetic", "thinking":thinking});
+                "model":"synthetic", "thinking":thinking, "effort":effort});
             let mut model = InteractionsModel::from_config(Some(&config));
             model.key = Some("SYNTHETIC_KEY".into());
             model.client = model_test_server::client(HOST, address);
@@ -113,6 +117,11 @@ fn thinking_maps_to_documented_levels_and_off_is_left_to_the_service() {
     assert!(requests[0].1["generation_config"]
         .get("thinking_level")
         .is_none());
+    let requests = exchange_with(json!(false), json!(["low", "high"]));
+    assert_eq!(
+        requests[0].1["generation_config"]["thinking_level"], "low",
+        "off falls to the lowest level the model declares"
+    );
 }
 
 #[test]

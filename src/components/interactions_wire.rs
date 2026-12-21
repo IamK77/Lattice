@@ -3,6 +3,7 @@
 //! Provider-owned steps, thought signatures included, are never translated;
 //! they go back exactly as they arrived.
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 
 /// The documented `thinking_level` values, weakest first. Used only when the
 /// model's profile declares no rungs of its own.
@@ -134,23 +135,26 @@ pub fn request(model: &str, input: Vec<Value>, tools: &[Value], max_tokens: u64)
 /// per the streaming documentation, not the steps themselves.
 #[derive(Debug, Default)]
 pub struct StepAssembler {
-    steps: Vec<Option<Value>>,
-    arguments: Vec<Option<String>>,
-    stopped: Vec<bool>,
+    slots: BTreeMap<usize, Slot>,
 }
 
+#[derive(Debug, Default)]
+struct Slot {
+    step: Option<Value>,
+    arguments: Option<String>,
+    stopped: bool,
+}
+
+/// Far more steps than one reply plausibly holds; a stream past this is
+/// malformed, and stopping here bounds what it can make us store.
+const MAX_STEPS: usize = 4096;
+
 impl StepAssembler {
-    fn slot(&mut self, index: usize) -> Result<(), String> {
-        // A sparse index from a malformed stream must not allocate unbounded memory.
-        if index > self.steps.len() + 1024 {
-            return Err("step index out of range".into());
+    fn slot(&mut self, index: usize) -> Result<&mut Slot, String> {
+        if !self.slots.contains_key(&index) && self.slots.len() >= MAX_STEPS {
+            return Err("too many steps in one interaction".into());
         }
-        if self.steps.len() <= index {
-            self.steps.resize(index + 1, None);
-            self.arguments.resize(index + 1, None);
-            self.stopped.resize(index + 1, false);
-        }
-        Ok(())
+        Ok(self.slots.entry(index).or_default())
     }
 
     /// Feed one SSE payload. Returns display text for a text delta.
@@ -163,25 +167,24 @@ impl StepAssembler {
         };
         match event["event_type"].as_str() {
             Some("step.start") => {
-                let index = index()?;
-                self.slot(index)?;
+                let slot = self.slot(index()?)?;
                 if !event["step"].is_object() {
                     return Err("step.start carries no step".into());
                 }
                 // A reused index would let a stale stop vouch for a new call.
-                if self.steps[index].is_some() {
+                if slot.step.is_some() {
                     return Err("step index started twice".into());
                 }
-                self.steps[index] = Some(event["step"].clone());
+                slot.step = Some(event["step"].clone());
                 Ok(None)
             }
             Some("step.delta") => {
-                let index = index()?;
-                self.slot(index)?;
-                if self.stopped[index] {
+                let slot = self.slot(index()?)?;
+                if slot.stopped {
                     return Err("step.delta after its step.stop".into());
                 }
-                let step = self.steps[index]
+                let step = slot
+                    .step
                     .as_mut()
                     .ok_or("step.delta before its step.start")?;
                 let delta = &event["delta"];
@@ -202,7 +205,7 @@ impl StepAssembler {
                     }
                     Some("arguments_delta") => {
                         let piece = delta["arguments"].as_str().unwrap_or_default();
-                        self.arguments[index]
+                        slot.arguments
                             .get_or_insert_with(String::new)
                             .push_str(piece);
                         Ok(None)
@@ -213,21 +216,21 @@ impl StepAssembler {
                 }
             }
             Some("step.stop") => {
-                let index = index()?;
-                self.slot(index)?;
-                if self.stopped[index] {
+                let slot = self.slot(index()?)?;
+                if slot.stopped {
                     return Err("step stopped twice".into());
                 }
-                let step = self.steps[index]
+                let step = slot
+                    .step
                     .as_mut()
                     .ok_or("step.stop before its step.start")?;
-                if let Some(raw) = self.arguments[index].take() {
+                if let Some(raw) = slot.arguments.take() {
                     // Streamed arguments replace the empty placeholder from
                     // step.start. A fragment that does not parse is kept as a
                     // string, which `completed` refuses to execute.
                     step["arguments"] = serde_json::from_str(&raw).unwrap_or(Value::String(raw));
                 }
-                self.stopped[index] = true;
+                slot.stopped = true;
                 Ok(None)
             }
             _ => Ok(None),
@@ -238,9 +241,9 @@ impl StepAssembler {
     /// function call makes that fatal, because it would otherwise execute.
     pub fn finish(self) -> Result<Vec<Value>, String> {
         let mut steps = Vec::new();
-        for (index, step) in self.steps.into_iter().enumerate() {
-            let Some(step) = step else { continue };
-            if step["type"] == "function_call" && !self.stopped[index] {
+        for slot in self.slots.into_values() {
+            let Some(step) = slot.step else { continue };
+            if step["type"] == "function_call" && !slot.stopped {
                 return Err("tool call is not complete".into());
             }
             steps.push(step);
