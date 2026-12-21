@@ -37,16 +37,11 @@ function run(messages, options) {
   return { turn, actions, result: actions.find(a => a?.result)?.result };
 }
 
-test('xlang turn: ordinary one-turn success', () => {
+test('xlang turn: ordinary one-turn success, registration and input under one quiescent', () => {
+  // Do not assume an early idle notice always exists to be skipped
   const { actions, result } = run([attached, ...registration(), ...ownTurn(), quiet]);
   assert.deepEqual(actions[0], { send: text });
   assert.deepEqual(result, { input: 'input', turn: 'turn', reply: 'scripted reply 1' });
-});
-
-test('xlang turn: registration and input settling together is one quiescent', () => {
-  // Do not assume an early idle notice always exists to be skipped
-  const { result } = run([attached, ...ownTurn(), ...registration(), quiet]);
-  assert.equal(result.reply, 'scripted reply 1');
 });
 
 test('xlang turn (#149): an idle notice before our input is processed does not end the wait', () => {
@@ -178,6 +173,17 @@ test('xlang smoke script (#149): attached, early quiescent, reply, quiescent suc
   const { code, out } = await smokeAgainst(replyTo);
   assert.equal(code, 0, out);
   assert.match(out, /SMOKE OK: the Rust daemon replied "scripted reply 1"/);
+});
+
+test('xlang smoke script: --send-after-idle sends only after the first idle notice', async () => {
+  let sent = null;
+  const { code, out } = await smokeAgainst((send, text) => {
+    sent = text;
+    replyTo(send, text);
+  }, { args: ['--send-after-idle'] });
+  assert.equal(code, 0, out);
+  assert.equal(sent, 'hi from node after idle');
+  assert.match(out, /SMOKE OK/);
 });
 
 test('xlang smoke script: a turn that ends without a reply fails', async () => {

@@ -8,7 +8,11 @@
 // submitted input itself: find our input among the live events, follow the
 // causes chain to the turn_completed it led to, and only then read the
 // reply. Idle notices before that are not evidence either way; the caller's
-// deadline bounds the wait. This does not verify real provider behavior.
+// deadline bounds the wait. An input that lands while another turn is still
+// open is answered by a re-ask that does not descend from it; that is
+// reported as a timeout, never as success. One input per run on an idle
+// stream, as the smoke does, avoids it. This does not verify real provider
+// behavior.
 import { decode } from '../src/protocol.js';
 
 const INPUT = 'core.input.user_message';
