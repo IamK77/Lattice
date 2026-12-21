@@ -7,6 +7,11 @@ release. Published artifacts and their publication dates are recorded in
 
 ## [Unreleased]
 
+### Changed
+
+- Building from source now requires Rust 1.98 or newer. The minimum follows the
+  latest stable Rust release minus two minor versions.
+
 ## [0.1.0]
 
 ### Added

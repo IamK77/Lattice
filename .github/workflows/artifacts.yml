@@ -1,17 +1,6 @@
 name: Native artifacts
 
 on:
-  pull_request:
-    types: [opened, synchronize, reopened]
-    paths:
-      - '.github/workflows/artifacts.yml'
-      - 'scripts/*release*.py'
-      - 'about.*'
-      - 'Cargo.*'
-      - 'build.rs'
-      - 'build_support/**'
-      - 'src/**'
-      - 'assets/**'
   workflow_dispatch:
     inputs:
       commit:
@@ -30,10 +19,6 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: artifacts-${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action != 'closed' }}
-
 jobs:
   build:
     name: package (${{ matrix.target }})
@@ -48,8 +33,8 @@ jobs:
           - runner: macos-15
             target: aarch64-apple-darwin
     env:
-      EXPECTED_COMMIT: ${{ inputs.commit || github.event.pull_request.head.sha || github.sha }}
-      PREVIEW: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.action != 'closed') || inputs.preview }}
+      EXPECTED_COMMIT: ${{ inputs.commit || github.sha }}
+      PREVIEW: ${{ github.event_name == 'workflow_dispatch' || inputs.preview }}
       TARGET: ${{ matrix.target }}
       CARGO_TERM_COLOR: always
     steps:

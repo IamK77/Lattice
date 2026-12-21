@@ -52,7 +52,7 @@ class ApprovalTests(unittest.TestCase):
                 validate(self.root, self.event, event_name, self.client)
 
     def test_signing_identity_uses_the_event_commit_and_an_allowed_ref(self):
-        identity = {"commit": self.commit, "preview": False, "source_branch": "develop"}
+        identity = {"commit": self.commit, "preview": False, "source_branch": "main"}
         self.assertEqual(workflow_identity(identity, self.commit, "refs/heads/main")["source_ref"], "refs/heads/main")
         with self.assertRaisesRegex(ValueError, "exact build commit"):
             workflow_identity(identity, self.candidate, "refs/heads/main")

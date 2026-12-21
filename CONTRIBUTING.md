@@ -45,9 +45,9 @@ The [contributor rules](CLAUDE.md) are in English. The [overview](docs/developme
 
 ## Branches and pull requests
 
-Follow the [Git Flow workflow](docs/maintenance/workflow.md) ([中文](docs/maintenance/workflow.zh-CN.md)): ordinary work starts on `feature/<name>` from `develop` and returns through a pull request. Only release and hotfix branches enter `main`; synchronize published work back into `develop`. Do not push directly to either long-lived branch.
+Follow the [contribution workflow](docs/maintenance/workflow.md) ([中文](docs/maintenance/workflow.zh-CN.md)): `main` is the only long-lived branch. Work starts on `feature/`, `fix/`, `docs/`, or `chore/<issue>-<description>` from `main` and returns through a pull request into `main`. Do not push directly to `main`.
 
-Use merge commits, not squash or rebase merges. A pull request's English Conventional Commit title and body become its default merge message. Classify the actual change; merge commits are excluded from release change classification. Both protected branches require the `workflow`, `check`, and `frontend` checks. See the workflow for release authorization and the single-maintainer review limitation.
+Use merge commits, not squash or rebase merges. A pull request's English Conventional Commit title and body become its default merge message. Classify the actual change; merge commits are excluded from release change classification. `main` requires the `workflow`, `check`, `frontend`, `platform`, `msrv`, and `security` checks. See the workflow for release authorization and the single-maintainer review limitation.
 
 Workflow and release maintenance scripts use Python 3.12. Run their regression tests when changing these checks:
 

@@ -28,7 +28,7 @@
 
 ## 现在可用的源码构建
 
-需要 Rust 1.89 或更新版本、Cargo 和 C 工具链。Linux 还需要 OpenSSL 开发头文件与 `pkg-config`。
+需要 Rust 1.98 或更新版本、Cargo 和 C 工具链。最低版本跟随较新的稳定版、随发版上调；构建提示 `rustc` 太旧时运行 `rustup update`。Linux 还需要 OpenSSL 开发头文件与 `pkg-config`。
 
 ```bash
 git clone https://github.com/IamK77/Lattice.git

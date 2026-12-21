@@ -40,18 +40,16 @@ def replace_description(body, generated):
     return before + generated + after
 
 
-def prepare(root, api, source_branch="develop"):
+def prepare(root, api, source_branch="main"):
     if source_branch not in BRANCHES:
-        raise ValueError("Release source must be develop or main.")
+        raise ValueError("Release source must be main.")
     branch = BRANCHES[source_branch]
     source = sha(git(root, "rev-parse", "HEAD"))
     expected = sha(api.request("GET", f"/git/ref/heads/{source_branch}")["object"]["sha"])
     if source != expected:
         print("Source advanced after checkout; leave preparation to its next run.")
         return None
-    stable = sha(api.request("GET", "/git/ref/heads/main")["object"]["sha"])
-    if not is_ancestor(root, stable, source):
-        raise ValueError("Synchronize main into develop before preparing another release.")
+    stable = source
     releases = api.releases()
     if any(release["draft"] for release in releases):
         raise ValueError("A draft release exists; finish or explicitly resolve it before preparing another.")
@@ -128,6 +126,6 @@ def prepare(root, api, source_branch="develop"):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--source", choices=tuple(BRANCHES), default="develop")
+    parser.add_argument("--source", choices=tuple(BRANCHES), default="main")
     args = parser.parse_args()
     prepare(Path(__file__).resolve().parent.parent, GitHub(), args.source)

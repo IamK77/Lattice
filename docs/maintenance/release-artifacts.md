@@ -3,6 +3,14 @@
 This describes the artifact format and build recipe, not an announcement that a
 release has been published. [简体中文](release-artifacts.zh-CN.md) · [Release preparation](release-preparation.md)
 
+The **Native artifacts** workflow builds these packages only when the **Release**
+workflow calls it (publication or a signing preview) or a maintainer dispatches
+it for an exact commit. Ordinary pull requests do not build packages; the
+`platform` check still covers the macOS build of the library. A pull request
+that changes `build.rs`, `build_support/`, `about.*`, or the packaging scripts
+should get a manual dispatch for its head commit before merging, so a packaging
+failure does not first appear at release time.
+
 ## Contents and identity
 
 The native targets are `x86_64-unknown-linux-gnu` and `aarch64-apple-darwin`.

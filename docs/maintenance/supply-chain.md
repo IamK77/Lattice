@@ -11,7 +11,8 @@ an input; it is not an independent audit of that input.
 - Linux: formatting, warning-free Clippy, the Rust suite, and the heartbeat example.
 - macOS ARM64: executable/version/community/schema checks and the library without
   default features. This is not a claim that every integration is tested on macOS.
-- Rust compatibility: a separate job checks the declared minimum toolchain;
+- Rust compatibility: a separate job checks the minimum toolchain declared in
+  `Cargo.toml` ([policy](versioning.md));
   the main Rust jobs also exercise the current stable toolchain.
 - Frontend: `npm ci --ignore-scripts` from the committed lockfile, Node tests,
   and a real daemon/client smoke using a scripted model, not paid credentials.
@@ -31,10 +32,11 @@ credentials or private registry URLs into either lockfile.
 ## Dependency updates
 
 Dependabot proposes weekly grouped updates for Cargo, npm, and Actions, targeting
-`develop`. These proposals still need review and successful checks; they are not
-authorization to merge or release. Its `dependabot/` branches are a narrow routing
-exception: only same-repository PRs authored by `dependabot[bot]` may use that
-route, and never directly into `main`. A lookalike branch name is insufficient.
+`main`. Security updates also open against `main`. These proposals still need
+review and successful checks; they are not authorization to merge or release.
+Its `dependabot/` branches are a narrow routing exception: only same-repository
+PRs authored by `dependabot[bot]` may use that route. A lookalike branch name is
+insufficient.
 
 Keep action commit IDs and their version comments aligned when updating. Review
 new permissions, install scripts, sources, licenses, and changes to test/release

@@ -14,24 +14,21 @@ import check_workflow as policy
 
 class BranchTests(unittest.TestCase):
     def test_allowed_routes(self):
-        for base, head in [
-            ("develop", "feature/docs"), ("develop", "release/0.2.0"),
-            ("develop", "hotfix/startup"), ("develop", "main"),
-            ("main", "release/0.2.0"), ("main", "hotfix/startup"),
-        ]:
-            with self.subTest(base=base, head=head):
-                self.assertIsNone(policy.branch_error(base, head))
+        for head in ["feature/docs", "fix/startup", "docs/guide", "chore/cleanup", "release/next"]:
+            with self.subTest(head=head):
+                self.assertIsNone(policy.branch_error("main", head))
 
     def test_invalid_routes(self):
         for base, head in [
-            ("main", "feature/docs"), ("main", "develop"),
-            ("develop", "docs"), ("develop", "feature/"),
-            ("other", "feature/docs"), ("main", "release/"),
+            ("main", "develop"), ("main", "hotfix/startup"), ("main", "release/0.2.0"),
+            ("main", "release/hotfix-next"), ("main", "docs"), ("main", "feature/"),
+            ("main", "fix/"), ("main", "release/"), ("main", "ci/runner"),
+            ("develop", "feature/docs"), ("other", "feature/docs"),
         ]:
             with self.subTest(base=base, head=head):
                 self.assertIsNotNone(policy.branch_error(base, head))
-        self.assertIsNotNone(policy.branch_error("develop", "main", False))
-        self.assertIsNone(policy.branch_error("develop", "feature/fork", False))
+        self.assertIsNone(policy.branch_error("main", "feature/fork", False))
+        self.assertIsNotNone(policy.branch_error("main", "release/next", False))
 
 
 class DependencyUpdateTests(unittest.TestCase):
@@ -40,7 +37,7 @@ class DependencyUpdateTests(unittest.TestCase):
         event = {"pull_request": {
             "title": "fix(deps): update locked dependencies", "body": None,
             "user": {"login": "dependabot[bot]"},
-            "base": {"ref": "develop", "sha": "base", "repo": {"id": 1}},
+            "base": {"ref": "main", "sha": "base", "repo": {"id": 1}},
             "head": {"ref": "dependabot/cargo/dependencies", "sha": "head", "repo": {"id": 1}},
         }}
         self.assertEqual(policy.check_event("pull_request", event), [])
@@ -50,9 +47,9 @@ class DependencyUpdateTests(unittest.TestCase):
         event["pull_request"]["head"]["repo"]["id"] = 2
         self.assertTrue(policy.check_event("pull_request", event))
         event["pull_request"]["head"]["repo"]["id"] = 1
-        event["pull_request"]["base"]["ref"] = "main"
+        event["pull_request"]["base"]["ref"] = "develop"
         self.assertTrue(policy.check_event("pull_request", event))
-        self.assertTrue(policy.branch_error("develop", "dependabot/", True, "dependabot[bot]"))
+        self.assertTrue(policy.branch_error("main", "dependabot/", True, "dependabot[bot]"))
 
 
 class MessageTests(unittest.TestCase):
@@ -84,14 +81,14 @@ class EventTests(unittest.TestCase):
     def test_pull_request_uses_actual_head_not_synthetic_merge(self, check):
         event = {"pull_request": {
             "title": "chore: merge contribution workflow", "body": "Verification results\n\nType: chore",
-            "base": {"ref": "develop", "sha": "base", "repo": {"id": 1}},
+            "base": {"ref": "main", "sha": "base", "repo": {"id": 1}},
             "head": {"ref": "feature/docs", "sha": "head", "repo": {"id": 2}},
         }}
         self.assertEqual(policy.check_event("pull_request", event), [])
         check.assert_called_once_with("base", "head")
-        event["pull_request"]["base"]["ref"] = "main"
-        self.assertTrue(policy.check_event("pull_request", event))
         event["pull_request"]["base"]["ref"] = "develop"
+        self.assertTrue(policy.check_event("pull_request", event))
+        event["pull_request"]["base"]["ref"] = "main"
         event["pull_request"]["body"] = None
         self.assertEqual(policy.check_event("pull_request", event), [])
         event["pull_request"]["title"] = "Missing conventional prefix"
@@ -111,41 +108,6 @@ class EventTests(unittest.TestCase):
 
 
 class GitRangeTests(unittest.TestCase):
-    def test_hotfix_sync_keeps_unreleased_work_off_main(self):
-        with tempfile.TemporaryDirectory() as directory:
-            def git(*args):
-                return subprocess.check_output(["git", "-C", directory, *args], text=True).strip()
-
-            git("init", "-q", "-b", "main")
-            git("config", "user.name", "Workflow Test")
-            git("config", "user.email", "workflow@example.invalid")
-            git("config", "commit.gpgsign", "false")
-            git("config", "core.hooksPath", str(Path(directory) / "no-hooks"))
-            git("commit", "--allow-empty", "-qm", "chore: initialize the test\n\nType: chore")
-            git("switch", "-qc", "develop")
-            git("commit", "--allow-empty", "-qm", "feat: add unreleased work\n\nType: feat")
-            development = git("rev-parse", "HEAD")
-            git("switch", "-qc", "hotfix/startup", "main")
-            git("commit", "--allow-empty", "-qm", "fix: repair the stable branch\n\nType: fix")
-            git("switch", "-q", "main")
-            git("merge", "--no-ff", "-qm", "chore: merge the hotfix\n\nType: chore", "hotfix/startup")
-            stable = git("rev-parse", "main")
-            ancestry = subprocess.run(
-                ["git", "-C", directory, "merge-base", "--is-ancestor", development, "main"],
-                check=False,
-            )
-            self.assertEqual(ancestry.returncode, 1)
-            git("switch", "-qc", "hotfix/sync-main", "main")
-            git("merge", "--no-ff", "-qm", "chore: synchronize the development target\n\nType: chore", "develop")
-            git("merge-base", "--is-ancestor", "develop", "HEAD")
-            self.assertIsNone(policy.branch_error("develop", "hotfix/sync-main"))
-            with patch.object(policy, "git", side_effect=git):
-                self.assertEqual(policy.check_range("develop", "HEAD"), [])
-            git("switch", "-q", "develop")
-            git("merge", "--no-ff", "-qm", "chore: bring the stable fix into development\n\nType: chore", "hotfix/sync-main")
-            git("merge-base", "--is-ancestor", stable, "develop")
-            self.assertEqual(git("rev-parse", "main"), stable)
-
     def test_real_history_range_and_merge(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -153,7 +115,7 @@ class GitRangeTests(unittest.TestCase):
             def git(*args):
                 return subprocess.check_output(["git", "-C", str(root), *args], text=True).strip()
 
-            git("init", "-q", "-b", "develop")
+            git("init", "-q", "-b", "main")
             git("config", "user.name", "Workflow Test")
             git("config", "user.email", "workflow@example.invalid")
             git("config", "commit.gpgsign", "false")
@@ -165,7 +127,7 @@ class GitRangeTests(unittest.TestCase):
             git("switch", "-qc", "feature/test")
             git("commit", "--allow-empty", "-qm", "feat: add workflow checks")
             good = git("rev-parse", "HEAD")
-            git("switch", "-q", "develop")
+            git("switch", "-q", "main")
             git("merge", "--no-ff", "-qm", "feat: add workflow checks", "feature/test")
             merged = git("rev-parse", "HEAD")
             git("commit", "--allow-empty", "-qm", "bad subject\n\nType: docs")

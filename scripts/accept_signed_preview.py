@@ -90,7 +90,7 @@ if __name__ == "__main__":
     parser.add_argument("--version", required=True)
     parser.add_argument("--commit", required=True)
     parser.add_argument("--source-ref", required=True,
-                        choices=("refs/heads/release/next", "refs/heads/release/hotfix-next"))
+                        choices=("refs/heads/release/next",))
     args = parser.parse_args()
     SignedPreviewAcceptance.directory = args.directory.resolve(strict=True)
     SignedPreviewAcceptance.version = str(Version.read(args.version))

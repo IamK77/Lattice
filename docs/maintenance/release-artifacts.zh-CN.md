@@ -2,6 +2,8 @@
 
 本文说明产物格式与编译方法，不表示已经发布了某个版本。[English](release-artifacts.md) · [发布准备](release-preparation.zh-CN.md)
 
+**Native artifacts** 工作流只在 **Release** 工作流调用它（正式发布或签名预演），或维护者针对某个准确提交手动发起时打包。普通 PR 不再打包；macOS 上的库构建仍由 `platform` 检查覆盖。改了 `build.rs`、`build_support/`、`about.*` 或打包脚本的 PR，合并前对它的头提交手动发起一次，免得打包问题到发版时才暴露。
+
 ## 内容与身份
 
 原生目标为 `x86_64-unknown-linux-gnu` 和 `aarch64-apple-darwin`。

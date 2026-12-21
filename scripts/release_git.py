@@ -8,8 +8,8 @@ from release_plan import Version, prepare_files, propose
 
 FILES = ("Cargo.toml", "Cargo.lock", "clients/ink/package.json", "clients/ink/package-lock.json", "CHANGELOG.md")
 RECORD = ".release-candidate.json"
-BRANCHES = {"develop": "release/next", "main": "release/hotfix-next"}
-BRANCH = BRANCHES["develop"]
+BRANCHES = {"main": "release/next"}
+BRANCH = BRANCHES["main"]
 
 
 def git(root, *arguments):
@@ -47,15 +47,15 @@ def commits_since(root, source, previous):
         Version.read(previous)
         start = sha(git(root, "rev-parse", f"refs/tags/v{previous}^{{commit}}"))
         if not is_ancestor(root, start, source):
-            raise ValueError("The published release is not an ancestor of development.")
+            raise ValueError("The published release is not an ancestor of the release source.")
     revision = f"{start}..{source}" if start else source
     return [{"sha": commit, "message": git(root, "show", "-s", "--format=%B", commit)}
             for commit in git(root, "rev-list", "--reverse", "--no-merges", revision, "--").splitlines()]
 
 
-def candidate(root, source, previous, source_branch="develop"):
+def candidate(root, source, previous, source_branch="main"):
     if source_branch not in BRANCHES:
-        raise ValueError("Release source must be develop or main.")
+        raise ValueError("Release source must be main.")
     files = {path: file_at(root, source, path) for path in FILES}
     commits = commits_since(root, source, previous)
     version = propose(tomllib.loads(files["Cargo.toml"])["package"]["version"], previous,

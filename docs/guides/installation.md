@@ -28,7 +28,7 @@ Install the browser, desktop driver, language servers and Ink client as needed. 
 
 ## Source build available now
 
-Use Rust 1.89 or newer, Cargo and a C toolchain. Linux also needs OpenSSL development headers and `pkg-config`.
+Use Rust 1.98 or newer, Cargo and a C toolchain. The minimum follows recent stable Rust and rises with releases; run `rustup update` if the build reports an older `rustc`. Linux also needs OpenSSL development headers and `pkg-config`.
 
 ```bash
 git clone https://github.com/IamK77/Lattice.git
