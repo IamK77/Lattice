@@ -445,7 +445,7 @@ impl View for Ui {
         self.turn_clock.snapshot(
             &self.domain.turn_summary,
             std::time::Instant::now(),
-            chrono::Utc::now().timestamp_millis(),
+            jiff::Timestamp::now().as_millisecond(),
         )
     }
     fn turn(&self) -> usize {

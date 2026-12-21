@@ -231,7 +231,7 @@ fn present(
     }
     let mut result = json!({
         "http_status": body.http_status, "url": body.source,
-        "fetchedAt": chrono::Utc::now().to_rfc3339(), "contentType": body.content_type,
+        "fetchedAt": crate::timestamp::now_rfc3339(), "contentType": body.content_type,
         "format": if reading { "text" } else { "raw" }, "scope": scope,
         "truncated": truncated, "sourceTruncated": body.source_truncated,
         "lossyUtf8": std::str::from_utf8(body.bytes).is_err(),

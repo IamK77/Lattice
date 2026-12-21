@@ -312,8 +312,8 @@ fn check_startups(corrupt_on_resume: bool) {
         assert_eq!(event.source, "ui");
         assert_eq!(note.resumed, index == 1);
         assert_eq!(note.history_events > 0, index == 1);
-        assert!(chrono::DateTime::parse_from_rfc3339(&note.started_at).is_ok());
-        assert!(chrono::DateTime::parse_from_rfc3339(&note.first_frame_at).is_ok());
+        assert!(lattice::timestamp::parse(&note.started_at).is_some());
+        assert!(lattice::timestamp::parse(&note.first_frame_at).is_some());
         for phase in [
             "config",
             "ledger_select",

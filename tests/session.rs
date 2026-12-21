@@ -603,7 +603,7 @@ fn startup_observation_reaches_the_ledger_without_requesting_a_model_turn() {
     assert_eq!(recorded[0].source, "ui");
     let history = &recorded[0].payload["history"];
     assert_eq!(history["stats"], history_stats);
-    chrono::DateTime::parse_from_rfc3339(history["at"].as_str().unwrap()).unwrap();
+    lattice::timestamp::parse(history["at"].as_str().unwrap()).unwrap();
     expected["history"] = history.clone();
     assert_eq!(recorded[0].payload, expected);
     assert!(recorded[0].reason.is_none());

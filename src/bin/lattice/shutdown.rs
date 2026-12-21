@@ -21,7 +21,7 @@ pub(super) struct Children {
 impl Trace {
     pub fn start() -> Self {
         Self {
-            started_at: chrono::Utc::now().to_rfc3339(),
+            started_at: lattice::timestamp::now_rfc3339(),
             timer: PhaseTimer::start(),
         }
     }
@@ -39,7 +39,7 @@ impl Trace {
                 Ok((event.payload["scope"] == "stream").then(|| event.id.clone()))
             })?;
         let causes: Vec<&str> = stopped.as_deref().into_iter().collect();
-        let completed_at = chrono::Utc::now().to_rfc3339();
+        let completed_at = lattice::timestamp::now_rfc3339();
         let frontend = self.timer.finish("finalize");
         main.log
             .append(

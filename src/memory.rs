@@ -18,7 +18,7 @@ pub struct Snapshot {
 impl Snapshot {
     pub fn capture() -> Self {
         let mut sample = Self {
-            at: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+            at: crate::timestamp::now_millis(),
             pid: std::process::id(),
             source: "unsupported".into(),
             resident_bytes: None,

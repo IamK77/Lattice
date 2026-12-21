@@ -125,7 +125,7 @@ fn probe(ledger: Option<&str>) -> String {
         .map(|d| d.display().to_string())
         .unwrap_or_else(|_| "unknown".to_string());
     let shell = std::env::var("SHELL").unwrap_or_else(|_| "unknown".to_string());
-    let today = chrono::Local::now().format("%Y-%m-%d");
+    let today = jiff::ZonedDateTime::now().strftime("%Y-%m-%d");
 
     let mut lines = vec![
         "Where you are:".to_string(),

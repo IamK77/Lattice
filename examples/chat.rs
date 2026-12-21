@@ -270,7 +270,7 @@ fn main() {
         .join(".lattice")
         .join("chat");
     std::fs::create_dir_all(&ledger_dir).expect("cannot create the ledger directory");
-    let session = chrono::Utc::now().format("%Y%m%d-%H%M%S").to_string();
+    let session = jiff::Timestamp::now().strftime("%Y%m%d-%H%M%S").to_string();
     let ledger_path = ledger_dir.join(format!("{session}.jsonl"));
     let mut kernel = Kernel::start(
         &assembly,

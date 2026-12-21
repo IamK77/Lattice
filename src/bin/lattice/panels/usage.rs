@@ -113,17 +113,25 @@ pub(crate) fn rows(days: &BTreeMap<String, Day>) -> Vec<(String, String)> {
 
 /// Weekdays run down, weeks across. Missing days keep their cells.
 pub(crate) fn calendar(days: &BTreeMap<String, Day>, width: usize) -> Vec<Line<'static>> {
-    use chrono::{Datelike, NaiveDate};
+    use jiff::civil::Date;
+    use jiff::ToSpan;
     if days.is_empty() {
         return Vec::new();
     }
-    let parse = |d: &str| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok();
+    let parse = |d: &str| Date::strptime("%Y-%m-%d", d).ok();
     let Some(last) = days.keys().next_back().and_then(|d| parse(d)) else {
         return Vec::new();
     };
     let weeks = ((width.saturating_sub(8)) / 2).clamp(8, 53);
-    let end = last + chrono::Duration::days(6 - last.weekday().num_days_from_monday() as i64);
-    let start = end - chrono::Duration::days((weeks * 7 - 1) as i64);
+    // Every drawn day lies in start..=end, so checking both ends keeps the
+    // loops below in range; dates near jiff's year-9999 limit draw nothing.
+    let Ok(end) = last.checked_add(i64::from(6 - last.weekday().to_monday_zero_offset()).days())
+    else {
+        return Vec::new();
+    };
+    let Ok(start) = end.checked_sub(((weeks * 7 - 1) as i64).days()) else {
+        return Vec::new();
+    };
     // Intensity is relative to the full history, not just the visible window.
     let peak = days.values().map(|d| d.prompt).max().unwrap_or(1).max(1);
     let shade = |tokens: u64| -> (char, Color) {
@@ -139,9 +147,9 @@ pub(crate) fn calendar(days: &BTreeMap<String, Day>, width: usize) -> Vec<Line<'
     };
     let mut out = vec![Line::default()];
     let mut header = String::from("       ");
-    let mut seen = 0u32;
+    let mut seen = 0i8;
     for w in 0..weeks {
-        let day = start + chrono::Duration::days((w * 7) as i64);
+        let day = start + ((w * 7) as i64).days();
         if day.month() != seen {
             seen = day.month();
             let name = [
@@ -162,11 +170,11 @@ pub(crate) fn calendar(days: &BTreeMap<String, Day>, width: usize) -> Vec<Line<'
             Style::default().fg(DIM),
         )];
         for w in 0..weeks {
-            let day = start + chrono::Duration::days((w * 7 + weekday) as i64);
+            let day = start + ((w * 7 + weekday) as i64).days();
             let tokens = if day > last {
                 0
             } else {
-                days.get(&day.format("%Y-%m-%d").to_string())
+                days.get(&day.strftime("%Y-%m-%d").to_string())
                     .map(|d| d.prompt)
                     .unwrap_or(0)
             };

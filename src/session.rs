@@ -859,7 +859,7 @@ impl Session {
 
     fn memory_history_note(&self) -> Value {
         match self.log_reader().memory_stats() {
-            Ok(stats) => json!({"at": chrono::Utc::now().to_rfc3339(), "stats": stats}),
+            Ok(stats) => json!({"at": crate::timestamp::now_rfc3339(), "stats": stats}),
             Err(error) => json!({"error": error.to_string()}),
         }
     }
