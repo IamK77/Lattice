@@ -1,5 +1,5 @@
 name: Feature request
-description: Describe the user problem and the result you want to achieve.
+description: A new capability or design change. Describe the problem, the result you want, how to tell it is done, and what is out of scope.
 labels: [enhancement]
 body:
   - type: textarea
@@ -14,6 +14,20 @@ body:
     attributes:
       label: Desired behavior
       description: Describe an observable outcome, not just a preferred implementation.
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance criteria
+      description: Checkable conditions that show the work is done. Separate automated checks from hands-on checks.
+    validations:
+      required: true
+  - type: textarea
+    id: non_goals
+    attributes:
+      label: Non-goals
+      description: What this request deliberately leaves out. Write "None" if nothing is excluded.
     validations:
       required: true
   - type: textarea

@@ -12,6 +12,7 @@ Do not attach an entire conversation history or dump the environment. Tool resul
 
 ## Make a focused change
 
+- Start from an issue sized to the change. A small fix needs only the problem and how to verify the fix (the **Small fix** form). A new capability or design change also states the desired outcome, acceptance criteria, and non-goals (the **Feature request** form).
 - Read the affected implementation and its contract first. Keep unrelated changes out of the patch.
 - Add a regression test for new behavior or a bug fix. Show that the test detects the incorrect behavior, then restore the intended implementation precisely.
 - Run the affected tests, not the full suite by default. Do not run multiple Cargo builds against the same target directory at once.

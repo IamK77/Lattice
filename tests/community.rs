@@ -53,6 +53,37 @@ fn issue_forms_collect_reproductions_and_route_secrets_privately() {
             .unwrap();
         assert_eq!(field["validations"]["required"], true, "{id}");
     }
+    // A small fix asks for exactly its two fields; a feature request asks for
+    // all four parts and may carry optional context fields as well.
+    for (text, required, exact) in [
+        (
+            include_str!("../.github/ISSUE_TEMPLATE/small_fix.yml"),
+            &["problem", "verify"][..],
+            true,
+        ),
+        (
+            include_str!("../.github/ISSUE_TEMPLATE/feature_request.yml"),
+            &["problem", "outcome", "acceptance", "non_goals"][..],
+            false,
+        ),
+    ] {
+        let form: Value = serde_saphyr::from_str(text).unwrap();
+        assert!(form["name"].as_str().is_some_and(|v| !v.is_empty()));
+        assert!(form["description"].as_str().is_some_and(|v| !v.is_empty()));
+        let body = form["body"].as_array().unwrap();
+        let fields: Vec<&str> = body
+            .iter()
+            .filter(|field| field["type"] != "markdown")
+            .map(|field| field["id"].as_str().unwrap())
+            .collect();
+        for id in required {
+            let field = body.iter().find(|field| field["id"] == *id).unwrap();
+            assert_eq!(field["validations"]["required"], true, "{id}");
+        }
+        if exact {
+            assert_eq!(fields, required, "a small fix asks only for these fields");
+        }
+    }
     let config: Value =
         serde_saphyr::from_str(include_str!("../.github/ISSUE_TEMPLATE/config.yml")).unwrap();
     assert_eq!(config["blank_issues_enabled"], false);
