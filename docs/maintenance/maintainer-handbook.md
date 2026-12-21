@@ -7,7 +7,8 @@ This is the operational checklist, not another copy of the release implementatio
 ## Regular maintenance
 
 - Route work through [the contribution workflow](workflow.md); use English Conventional Commits and keep `CHANGELOG.md` Unreleased notes useful to users.
-- Review grouped dependency updates and [supply-chain checks](supply-chain.md). Advisory exceptions have owners, reasons, exact versions, and expiry; expiration is a review deadline, not permission to extend automatically.
+- An issue closes when its PR merges into `main` with `Closes #n`. Keep it open only when you labeled it `needs-acceptance` before merging and the PR links it with `Refs #n` instead of `Closes #n` (edit the PR body if the label comes after the PR is opened): comment what remains to check, then close it and remove the label with the acceptance result. Triage acceptance from that label, not from every open issue.
+- Review grouped dependency updates and [supply-chain checks](supply-chain.md). Advisory exceptions have owners, reasons, exact versions, and expiry; expiration is a review deadline, not permission to extend automatically. CI runs during the 30 days before an exception expires show a warning; from the expiry date the check fails. CI runs only on pushes and pull requests, so a quiet month can pass without one.
 - Keep public documentation, schemas, examples, and supported-platform statements aligned with actual tests. Update the platform scope only after recording a real result.
 - Triage ordinary reports through [Support](../../SUPPORT.md) and vulnerabilities through [Security](../../SECURITY.md). The security policy covers the latest stable release, not indefinite backports or an independent development support line.
 - Do not upload uninspected history, environment output, model catalogs, or assembly exports as debugging evidence.

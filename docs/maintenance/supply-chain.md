@@ -31,7 +31,7 @@ credentials or private registry URLs into either lockfile.
 
 ## Dependency updates
 
-Dependabot proposes weekly grouped updates for Cargo, npm, and Actions, targeting
+Dependabot proposes monthly grouped updates for Cargo, npm, and Actions, targeting
 `main`. Security updates also open against `main`. These proposals still need
 review and successful checks; they are not authorization to merge or release.
 Its `dependabot/` branches are a narrow routing exception: only same-repository
@@ -55,8 +55,10 @@ required by syntect's bundled syntax and theme dumps, and `chrono 0.4.45`
 upgrade. Their migrations remain open work, not resolved findings. syntect is
 built without its YAML, plist, and HTML loaders, so `yaml-rust` is no longer in
 the graph. [Exception records](../../advisory-exceptions.json) name the
-maintainer and expire on March 31, 2027. CI rejects an expired exception, a
-changed dependency version, or an ignored advisory without a matching record.
+maintainer and expire on March 31, 2027. CI runs during the 30 days before an
+exception expires show a warning without failing. CI rejects an exception from
+its expiry date, a changed dependency version, or an ignored advisory without a
+matching record.
 Do not extend the date without reviewing the upstream state and recording why.
 
 ## Boundaries
