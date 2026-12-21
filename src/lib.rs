@@ -1,3 +1,4 @@
+pub mod background_aliases;
 pub mod checkpoint;
 pub mod components;
 pub mod conformance;
@@ -6,6 +7,7 @@ pub mod daemon;
 mod derived_pages;
 pub mod edit_diff;
 pub mod editor;
+pub mod experts;
 mod fetch;
 pub mod input_latency;
 pub mod kernel;

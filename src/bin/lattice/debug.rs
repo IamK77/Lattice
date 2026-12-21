@@ -104,6 +104,7 @@ pub(crate) fn run_debug_tui(args: Vec<String>) -> std::io::Result<()> {
         context_window: 64000,
         usage_input_field: "input_tokens".to_string(),
         profile: None,
+        entry_id: None,
         catalog_problems: Vec::new(),
         system: "debug".to_string(),
         scripted: Some(replies),
@@ -211,7 +212,10 @@ fn settle(ui: &mut Ui, session: &Session) -> std::io::Result<()> {
     let deadline = std::time::Instant::now() + Duration::from_secs(30);
     loop {
         drain_render(ui, session)?;
-        if !ui.domain.turns.busy() || std::time::Instant::now() > deadline {
+        if (!ui.domain.turns.busy() && !ui.experts.is_waiting())
+            || ui.pending_auth().is_some()
+            || std::time::Instant::now() > deadline
+        {
             return Ok(());
         }
         std::thread::sleep(Duration::from_millis(5));

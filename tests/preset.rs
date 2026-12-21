@@ -20,6 +20,7 @@ fn scripted_config() -> PresetConfig {
         context_window: 64000,
         usage_input_field: "input_tokens".to_string(),
         profile: None,
+        entry_id: None,
         catalog_problems: Vec::new(),
         system: "test".to_string(),
         scripted: Some(json!({"script": [{"status": "ok", "text": "standard assembly reply"}]})),
@@ -123,10 +124,10 @@ fn complete_assembly_can_insert_a_required_gate_without_the_old_bypass() {
         "component": lattice::components::trust_policy::NAME, "config":{"stance":"deny"}, "requires":["policy"]
     });
     let wires = document["assembly"]["wires"].as_array_mut().unwrap();
-    wires.retain(|w| !(w["from"] == "loop.run" && w["to"] == "trust.review"));
+    wires.retain(|w| !(w["from"] == "loop.run" && w["to"] == "expert-review.review"));
     wires.extend([
         json!({"from":"loop.run", "to":"extra-gate.review"}),
-        json!({"from":"extra-gate.forward", "to":"trust.review"}),
+        json!({"from":"extra-gate.forward", "to":"expert-review.review"}),
         json!({"from":"extra-gate.verdict", "to":"loop.tools"}),
     ]);
     let path = dir.path().join("gated.json");
@@ -136,7 +137,7 @@ fn complete_assembly_can_insert_a_required_gate_without_the_old_bypass() {
     assert!(!assembly
         .wires
         .iter()
-        .any(|w| w.from == "loop.run" && w.to == "trust.review"));
+        .any(|w| w.from == "loop.run" && w.to == "expert-review.review"));
     let mut kernel = Kernel::start(
         &assembly,
         &registry,
@@ -159,9 +160,11 @@ fn complete_assembly_can_insert_a_required_gate_without_the_old_bypass() {
             .iter()
             .map(|e| e.source.as_str())
             .collect::<Vec<_>>(),
-        ["loop", "extra-gate", "trust"]
+        ["loop", "extra-gate", "expert-review", "operations", "trust"]
     );
-    assert_eq!(requests[2].causes, vec![requests[1].id.clone()]);
+    for pair in requests.windows(2) {
+        assert_eq!(pair[1].causes, vec![pair[0].id.clone()]);
+    }
     assert!(events
         .iter()
         .any(|e| e.event_type == ce::OUTPUT_REPLY && e.payload["text"] == "done"));
@@ -519,6 +522,72 @@ fn only_a_successfully_merged_overlay_grants_removal_provenance() {
         }
         kernel.shutdown();
     }
+}
+
+#[test]
+fn authorization_brokers_require_a_real_frontend_not_a_cycle() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = scripted_config();
+    let mut document = preset::assembly_document(&cfg).unwrap();
+    let wires = document["assembly"]["wires"].as_array_mut().unwrap();
+    wires.retain(|w| !(w["from"] == "ui.answer" && w["to"] == "operations.answer"));
+    wires.push(json!({"from":"operations.answered","to":"operations.answer"}));
+    let path = dir.path().join("baseline.json");
+    std::fs::write(&path, serde_json::to_vec(&document).unwrap()).unwrap();
+    cfg.assembly = Some(path.clone());
+    let error = standard(&cfg)
+        .err()
+        .expect("a broker cycle cannot answer a question");
+    assert!(error.contains("frontend-authorize"), "{error}");
+    document["assembly"]["wires"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"from":"ui.answer","to":"operations.answer"}));
+    std::fs::write(path, serde_json::to_vec(&document).unwrap()).unwrap();
+    standard(&cfg).expect("the real frontend answers through the broker");
+}
+
+#[test]
+fn unattended_defaults_deny_new_command_and_admission_questions() {
+    for depth in [0, 1, 2] {
+        let cfg = scripted_config();
+        let (_, _, assembly) = preset::standard_at_depth(&cfg, depth).unwrap();
+        for gate in ["operations", "trust"] {
+            assert_eq!(
+                assembly.instances[gate].config.as_ref().unwrap()["stance"],
+                if depth == 0 { "ask" } else { "deny" }
+            );
+        }
+    }
+    let mut cfg = scripted_config();
+    cfg.scripted = Some(json!({"script":[
+        {"status":"ok","toolCalls":[{"id":"test-run","tool":"Run","arguments":{"command":"printf must-not-run"}}]},
+        {"status":"ok","text":"handled refusal"}
+    ]}));
+    let (registry, mut factories, assembly) = preset::standard_at_depth(&cfg, 1).unwrap();
+    let mut kernel = Kernel::start(
+        &assembly,
+        &registry,
+        &mut factories,
+        KernelOptions::default(),
+    )
+    .unwrap();
+    kernel.injector("ui").emit(
+        "user",
+        EventDraft::new(ce::USER_MESSAGE, &[], json!({"text":"work"})),
+    );
+    kernel.run_until_quiescent().unwrap();
+    let events = kernel.log().replay(1).unwrap();
+    assert!(!events
+        .iter()
+        .any(|e| e.event_type == lattice::components::operation_policy::AUTH_REQUESTED));
+    assert!(events
+        .iter()
+        .any(|e| e.event_type == ce::TOOL_EXEC_COMPLETED
+            && e.payload["error"]["code"] == "operation.denied"));
+    assert!(!events
+        .iter()
+        .any(|e| e.source == "shell" && e.event_type == ce::TOOL_EXEC_COMPLETED));
 }
 
 /// The assembler's stance-ask rule: an overlay may add a second trust gate,
@@ -890,12 +959,20 @@ fn the_project_rules_ride_in_the_prompt_behind_the_environment() {
         &"zz-project-rules",
         "and the rules come last, so nothing is printed under their headings: {order:?}"
     );
-    // This repository has a CLAUDE.md, so the fragment carries its text.
+    // Compare the actual body, not a phrase tied to one wording or language.
+    let expected =
+        std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("CLAUDE.md"))
+            .unwrap();
+    assert!(!expected.trim().is_empty(), "the fixture has rules to load");
     let (_, rules) = fragments.last().unwrap();
-    assert!(
-        rules.contains("代码内一律英文"),
-        "the rules themselves are in it, not a pointer to them"
-    );
+    // Heading levels are deliberately demoted in the prompt. Each original
+    // nonempty line must still be present, including the complete prose.
+    for line in expected.lines().filter(|line| !line.trim().is_empty()) {
+        assert!(
+            rules.contains(line),
+            "the rules themselves are in it, not a pointer to them: missing {line:?}"
+        );
+    }
 }
 
 /// Agent identity is separate from the selected model and from names in

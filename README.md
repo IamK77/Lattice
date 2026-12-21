@@ -1,36 +1,43 @@
 # Lattice
 
-**An AI agent you can shape around the way you work.**
+**An event-sourced, composable AI agent runtime for the terminal.**
 
-Work with code and files, run commands, and extend your agent with new tools—from your terminal. Choose a supported model provider, return to saved conversations, and inspect the record of what happened.
+### Record first. Deliver second.
+
+Use it as a coding agent today. Reshape it around your workflow tomorrow. Models, tools, policies, context management—even the agent loop—are replaceable components.
+
+Events enter an append-only causal history before they reach the next component. That history powers inspection, context, and recovery without rerunning historical tool actions.
 
 **English** · [简体中文](README.zh-CN.md)
 
-[Get started](docs/getting-started.md) · [Make it yours](#make-it-yours) · [Contribute](CONTRIBUTING.md)
+[Get started](docs/guides/getting-started.md) · [Make it yours](#make-it-yours) · [Documentation](docs/README.md) · [Contribute](CONTRIBUTING.md)
 
-## Your work, your setup
+## Why Lattice
 
-**Choose your model.** Connect your own provider and switch between configured models with `/model`. You bring the account and API key; Lattice provides the workspace.
+- **Change the parts, keep your workflow.** Swap models, tools, policies, and loops through an explicit assembly. Start with the included terminal agent and take control of how it works.
+- **History is the source of truth.** Resume from recorded events. Recovery reconstructs state instead of repeating historical tool actions.
+- **Follow causes, not just timestamps.** Trace requests, results, and decisions through their causal links. Inspect how an answer came together and where an operation stopped.
+- **Extend it in your language.** External components speak JSON over a line-oriented protocol. Build tools in Python, JavaScript, Rust, or another language that fits your work.
 
-**Add capabilities when you need them.** Use the included file, search, and command tools, then add tools for your workflow. Optional browser, desktop, and code-navigation tools have additional requirements.
+## The runtime in ten seconds
 
-**Keep the work, not just the answer.** Return to saved conversations and review recorded requests and results. Resuming a conversation does not rerun its historical tool actions.
+```text
+                    Kernel
+Component A ──→ Record event ──→ Deliver ──→ Component B
+                     │
+                     ▼
+               Causal ledger
+```
 
-## Start with a real task
+**The ledger is on the delivery path, not an afterthought.** The kernel records events and routes them along the assembly's connections. The model, loop, context manager, policies, tools, and interface live in replaceable components around it.
 
-Here are a few things to ask after setup—not recorded results or promises about what every model will do:
-
-| What you want to do | A starting prompt |
-| --- | --- |
-| Understand an unfamiliar project | “Explain how this repository is organized. Find the main entry points and relevant tests. Don't change any files yet.” |
-| Make a focused change | “Investigate this failing test, propose a small fix, and run the affected tests. Tell me what you verified and what you didn't.” |
-| Turn a repeated task into a tool | “Help me design a tool for this workflow. Explain what it will read, change, and run before installing anything.” |
-
-You review the changes and results. Model output is not a substitute for verification.
+Explore the [architecture (Chinese)](docs/development/architecture-overview.zh-CN.md), inspect the [JSON contracts](schemas/), or start with the agent below.
 
 ## Get started
 
-**The first official release is not published yet.** Start with the [installation and upgrade guide](docs/installation.md). Native packaging is tested on Ubuntu 24.04 x86-64 and macOS 15 Apple Silicon; older systems, Intel Mac packages, and Windows are not implied. A source build needs Rust/Cargo, a C toolchain, and, on Linux, OpenSSL development libraries and `pkg-config`. Real conversations require your own model account.
+Build from source, connect your model, and launch in your project.
+
+**Build requirements:** Rust/Cargo and a C toolchain; on Linux, also OpenSSL development libraries and `pkg-config`. Native packaging is tested on Ubuntu 24.04 x86-64 and macOS 15 Apple Silicon. See the [installation and upgrade guide](docs/guides/installation.md) for platform setup and release status.
 
 ```sh
 git clone https://github.com/IamK77/Lattice.git
@@ -38,34 +45,55 @@ cd Lattice
 cargo build --locked --release --bin lattice
 ```
 
-**Next: [connect a model and start your first conversation](docs/getting-started.md).** The guide covers credentials, launching in your project, and returning to a conversation. Building the program does not configure a model account.
+**Next: [connect your model account and start your first conversation](docs/guides/getting-started.md).** The guide takes you through credentials, launching in your project, and returning to saved work.
+
+## Put it to work
+
+Start a conversation with a concrete task:
+
+| What you want to do | A starting prompt |
+| --- | --- |
+| Understand an unfamiliar project | “Explain how this repository is organized. Find the main entry points and relevant tests.” |
+| Make a focused change | “Investigate this failing test, make a small fix, and run the affected tests. Show me the changes and results.” |
+| Build a tool for your workflow | “Help me turn this repeated task into a tool. Design it, test it, and walk me through installation.” |
+
+Use `/model` to switch configured models. When you return, [continue your previous conversation](docs/guides/getting-started.md#4-return-to-a-conversation).
 
 ## Make it yours
 
-Start with the included setup. Customize one thing at a time:
+Start with the included setup. Customize one thing at a time.
 
-- **Your model:** configure supported Chat Completions, Responses, or Anthropic Messages endpoints. Compatibility does not imply support for every provider extension. See the [model setup guide](docs/getting-started.md#2-connect-a-model).
-- **Your project:** add conventions and testing instructions to your project's `AGENTS.md` or `CLAUDE.md`. Lattice reads project rules at startup; start a new session after changing them. See [project customization](docs/getting-started.md#5-add-your-project-conventions).
-- **Your tools:** extend the agent with components rather than changing the entire application. External components are not restricted to Rust. Browse the [examples](examples/) and the [tool-building walkthrough (Chinese)](docs/演示-agent自造工具.md).
+### Configure existing capabilities
 
-You do not need to understand the internal event protocol to use the terminal agent.
+- **Your model:** connect Chat Completions, Responses, or Anthropic Messages endpoints and switch configured models with `/model`. See [model configuration](docs/guides/model-configuration.md).
+- **Your project:** add conventions and testing instructions to your project's `AGENTS.md` or `CLAUDE.md`. Lattice reads project rules at startup; start a new session after changing them. See [project customization](docs/guides/getting-started.md#5-add-your-project-conventions).
+- **Optional integrations:** check the [tools and client guides](docs/README.md#configure-and-customize) for their prerequisites and permissions.
 
-## Know what you are giving it access to
+### Develop components and assemblies
 
-Lattice's tools can read and change files, run programs, and access the network. **It is not a sandbox.** Use a workspace and permissions you are comfortable granting, and review changes before relying on them.
+These are development tasks, not prerequisites for using the agent.
 
-Conversations, tool requests, results, and attachments are stored locally and may be sent to your selected model provider. Secrets read by tools are not guaranteed to be redacted. Browser and desktop screenshots may also be retained and sent to the model. Cancellation does not undo an action that has already happened.
+- **Your tools:** extend the agent with components rather than changing the entire application. External components are not restricted to Rust. Browse the [examples](examples/) and the [tool-building walkthrough (Chinese)](docs/development/tool-building-walkthrough.zh-CN.md).
 
-Read [data, permissions, and recovery limits](docs/getting-started.md#data-and-permissions) before using sensitive files or accounts.
+- **Your runtime:** export the assembly with `lattice assembly`, then select your own with `LATTICE_ASSEMBLY`. Replace the components and connections that shape the agent's behavior. See [assembly configuration (Chinese)](docs/development/assembly-configuration.zh-CN.md).
+
+<a id="know-what-you-are-giving-it-access-to"></a>
+
+## File operations and data storage
+
+Lattice's tools can read and change files, run programs and access the network, including files outside the current project directory. Save existing work before working on important files and review the changes afterward. Changes already made remain in place after cancellation.
+
+Conversations, tool operations and attachments are stored locally and may be sent to your chosen model service. Keys and other secrets read by tools remain in the records and may travel with the conversation; browser and desktop screenshots are also retained and sent. Check records for sensitive content before sharing them.
+
+See [Data and permissions](docs/guides/getting-started.md#data-and-permissions) for more details.
 
 ## Explore further
 
-- [Getting started](docs/getting-started.md) — from building to your first conversation.
-- [Contributing](CONTRIBUTING.md) — changes, checks, and reporting problems.
-- [JavaScript terminal client (Chinese)](clients/ink/README.md) — an alternative client and daemon connection.
-- [Architecture overview (Chinese)](docs/架构总览.md) and [design decisions (Chinese)](docs/架构决策.md) — for developers extending the runtime.
-- [Contracts (Chinese)](docs/contracts/) and [JSON schemas](schemas/) — component and event interfaces.
-- [Desktop setup (Chinese)](docs/桌面操作.md) — the optional macOS desktop integration.
+The [documentation index](docs/README.md) has three task-based routes:
+
+- [Use Lattice](docs/README.md#use-lattice) — install, start, resume, understand access and find help.
+- [Configure and customize](docs/README.md#configure-and-customize) — model settings, project rules and existing integrations.
+- [Develop and maintain](docs/README.md#develop-and-maintain) — components, assemblies, architecture, contracts, contribution and releases.
 
 The English entry path is available here; deeper architecture and integration documentation is currently in Chinese.
 

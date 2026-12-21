@@ -61,6 +61,7 @@ fn scripted_cfg() -> PresetConfig {
         context_window: 64000,
         usage_input_field: "input_tokens".to_string(),
         profile: None,
+        entry_id: None,
         catalog_problems: Vec::new(),
         system: "test".to_string(),
         scripted: Some(json!({"script": []})),
@@ -149,8 +150,15 @@ fn golden_wire_envelopes_satisfy_the_canon_and_round_trip() {
     for line in golden.lines().filter(|l| !l.trim().is_empty()) {
         let entry: Value = serde_json::from_str(line).expect("golden lines are valid JSON");
         let message = &entry["message"];
-        if let Some(replay) = message["attached"]["replay"].as_array() {
-            envelopes.extend(replay.iter().cloned());
+        for kind in ["attached", "attached_v2", "history_page"] {
+            if let Some(replay) = message[kind]["replay"].as_array() {
+                envelopes.extend(replay.iter().cloned());
+            }
+        }
+        if let Some(questions) =
+            message["attached_v2"]["authorization"]["pending_authorizations"].as_array()
+        {
+            envelopes.extend(questions.iter().cloned());
         }
         if message["appended"]["event"].is_object() {
             envelopes.push(message["appended"]["event"].clone());
@@ -183,6 +191,8 @@ fn golden_wire_envelopes_satisfy_the_canon_and_round_trip() {
 fn every_builtin_manifest_satisfies_the_canon() {
     let canon = component_validator();
     let manifests: Vec<ComponentManifest> = vec![
+        lattice::components::operation_policy::manifest(),
+        lattice::components::interface_permissions::manifest(),
         silent_ui::manifest(),
         minimal_loop::manifest(),
         context_gate::manifest(),
@@ -190,14 +200,16 @@ fn every_builtin_manifest_satisfies_the_canon() {
         anthropic_model::manifest(),
         openai_model::manifest(),
         lattice::components::responses_model::manifest(),
-        fs_tools::manifest(),
+        fs_tools::reader_manifest(),
+        fs_tools::writer_manifest(),
         shell_tools::manifest(),
         net_tools::manifest(),
         timer_tools::manifest(),
         fs_watch::manifest(),
         workshop_sink::manifest(),
         effects_policy::manifest(),
-        skill_library::manifest(),
+        skill_library::consumer_manifest(),
+        skill_library::installer_manifest(),
         trust_policy::manifest(),
     ];
     for manifest in manifests {
@@ -375,6 +387,18 @@ fn the_preferences_canon_blesses_every_rung_and_the_saved_model() {
         "a word off the ladder (the escape hatch)",
     );
     assert_valid(&canon, &json!({"model": "sonnet"}), "a saved model choice");
+    for language in ["en", "zh-CN"] {
+        assert_valid(
+            &canon,
+            &json!({"setupLanguage":language}),
+            "an explicit setup language",
+        );
+    }
+    assert_rejected(
+        &canon,
+        &json!({"setupLanguage":"unsupported"}),
+        "an unsupported language code",
+    );
     assert_valid(
         &canon,
         &json!({"unknown-to-this-version": 1}),
@@ -403,11 +427,11 @@ fn what_the_preferences_writer_produces_satisfies_its_canon() {
 }
 
 #[test]
-fn getting_started_catalog_examples_match_the_canon_and_each_other() {
+fn model_configuration_catalog_examples_match_the_canon_and_each_other() {
     let canon = validator(include_str!("../schemas/model_catalog.json"));
     let guides = [
-        include_str!("../docs/getting-started.md"),
-        include_str!("../docs/快速开始.md"),
+        include_str!("../docs/guides/model-configuration.md"),
+        include_str!("../docs/guides/model-configuration.zh-CN.md"),
     ];
     let examples: Vec<Value> = guides
         .iter()
@@ -415,7 +439,7 @@ fn getting_started_catalog_examples_match_the_canon_and_each_other() {
             let (_, block) = guide.split_once("```json\n").expect("catalog example");
             let (body, _) = block.split_once("\n```").expect("closed JSON fence");
             let example: Value = serde_json::from_str(body).expect("valid example JSON");
-            assert_valid(&canon, &example, "getting-started catalog example");
+            assert_valid(&canon, &example, "model-configuration catalog example");
             example
         })
         .collect();
@@ -434,26 +458,50 @@ fn public_entry_documents_have_resolvable_local_links() {
         "CODE_OF_CONDUCT.md",
         "MAINTAINERS.md",
         "CHANGELOG.md",
-        "docs/versioning.md",
-        "docs/版本与变更记录.md",
-        "docs/release-preparation.md",
-        "docs/发布准备.md",
-        "docs/release-artifacts.md",
-        "docs/发布产物.md",
-        "docs/release-publication.md",
-        "docs/发布执行.md",
-        "docs/installation.md",
-        "docs/安装与升级.md",
-        "docs/troubleshooting.md",
-        "docs/故障排查.md",
-        "docs/maintainer-handbook.md",
-        "docs/维护者手册.md",
-        "docs/supply-chain.md",
-        "docs/依赖与持续集成.md",
-        "docs/workflow.md",
-        "docs/协作流程.md",
-        "docs/getting-started.md",
-        "docs/快速开始.md",
+        "docs/maintenance/versioning.md",
+        "docs/maintenance/versioning.zh-CN.md",
+        "docs/maintenance/release-preparation.md",
+        "docs/maintenance/release-preparation.zh-CN.md",
+        "docs/maintenance/release-artifacts.md",
+        "docs/maintenance/release-artifacts.zh-CN.md",
+        "docs/maintenance/release-publication.md",
+        "docs/maintenance/release-publication.zh-CN.md",
+        "docs/guides/installation.md",
+        "docs/guides/installation.zh-CN.md",
+        "docs/guides/troubleshooting.md",
+        "docs/guides/troubleshooting.zh-CN.md",
+        "docs/maintenance/maintainer-handbook.md",
+        "docs/maintenance/maintainer-handbook.zh-CN.md",
+        "docs/maintenance/supply-chain.md",
+        "docs/maintenance/supply-chain.zh-CN.md",
+        "docs/maintenance/workflow.md",
+        "docs/maintenance/workflow.zh-CN.md",
+        "docs/guides/getting-started.md",
+        "docs/guides/getting-started.zh-CN.md",
+        "docs/README.md",
+        "docs/README.zh-CN.md",
+        "docs/guides/model-configuration.md",
+        "docs/guides/model-configuration.zh-CN.md",
+        "docs/development/setup-development.md",
+        "docs/guides/desktop.md",
+        "docs/guides/desktop.zh-CN.md",
+        "docs/development/desktop-development.zh-CN.md",
+        "clients/ink/README.md",
+        "clients/ink/README.zh-CN.md",
+        "clients/ink/development.zh-CN.md",
+        "docs/development/README.md",
+        "docs/development/README.zh-CN.md",
+        "docs/contracts/README.md",
+        "docs/contracts/README.zh-CN.md",
+        "docs/contracts/01-envelope.zh-CN.md",
+        "docs/contracts/02-core-events.zh-CN.md",
+        "docs/contracts/03-component-manifest.zh-CN.md",
+        "docs/contracts/04-assembly-manifest.zh-CN.md",
+        "docs/contracts/05-standard-interfaces.zh-CN.md",
+        "docs/contracts/06-process-bridge.zh-CN.md",
+        "docs/records/design-expert-snapshot-prototype.zh-CN.md",
+        "docs/development/design-expert-execution.zh-CN.md",
+        "docs/records/expert-management-prototype.zh-CN.md",
     ] {
         let path = root.join(name);
         let text = std::fs::read_to_string(&path).expect("public entry document");

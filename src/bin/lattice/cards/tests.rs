@@ -4,6 +4,9 @@ use lattice::view::View;
 use lattice::{core_events as ce, EventDraft, EventEnvelope, EventLog};
 use serde_json::{json, Value};
 
+#[path = "pending_tests.rs"]
+mod pending_tests;
+
 pub(crate) fn materialize(ui: &Ui) -> Vec<Entry> {
     let mut entries = Vec::new();
     while entries.len() < ui.entry_count() {
@@ -35,7 +38,12 @@ fn log(root: &std::path::Path) -> EventLog {
 fn fold(ui: &mut Ui, reference: &mut Ui, event: &EventEnvelope) {
     reference.absorb(event, SETTLED_TICK);
     ui.try_absorb_profiled(event, SETTLED_TICK, None).unwrap();
-    assert_eq!(materialize(ui), reference.entries, "event {}", event.seq);
+    assert_eq!(
+        materialize(ui),
+        materialize(reference),
+        "event {}",
+        event.seq
+    );
     assert!(
         ui.entries.is_empty(),
         "reader-backed cards must not accumulate"
@@ -43,6 +51,59 @@ fn fold(ui: &mut Ui, reference: &mut Ui, event: &EventEnvelope) {
     assert_eq!(ui.last_tool_running(), reference.last_tool_running());
     assert_eq!(ui.streaming(), reference.streaming());
     assert_eq!(ui.thinking(), reference.thinking());
+}
+
+#[test]
+fn repeated_frames_do_not_materialize_a_long_disk_backed_work_group() {
+    use crate::terminal_host::{draw_ui, fold_render, RenderEvent};
+    let temp = tempfile::tempdir().unwrap();
+    let mut ledger = log(&temp.path().join("redraw.ledger"));
+    for n in 0..260 {
+        append(
+            &mut ledger,
+            ce::TOOL_EXEC_STARTED,
+            json!({"call":format!("c-{n}"),"tool":"Run","arguments":{"command":"printf test"}}),
+        );
+        append(
+            &mut ledger,
+            ce::TOOL_EXEC_COMPLETED,
+            json!({"call":format!("c-{n}"),"tool":"Run","status":"ok","result":{"stdout":"output".repeat(400)}}),
+        );
+    }
+    let reader = ledger.reader();
+    let mut ui = Ui::replayed(&[]);
+    ui.replay_prefix(&reader, reader.snapshot_end()).unwrap();
+    ui.domain.turns.optimistic_activity();
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
+    draw_ui(&mut terminal, &mut ui).unwrap();
+    let before = reader.memory_stats().unwrap().cache.unwrap();
+    for _ in 0..20 {
+        ui.tick += 1;
+        draw_ui(&mut terminal, &mut ui).unwrap();
+    }
+    let after = reader.memory_stats().unwrap().cache.unwrap();
+    assert_eq!(
+        (after.decodes, after.hits),
+        (before.decodes, before.hits),
+        "unchanged frames must not even fetch cached ledger bodies"
+    );
+    let groups = ui.transcript_cache.borrow().group_builds();
+    for _ in 0..3 {
+        fold_render(
+            &mut ui,
+            RenderEvent::Notice {
+                source: "model".into(),
+                payload: json!({"phase":"reasoning","chunk":"more "}),
+            },
+        )
+        .unwrap();
+        draw_ui(&mut terminal, &mut ui).unwrap();
+    }
+    assert_eq!(
+        ui.transcript_cache.borrow().group_builds(),
+        groups,
+        "streaming must reuse disk-backed committed groups"
+    );
 }
 
 #[test]
@@ -104,6 +165,14 @@ fn live_output_lands_one_channel_at_a_time_on_both_card_paths() {
         }
     }
     let event = append(&mut log, ce::INTERRUPTED, json!({}));
+    fold(&mut ui, &mut reference, &event);
+    assert_eq!(
+        ui.thinking(),
+        "unfinished",
+        "an uncorrelated interruption is not a turn end"
+    );
+    assert_eq!(ui.streaming(), "unfinished");
+    let event = append(&mut log, ce::TURN_COMPLETED, json!({}));
     fold(&mut ui, &mut reference, &event);
     assert!(ui.thinking().is_empty());
     assert!(ui.streaming().is_empty());
@@ -183,18 +252,18 @@ fn paged_cards_preserve_old_updates_local_errors_clear_and_recovery() {
     restored
         .replay_prefix(&log.reader(), log.reader().snapshot_end())
         .unwrap();
-    let mut canonical = Vec::new();
+    let mut canonical = Ui::replayed(&[]);
     log.reader()
         .visit_prefix(log.reader().snapshot_end(), |events| {
             for event in events {
-                lattice::view::ingest(&mut canonical, event);
+                canonical.absorb(event, SETTLED_TICK);
             }
             Ok(())
         })
         .unwrap();
     assert_eq!(
         materialize(&restored),
-        canonical,
+        materialize(&canonical),
         "local clear must not overwrite the canonical checkpoint"
     );
 }

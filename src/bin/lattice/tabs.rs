@@ -384,6 +384,7 @@ impl<'a> Tabs<'a> {
         let running = ui.domain.model.running();
         cfg.adapter = running.adapter.clone();
         cfg.model = running.model.clone();
+        cfg.entry_id = Some(running.id.clone());
         cfg.base_url = running.base_url.clone();
         cfg.key_env = running.key_env.clone();
         cfg.profile = running.profile.clone();
@@ -528,6 +529,7 @@ mod tests {
             context_window: 64_000,
             usage_input_field: "input_tokens".into(),
             profile: None,
+            entry_id: None,
             catalog_problems: Vec::new(),
             system: "You are a test model.".into(),
             thinking: None,
@@ -788,6 +790,11 @@ mod tests {
                 &Hit::default(),
             );
             assert_eq!(ui.draft.references().len(), usize::from(case == 2));
+            if case == 2 {
+                assert_eq!(ui.draft.editor().text(), "/res");
+                assert!(!ui.busy(), "a skill prefix must not start a turn");
+                continue;
+            }
             finish(&session, &mut ui);
             let event = session
                 .log_reader()
@@ -797,18 +804,8 @@ mod tests {
                 .rev()
                 .find(|e| e.event_type == core_events::USER_MESSAGE && e.causes.is_empty())
                 .unwrap();
-            assert_eq!(
-                event.payload["text"],
-                if case == 2 { "/research" } else { text }
-            );
-            if case == 2 {
-                assert!(event
-                    .payload
-                    .get("images")
-                    .is_none_or(|v| v.as_array().unwrap().is_empty()));
-            } else {
-                assert_eq!(event.payload["images"][0]["file"], format!("{case}.png"));
-            }
+            assert_eq!(event.payload["text"], text);
+            assert_eq!(event.payload["images"][0]["file"], format!("{case}.png"));
         }
         session.shutdown();
     }
@@ -928,6 +925,16 @@ mod tests {
         assert!(!tabs.navigate(&mut ui, Navigation::Select(99)));
         assert_eq!(tabs.active, 1);
         assert!(tabs.navigate(&mut ui, Navigation::Parent));
+        // Settle the synthetic authorization before Enter can submit the draft.
+        on_key(
+            &mut ui,
+            None,
+            ratatui::crossterm::event::KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
+            &Hit::default(),
+        );
+        assert!(ui.domain.authorizations.next().is_none());
+        assert_eq!(ui.draft.editor().expanded(), "parent draft");
+        assert_eq!(ui.draft.references()[0]["file"], "parent.png");
         on_key(
             &mut ui,
             Some(tabs.session()),
@@ -1100,6 +1107,13 @@ mod tests {
         let main = start(&ledger, &parent_cfg);
         let mut ui = ui_for(&parent_cfg);
         main.send_text("parent work");
+        wait_for(
+            &main,
+            &mut ui,
+            lattice::components::operation_policy::AUTH_REQUESTED,
+        );
+        main.authorize_once(ui.pending_auth().expect("parent command approval"))
+            .unwrap();
         wait_for(&main, &mut ui, lattice::components::minimal_loop::WAITING);
         assert!(ui.domain.turns.waiting());
         let mut side_cfg = config();

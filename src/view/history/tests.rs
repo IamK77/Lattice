@@ -30,6 +30,54 @@ fn wake(call: &str, body: Value) -> Value {
 }
 
 #[test]
+fn permission_success_is_audited_not_transcribed_and_v2_projection_is_discarded() {
+    use crate::components::interface_permissions as ip;
+    let temp = tempfile::tempdir().unwrap();
+    let mut types = declarations();
+    types.extend(ip::manifest().events.into_iter().map(|mut event| {
+        event.decision = false;
+        event.schema = None;
+        event
+    }));
+    let mut log = EventLog::open_segmented(
+        types,
+        "permission",
+        temp.path().join("permission.ledger"),
+        4096,
+    )
+    .unwrap();
+    append(&mut log, ce::USER_MESSAGE, json!({"text":"hello"}));
+    for enabled in [true, false] {
+        append(
+            &mut log,
+            ip::STATE,
+            json!({"accepted":true,"interface":"own","action":"set",
+            "interfaces":{"own":{"owner":"ui","open":true,"enabled":enabled}}}),
+        );
+    }
+    append(
+        &mut log,
+        ip::STATE,
+        json!({"accepted":false,"interface":"own","error":"closed"}),
+    );
+    let reader = log.reader();
+    let end = reader.snapshot_end();
+    reader
+        .save_checkpoint(CONSUMER, 2, end, &State::default())
+        .unwrap();
+    let history = History::recover(reader.clone(), end).unwrap();
+    assert_eq!(history.len(), 2);
+    assert!(
+        matches!(history.get(1).unwrap(), Entry::Notice(text) if text == "Permission change refused: closed")
+    );
+    assert_eq!(
+        reader.snapshot_end(),
+        end,
+        "display projection cannot rewrite audit history"
+    );
+}
+
+#[test]
 fn card_recipes_match_full_ingest_at_every_saved_prefix_and_across_pages() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("cards.ledger");
@@ -153,7 +201,7 @@ fn warm_card_recovery_does_not_load_old_recipe_pages_and_reads_only_selected_car
     }
     let end = log.reader().snapshot_end();
     let cold = History::recover(log.reader(), end).unwrap();
-    assert!(cold.cold_reason().is_some());
+    assert!(cold.cold_reason().is_none());
     drop(cold);
     drop(log);
     let log = EventLog::open_segmented(declarations(), "cards", root, 4096).unwrap();
@@ -165,6 +213,61 @@ fn warm_card_recovery_does_not_load_old_recipe_pages_and_reads_only_selected_car
     assert_eq!(warm.get(1198).unwrap(), Entry::Agent("reply 1198".into()));
     assert_eq!(warm.pages.read_count(), 1);
     assert_eq!(warm.group(1199).unwrap(), 1199..1200);
+}
+
+#[test]
+fn causal_updates_reject_other_creations_and_v3_raw_call_projection_is_discarded() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut log = EventLog::open_segmented(
+        declarations(),
+        "owner",
+        dir.path().join("incarnations.ledger"),
+        4096,
+    )
+    .unwrap();
+    let old = append(&mut log, ce::TOOL_EXEC_STARTED, start(json!("same"), "Run"));
+    log.append(
+        EventDraft::new(
+            ce::TOOL_EXEC_COMPLETED,
+            &[&old.id],
+            json!({"call":"same","status":"ok","result":{"background":true,"job":"same"}}),
+        ),
+        "fixture",
+    )
+    .unwrap();
+    let new = append(&mut log, ce::TOOL_EXEC_STARTED, start(json!("same"), "Run"));
+    log.append(
+        EventDraft::new(
+            ce::TOOL_EXEC_COMPLETED,
+            &[&new.id],
+            json!({"call":"same","status":"ok","result":{"background":true,"job":"same"}}),
+        ),
+        "fixture",
+    )
+    .unwrap();
+    let old_wake = log
+        .append(
+            EventDraft::new(ce::WAKE, &[&old.id], wake("same", json!({"exit_code":9}))),
+            "fixture",
+        )
+        .unwrap();
+    let reader = log.reader();
+    reader
+        .save_checkpoint(CONSUMER, 3, reader.snapshot_end(), &State::default())
+        .unwrap();
+    let history = History::recover(reader.clone(), reader.snapshot_end()).unwrap();
+    assert_eq!(
+        history.len(),
+        2,
+        "raw-call-only checkpoints must be rebuilt"
+    );
+    let mut poisoned = history.pages.get(1).unwrap();
+    poisoned.wake = Some(old_wake.id);
+    assert!(history
+        .materialize(&poisoned)
+        .unwrap_err()
+        .to_string()
+        .contains("another request incarnation"));
 }
 
 #[test]

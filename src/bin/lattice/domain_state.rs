@@ -43,7 +43,7 @@ impl TurnState for turns::History {
         self.observe(event).unwrap_or(false)
     }
     fn history(&self) -> turns::History {
-        *self
+        self.clone()
     }
     fn install(&mut self, history: turns::History, _: ()) {
         *self = history;
@@ -95,6 +95,7 @@ pub(super) struct Domain<T: TurnState, B: BackgroundState<T::Clock>> {
     pub(super) authorizations: Authorizations,
     pub(super) unseen: Unseen,
     pub(super) turns: T,
+    pub(super) turn_summary: super::turn_summary::Summary,
     pub(super) background: B,
     pub(super) expert_dir: Option<PathBuf>,
     pub(super) stream_id: String,
@@ -112,6 +113,7 @@ impl<T: TurnState, B: BackgroundState<T::Clock>> Default for Domain<T, B> {
             authorizations: Authorizations::default(),
             unseen: Unseen::default(),
             turns: T::default(),
+            turn_summary: Default::default(),
             background: B::default(),
             expert_dir: None,
             stream_id: String::new(),
@@ -152,13 +154,24 @@ impl<T: TurnState, B: BackgroundState<T::Clock>> Domain<T, B> {
         let new_turn = measure!(Stage::Bookkeeping, {
             let new_turn = self.note_turn_boundary(event, clock);
             self.authorizations.observe(event);
-            self.unseen.observe(event);
+            self.unseen
+                .observe(event, self.event_inputs.background_reference.as_ref());
             self.note_listing(event);
             self.note_model_swap(event);
             new_turn
         });
         measure!(Stage::Size, self.event_inputs.observe_size(event));
-        measure!(Stage::Usage, self.note_usage(event));
+        measure!(Stage::Usage, {
+            let current = self.model.catalog().current();
+            self.turn_summary.observe(
+                event,
+                new_turn,
+                event.event_type == ce::TURN_COMPLETED && self.turns.history().done,
+                current.map(|row| row.model.as_str()).unwrap_or_default(),
+                current.map(|row| row.dialect.as_str()).unwrap_or_default(),
+            );
+            self.note_usage(event);
+        });
         measure!(Stage::Background, self.note_background(event, clock));
         new_turn
     }
@@ -255,7 +268,30 @@ impl<T: TurnState, B: BackgroundState<T::Clock>> Domain<T, B> {
         let Some(mut mutation) = background_state::interpret(event, request) else {
             return;
         };
+        let scoped_target = match &mutation {
+            Mutation::Cancel(key) if self.event_inputs.scoped_background_operation => Some(key),
+            Mutation::Wake(key) if self.event_inputs.background_reference.is_some() => Some(key),
+            _ => None,
+        };
+        if let Some(key) = scoped_target {
+            // Late notifications and authorized operations can outlive their
+            // invocation. A reused provider number is not the same target.
+            if !self.background.history().rows().iter().any(|row| {
+                row.key == *key
+                    && row
+                        .reference
+                        .as_ref()
+                        .zip(self.event_inputs.background_reference.as_ref())
+                        .is_some_and(|(current, target)| current.identity == target.identity)
+            }) {
+                return;
+            }
+        }
         if let Mutation::Start(row) = &mut mutation {
+            if self.event_inputs.background_superseded {
+                return;
+            }
+            row.reference = self.event_inputs.background_reference.clone();
             if row.kind == "expert" {
                 if let (Some(dir), Some(job)) =
                     (self.expert_dir.as_ref(), row.key.rsplit(':').next())

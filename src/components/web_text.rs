@@ -30,7 +30,7 @@ pub(super) fn extract(html: &[u8], source: &str) -> Result<(String, &'static str
         }
         if let Element { attrs, .. } = &node.data {
             for attr in attrs.borrow_mut().iter_mut() {
-                if attr.name.local.as_ref() == "href" {
+                if &*attr.name.local == "href" {
                     if let Ok(url) = base.join(attr.value.as_ref()) {
                         attr.value = url.to_string().into();
                     }
@@ -117,7 +117,8 @@ fn pre_text(html: &[u8]) -> Result<String, String> {
             match token {
                 Token::CharacterTokens(text) => self.0.borrow_mut().push_str(&text),
                 Token::TagToken(tag)
-                    if tag.kind == TagKind::StartTag && tag.name.as_ref() == "br" =>
+                    if tag.kind == TagKind::StartTag
+                        && tag.name == html5ever::local_name!("br") =>
                 {
                     self.0.borrow_mut().push('\n')
                 }
@@ -176,8 +177,8 @@ fn noise(node: &Handle) -> bool {
     }
     if let Element { attrs, .. } = &node.data {
         return attrs.borrow().iter().any(|a| {
-            a.name.local.as_ref() == "hidden"
-                || (a.name.local.as_ref() == "aria-hidden" && a.value.as_ref() == "true")
+            &*a.name.local == "hidden"
+                || (&*a.name.local == "aria-hidden" && a.value.as_ref() == "true")
         });
     }
     false
@@ -186,6 +187,12 @@ fn noise(node: &Handle) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preformatted_break_tags_preserve_line_boundaries() {
+        let text = pre_text(b"one<br>two<BR/>three<br class='break'>four<b>five</b>").unwrap();
+        assert_eq!(text, "one\ntwo\nthree\nfourfive");
+    }
 
     #[test]
     fn article_keeps_code_entities_and_links_but_not_page_chrome() {
@@ -214,6 +221,17 @@ mod tests {
         ] {
             assert!(!text.contains(word), "{text}");
         }
+    }
+
+    #[test]
+    fn hidden_attributes_preserve_visible_content_and_link_targets() {
+        let html = br#"<main><p hidden="false">HIDDEN_TEXT</p>
+            <p aria-hidden="true">ARIA_HIDDEN_TEXT</p>
+            <p aria-hidden="false">VISIBLE_TEXT <a href="/paper">paper</a></p></main>"#;
+        let (text, _) = extract(html, "https://example.com/post").unwrap();
+        assert!(!text.contains("HIDDEN_TEXT"), "{text}");
+        assert!(text.contains("VISIBLE_TEXT"), "{text}");
+        assert!(text.contains("https://example.com/paper"), "{text}");
     }
 
     #[test]

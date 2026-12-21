@@ -107,6 +107,10 @@ pub trait Streams {
     /// Open a stream and hand its kernel straight over. Detached, because an
     /// expert runs on its own thread — the host never drives it.
     fn open_detached(&mut self, stream: &str, template: &str) -> Result<Kernel, String>;
+    /// A captured request must never fall back to a mutable named template.
+    fn open_captured(&mut self, _stream: &str, _snapshot: &Value) -> Result<Kernel, String> {
+        Err("this host does not support captured expert execution".into())
+    }
     /// Where that stream's record is written, so the answer can say where to
     /// go and read what it did.
     fn ledger_of(&self, stream: &str) -> Option<String>;
@@ -133,6 +137,12 @@ impl Streams for StreamHost {
             .ok_or_else(|| format!("{stream} vanished after opening"))
     }
 
+    fn open_captured(&mut self, stream: &str, snapshot: &Value) -> Result<Kernel, String> {
+        let execution: crate::experts::execution::Execution =
+            serde_json::from_value(snapshot.clone()).map_err(|error| error.to_string())?;
+        execution.open(stream, self.ledger_for(stream), self.kernel_options(stream))
+    }
+
     fn ledger_of(&self, stream: &str) -> Option<String> {
         self.ledger_for(stream).map(|p| p.display().to_string())
     }
@@ -149,6 +159,7 @@ struct JobState {
 }
 
 struct RunningJob {
+    started: String,
     stop: StopHandle,
     state: Arc<Mutex<JobState>>,
     thread: std::thread::JoinHandle<()>,
@@ -223,6 +234,27 @@ impl SubagentHost {
             return;
         };
         let job = event.payload["job"].as_u64().unwrap_or(0);
+        let creation = self
+            .running
+            .get(&(parent.to_string(), job))
+            .map(|running| running.started.as_str());
+        // Host routing names need not equal ledger stream IDs (MainAndChildren
+        // can name its main kernel independently). References belong to the ledger.
+        if let Err(message) = crate::background_aliases::operations::validate(
+            &event.payload,
+            &event.stream,
+            crate::background_aliases::Kind::Expert,
+            Some(job),
+            creation,
+        ) {
+            let mut payload = crate::background_aliases::operations::failure(message);
+            payload["call"] = event.payload["call"].clone();
+            back.emit(
+                "outcome",
+                EventDraft::new(ce::TOOL_EXEC_COMPLETED, &[started], payload),
+            );
+            return;
+        }
         let reason = event.payload["reason"]
             .as_str()
             .unwrap_or("expert cancelled");
@@ -283,16 +315,24 @@ impl SubagentHost {
         let Some(back) = host.injector_for(parent, &self.subagent_instance) else {
             return;
         };
-        // The expert's name IS the template name: what it may do is the set of
-        // components in it. Nothing here hands it a reader on its parent, which
-        // is the whole difference from a `/btw` stream — an expert starts blank.
-        let kernel = match host.open_detached(&work.child, expert) {
+        // Captured recipes are authoritative. Invalid snapshots fail rather
+        // than silently falling back to today's same-named template. Neither
+        // path hands the child a reader on its parent's conversation.
+        let opened = match body.get("execution") {
+            Some(snapshot) => host.open_captured(&work.child, snapshot),
+            None => host.open_detached(&work.child, expert),
+        };
+        let kernel = match opened {
             Ok(kernel) => kernel,
             Err(problem) => {
                 // A call always ends. Failing to open is an ending like any
                 // other, and saying nothing would leave the round waiting on an
                 // expert that was never there.
-                back.emit_now(&work, None, json!({"job": job, "failed": problem}));
+                back.emit_now(
+                    &work,
+                    None,
+                    ExpertReport::failure("ask.no_stream", &problem),
+                );
                 return;
             }
         };
@@ -308,6 +348,7 @@ impl SubagentHost {
         self.running.insert(
             (parent.to_string(), job),
             RunningJob {
+                started: started.to_owned(),
                 stop,
                 state,
                 thread,
@@ -355,6 +396,49 @@ struct Work {
     child: String,
 }
 
+/// Keep the child's disposition separate from the presence of reply text.
+/// These are local host states, not new event types or an error taxonomy.
+#[derive(Debug)]
+enum ExpertOutcome {
+    Success(Value),
+    Failure(Value),
+    Cancelled(String),
+}
+
+#[derive(Debug)]
+struct ExpertReport {
+    origin: Option<String>,
+    outcome: ExpertOutcome,
+}
+
+impl ExpertReport {
+    fn from_reply(event: &EventEnvelope) -> Self {
+        let payload = &event.payload;
+        let outcome = if payload["cancelled"] == true {
+            ExpertOutcome::Cancelled("expert reported cancellation".into())
+        } else if let Some(error) = payload.get("error").filter(|error| !error.is_null()) {
+            // Preserve the original judgment fields, including optional hints.
+            ExpertOutcome::Failure(error.clone())
+        } else {
+            ExpertOutcome::Success(payload["text"].clone())
+        };
+        Self {
+            origin: Some(event.id.clone()),
+            outcome,
+        }
+    }
+
+    fn failure(code: &str, message: &str) -> Self {
+        Self {
+            origin: None,
+            outcome: ExpertOutcome::Failure(json!({
+                "code": code, "message": message, "blame": "environment",
+                "retryable": false, "transient": false,
+            })),
+        }
+    }
+}
+
 /// Run an expert to its answer, report, and let its stream go.
 fn run_expert(
     mut kernel: Kernel,
@@ -395,35 +479,20 @@ fn run_expert(
         let _ = kernel.run_until_quiescent();
     }
     let log = kernel.shutdown();
-    let (from, text, failure) = if cancellation.is_some() {
-        (log.reader().latest_id(), Value::Null, None)
-    } else {
-        match answer {
-            Ok(Some((id, text))) => (Some(id), text, None),
-            Ok(None) => (None, Value::Null, None),
-            Err(error) => (None, Value::Null, Some(error)),
+    let mut report = if let Some(reason) = cancellation {
+        ExpertReport {
+            origin: None,
+            outcome: ExpertOutcome::Cancelled(reason),
         }
+    } else {
+        answer.unwrap_or_else(|error| ExpertReport::failure("ask.execution_failed", &error))
     };
-    back.emit_now(
-        &work,
-        from,
-        json!({
-            "job": work.job,
-            "stream": work.child,
-            // Where to go and read what it actually did. An expert is gone
-            // after it answers and cannot be asked anything more, so the record
-            // is the only way back to the work.
-            "ledger": ledger,
-            "text": text,
-            "failed": failure,
-            "cancellation": cancellation.as_ref().map(|reason| json!({
-                "reason": reason,
-                "dispatchStopped": true,
-                "outcome": "unknown for in-flight side effects; uncooperative in-process work may still be running"
-            })),
-            "interrupted": cancellation.as_ref().map(|_| "cancelled"),
-        }),
-    );
+    // A reply keeps its exact origin. A host failure, missing reply, or accepted
+    // cancellation still points at the final recorded state of the child.
+    if report.origin.is_none() {
+        report.origin = log.reader().latest_id();
+    }
+    back.emit_now(&work, ledger, report);
     // The final report is sent after shutdown, not merely on accepting cancel.
 }
 
@@ -431,16 +500,19 @@ fn run_expert_turn(
     kernel: &mut Kernel,
     state: &Mutex<JobState>,
     mut wait_for_input: impl FnMut(&Kernel) -> bool,
-) -> Result<Option<(String, Value)>, String> {
+) -> Result<ExpertReport, String> {
     loop {
         let dispatched = kernel.run_until_quiescent();
-        if state
+        if let Some(reason) = state
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .cancellation
-            .is_some()
+            .clone()
         {
-            return Ok(None);
+            return Ok(ExpertReport {
+                origin: None,
+                outcome: ExpertOutcome::Cancelled(reason),
+            });
         }
         dispatched.map_err(|e| e.to_string())?;
         if kernel
@@ -453,7 +525,15 @@ fn run_expert_turn(
                 .log()
                 .reader()
                 .scan_back_types(&[ce::OUTPUT_REPLY], |event, _| {
-                    Ok(Some((event.id.clone(), event.payload["text"].clone())))
+                    Ok(Some(ExpertReport::from_reply(event)))
+                })
+                .map(|reply| {
+                    reply.unwrap_or_else(|| {
+                        ExpertReport::failure(
+                            "ask.no_reply",
+                            "expert turn completed without a reply",
+                        )
+                    })
                 })
                 .map_err(|e| e.to_string());
         }
@@ -464,7 +544,10 @@ fn run_expert_turn(
         // The host wake also carries cancellation, so an idle expert remains
         // cancellable without polling or depending on a particular loop type.
         if !wait_for_input(kernel) {
-            return Ok(None);
+            return Ok(ExpertReport::failure(
+                "ask.no_reply",
+                "expert input closed before producing a reply",
+            ));
         }
     }
 }
@@ -472,16 +555,38 @@ fn run_expert_turn(
 /// Put one answer on the parent's ledger — as the call's outcome if the call is
 /// still open, as a wake if it was answered with a job number long ago.
 trait Report {
-    fn emit_now(&self, work: &Work, from: Option<String>, body: Value);
+    fn emit_now(&self, work: &Work, ledger: Option<String>, report: ExpertReport);
 }
 
 impl Report for Injector {
-    fn emit_now(&self, work: &Work, from: Option<String>, body: Value) {
+    fn emit_now(&self, work: &Work, ledger: Option<String>, report: ExpertReport) {
         let job = work.job;
-        let failed = body
-            .get("failed")
-            .and_then(Value::as_str)
-            .map(str::to_string);
+        let ExpertReport {
+            origin: from,
+            outcome,
+        } = report;
+        let (text, error, cancellation) = match outcome {
+            ExpertOutcome::Success(text) => (text, None, None),
+            ExpertOutcome::Failure(error) => (Value::Null, Some(error), None),
+            ExpertOutcome::Cancelled(reason) => (Value::Null, None, Some(reason)),
+        };
+        let failed = error.as_ref().and_then(|e| e["message"].as_str());
+        // Keep the historical fields and add the full error. Foreground errors
+        // carry this context in details; adapters must still render the error.
+        let body = json!({
+            "job": job,
+            "stream": work.child,
+            "ledger": ledger,
+            "text": text,
+            "failed": failed,
+            "error": error,
+            "cancellation": cancellation.as_ref().map(|reason| json!({
+                "reason": reason,
+                "dispatchStopped": true,
+                "outcome": "unknown for in-flight side effects; uncooperative in-process work may still be running"
+            })),
+            "interrupted": cancellation.as_ref().map(|_| "cancelled"),
+        });
         // Across streams the tie is `origin` and only `origin` — `causes` is
         // checked against what the emitting stream witnessed, and an event in
         // another stream was witnessed by nobody there.
@@ -490,9 +595,12 @@ impl Report for Injector {
             None => draft,
         };
         if work.background {
-            let summary = match &failed {
-                Some(problem) => format!("job {job} could not start: {problem}"),
-                None if body["interrupted"].as_str().is_some() => {
+            let summary = match failed {
+                Some(problem) if error.as_ref().is_some_and(|e| e["code"] == "ask.no_stream") => {
+                    format!("job {job} could not start: {problem}")
+                }
+                Some(problem) => format!("job {job} failed: {problem}"),
+                None if cancellation.is_some() => {
                     format!("job {job} cancelled; in-flight effects may be unknown")
                 }
                 None => format!("job {job} finished"),
@@ -511,18 +619,19 @@ impl Report for Injector {
             );
             return;
         }
-        let payload = match failed {
-            Some(problem) => json!({
-                "call": work.call,
-                "status": "error",
-                "error": {
-                    "code": "ask.no_stream",
-                    "message": problem,
-                    "blame": "environment",
-                    "retryable": false,
-                    "transient": false,
-                },
-            }),
+        let payload = match error {
+            Some(mut error) => {
+                // Existing adapters render only error.message. Include the
+                // judgment fields and audit pointer there without changing the
+                // shared formatter; details.error retains the original object.
+                error["message"] = json!(format!("Expert call failed: {body}"));
+                json!({
+                    "call": work.call,
+                    "status": "error",
+                    "error": error,
+                    "details": body,
+                })
+            }
             None => json!({
                 "call": work.call,
                 "status": if body["interrupted"].as_str().is_some() { "cancelled" } else { "ok" },
@@ -574,6 +683,13 @@ impl Streams for MainAndChildren<'_> {
             return Err(format!("{stream} is the conversation itself"));
         }
         self.children.open_detached(stream, template)
+    }
+
+    fn open_captured(&mut self, stream: &str, snapshot: &Value) -> Result<Kernel, String> {
+        if stream == self.main_id {
+            return Err(format!("{stream} is the conversation itself"));
+        }
+        self.children.open_captured(stream, snapshot)
     }
 
     fn ledger_of(&self, stream: &str) -> Option<String> {

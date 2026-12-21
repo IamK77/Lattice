@@ -1,50 +1,27 @@
 //! Recorded turn boundaries and local activity have separate lifetimes.
 //! Unrelated events never overwrite optimistic activity or a live quiet notice.
 
-use lattice::{components::minimal_loop, core_events as ce, EventEnvelope};
+#[cfg(test)]
+use lattice::components::minimal_loop;
+use lattice::{core_events as ce, EventEnvelope};
+
+#[path = "turns/completion.rs"]
+mod completion;
+pub(super) use completion::Completion;
 
 #[cfg(test)]
 #[path = "turns/tests.rs"]
 mod tests;
 
-/// Pure data for the checkpoint adapter; not a mutable view into the owner.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) struct History {
-    pub busy: bool,
-    pub waiting: bool,
-    pub done: bool,
-    pub number: usize,
-}
-
-impl History {
-    /// None leaves local activity untouched. Some reports a recorded boundary
-    /// and whether it starts a new turn, without introducing a display clock.
-    pub fn observe(&mut self, event: &EventEnvelope) -> Option<bool> {
-        let (busy, waiting, done, new_turn) = match event.event_type.as_str() {
-            ce::USER_MESSAGE if !event.causes.is_empty() => return None,
-            ce::USER_MESSAGE | ce::WAKE => {
-                self.number = self.number.wrapping_add(1);
-                (true, false, false, true)
-            }
-            minimal_loop::WAITING => (false, true, false, false),
-            ce::MODEL_CALL_STARTED if event.payload.get("purpose").is_none() => {
-                (true, false, false, false)
-            }
-            ce::TURN_COMPLETED => (false, false, true, false),
-            _ => return None,
-        };
-        self.busy = busy;
-        self.waiting = waiting;
-        self.done = done;
-        Some(new_turn)
-    }
-}
+pub(super) use lattice::view::activity::Activity as History;
 
 #[derive(Default)]
 pub(super) struct Turns {
     history: History,
     busy: bool,
     done_at: Option<usize>,
+    optimistic: bool,
+    ended: bool,
 }
 
 impl Turns {
@@ -61,22 +38,47 @@ impl Turns {
         self.history.number
     }
     pub fn history(&self) -> History {
-        self.history
+        self.history.clone()
+    }
+    pub fn status(&self) -> &'static str {
+        self.history.completion.outcome.label()
+    }
+    pub fn ended(&self) -> bool {
+        self.ended
+    }
+    pub fn lands_live_text(&self, event: &EventEnvelope) -> bool {
+        self.history.completion.lands_live_text(event)
+    }
+    pub fn interrupted(&self) -> bool {
+        self.history.completion.outcome != completion::Outcome::Done
     }
     pub fn restore(&mut self, history: History, settled_tick: usize) {
-        self.history = history;
         self.busy = history.busy;
         self.done_at = history.done.then_some(settled_tick);
+        self.history = history;
+        self.optimistic = false;
+        self.ended = false;
     }
     /// Side-conversation submission only marks activity; it has never reset Done.
     pub fn activate(&mut self) {
         self.busy = true;
     }
+    /// Local operations such as model switching finish on a quiet notice.
     pub fn optimistic_activity(&mut self) {
         self.activate();
         self.done_at = None;
     }
+    /// Chat input must return through the ledger before old notices can settle it.
+    pub fn submitted_input(&mut self) {
+        self.optimistic_activity();
+        self.optimistic = true;
+    }
     pub fn quiescent(&mut self, tick: usize) {
+        // An uncorrelated quiet notice cannot settle an audited active turn,
+        // nor the next input optimistically submitted ahead of the event queue.
+        if self.history.busy || self.optimistic {
+            return;
+        }
         if self.busy {
             self.done_at = Some(tick);
         }
@@ -84,11 +86,20 @@ impl Turns {
     }
 
     /// Returns whether the coordinator must clear the receipt and turn tally.
-    /// Interruptions clear live text elsewhere, but are not a turn boundary.
+    /// Only an accepted turn boundary retires live text, not each interruption.
     pub fn observe(&mut self, event: &EventEnvelope, tick: usize) -> bool {
+        self.ended = false;
         let Some(new_turn) = self.history.observe(event) else {
             return false;
         };
+        self.ended = event.event_type == ce::TURN_COMPLETED;
+        let input_echo = event.event_type == ce::USER_MESSAGE && event.causes.is_empty();
+        if self.optimistic && !input_echo {
+            // A queued wake is a recorded boundary, not a chat-input echo.
+            // Keep its bookkeeping without letting old events settle the input.
+            return new_turn;
+        }
+        self.optimistic = false;
         self.busy = self.history.busy;
         self.done_at = self.history.done.then_some(tick);
         new_turn

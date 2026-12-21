@@ -1,6 +1,11 @@
 use super::*;
-use lattice::{core_events as ce, EventDraft, EventLog};
+use lattice::{core_events as ce, EventDraft, EventLog, View};
 use serde_json::{json, Value};
+
+#[path = "background_aliases.rs"]
+mod background_aliases;
+#[path = "diagnostics.rs"]
+mod diagnostics;
 
 fn append(log: &mut EventLog, kind: &str, causes: &[&str], payload: Value) -> EventEnvelope {
     log.append(EventDraft::new(kind, causes, payload), "fixture")
@@ -138,6 +143,10 @@ fn old_release_bound_projection_is_rebuilt_after_semantics_change() {
             initial.title.clone(),
         ),
         (legacy, 2, "changed context".to_string()),
+        // Both merge parents used incomplete projections: summary-only v8
+        // and pending-visibility-only v9 must rebuild under the combined state.
+        (stable, 8, initial.title.clone()),
+        (stable, 9, initial.title.clone()),
         (stable, VERSION + 1, initial.title.clone()),
     ] {
         saved.context = context;
@@ -447,6 +456,23 @@ fn pre_accounting_v4_checkpoint_rebuilds_once_then_restores_without_replaying() 
     assert_eq!(ui.domain.event_inputs.counts(), [0; 3]);
 }
 
+// Old checkpoints are rebuilt in production. Install-focused tests explicitly
+// supply the new projection so they can keep testing their original fields.
+pub(super) fn decode_legacy_state(bytes: &[u8]) -> State {
+    serde_json::from_value(with_completion_projection(
+        serde_json::from_slice(bytes).unwrap(),
+    ))
+    .unwrap()
+}
+
+fn with_completion_projection(mut value: Value) -> Value {
+    value["completion"] =
+        serde_json::to_value(crate::terminal_host::turns::Completion::default()).unwrap();
+    value["turn_summary"] =
+        serde_json::to_value(crate::terminal_host::turn_summary::Summary::default()).unwrap();
+    value
+}
+
 #[test]
 fn v4_authorization_tuples_restore_unsettled_questions_without_local_answers() {
     let temp = tempfile::tempdir().unwrap();
@@ -456,7 +482,7 @@ fn v4_authorization_tuples_restore_unsettled_questions_without_local_answers() {
         .unwrap()
         .state
         .unwrap();
-    let mut state = saved["state"].clone();
+    let mut state = with_completion_projection(saved["state"].clone());
     // Extend the fixed old document using its public flat tuple format, not a
     // new owner's serializer. Applying history intentionally drops local marks.
     state["pending_auth"] = json!([["one", "a"], ["two", "b"]]);
@@ -481,6 +507,7 @@ fn historical_install_is_atomic_and_round_trips_the_pre_refactor_document() {
         "../../../../tests/fixtures/terminal-background-state-v4/state.json"
     ))
     .unwrap();
+    let old = with_completion_projection(old);
     for field in ["background", "models"] {
         let mut value = old.clone();
         if field == "background" {
@@ -513,10 +540,18 @@ fn historical_install_is_atomic_and_round_trips_the_pre_refactor_document() {
         .unwrap()
         .apply(&mut historical, ())
         .unwrap();
+    let mut upgraded = serde_json::to_value(State::capture(&historical)).unwrap();
+    let pending = upgraded
+        .as_object_mut()
+        .unwrap()
+        .remove("pending_inputs")
+        .unwrap();
+    assert_eq!(pending["inputs"], json!([]));
     assert_eq!(
-        serde_json::to_value(State::capture(&historical)).unwrap(),
-        old
+        pending["activity"],
+        serde_json::to_value(&historical.turns).unwrap()
     );
+    assert_eq!(upgraded, old);
 }
 
 #[test]
@@ -536,7 +571,7 @@ fn invalid_v4_state_never_partially_applies_usage_or_other_facts() {
         "background",
         "models",
     ] {
-        let mut value = saved["state"].clone();
+        let mut value = with_completion_projection(saved["state"].clone());
         value[field] = match field {
             "composition" => json!([["unknown material", 1]]),
             "background" => {
@@ -739,14 +774,24 @@ fn warm_state_matches_full_replay_and_never_saves_live_mutations() {
         .background
         .fixture_edit(0, |row| row.tools = 999);
     warm.draft.edit().clear();
-    for key in ['y', 'n'] {
+    assert_eq!(
+        warm.authorization_prompt().unwrap().unwrap().description,
+        reference
+            .authorization_prompt()
+            .unwrap()
+            .unwrap()
+            .description,
+        "warm recovery resolves the same pending request details as full replay"
+    );
+    for key in [
+        crate::terminal_host::KeyCode::Up,
+        crate::terminal_host::KeyCode::Enter,
+        crate::terminal_host::KeyCode::Esc,
+    ] {
         crate::terminal_host::on_key(
             &mut warm,
             None,
-            ratatui::crossterm::event::KeyEvent::new(
-                crate::terminal_host::KeyCode::Char(key),
-                crate::terminal_host::KeyModifiers::NONE,
-            ),
+            ratatui::crossterm::event::KeyEvent::new(key, crate::terminal_host::KeyModifiers::NONE),
             &crate::terminal_host::Hit::default(),
         );
     }

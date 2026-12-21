@@ -8,17 +8,13 @@
 //! mapping) against contextWindow × ratio; over it, old tool results become
 //! digest parts. No tokenizer, no model, deterministic.
 //!
-//! v2 (semantic): when the scale fires, the gate ALSO condenses in the
-//! background — it asks its own compactor model instance (assembly-isolated;
-//! the main loop never sees this traffic) to squeeze the old segment into a
-//! four-section summary (Done / State / Open / Facts). The summary lands on
-//! the ledger as the gate's own event (reusable, never recomputed per call);
-//! from the NEXT ask on, covered originals are substituted by ONE digest
-//! part carrying the summary text — input weight drops, the scale stops
-//! firing: the loop converges. The user's turn is never delayed: this turn
-//! rides on mechanical trims while the condenser works behind it. Whether a
-//! condensation is already in flight is read off the ledger, so a restart
-//! cannot double-condense.
+//! Semantic mode: when the scale fires, retain the original pointers and
+//! hold the ordinary request while a dedicated compactor prepares replacement
+//! context. Return from the handler immediately: inputs, tool results and
+//! cancellation remain deliverable. Only an accepted, committed summary can
+//! release the held request. Failure ends the wait explicitly, never by
+//! forwarding temporary mechanical receipts. Recovery settles old requests
+//! instead of resubmitting them. Mechanical-only assemblies retain v1 behavior.
 //!
 //! Every compaction move lands a reasoned decision event. Views are never
 //! events: the rewritten material rides inside the forwarded call, so audit
@@ -28,6 +24,7 @@
 use std::collections::HashSet;
 
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 
 use crate::components::model_common::material_fingerprint;
 use crate::contracts::component::{ComponentManifest, PortDecl, RuntimeKind};
@@ -37,6 +34,8 @@ use crate::kernel::host::{Component, Ctx};
 
 #[path = "context_gate_dials.rs"]
 mod dials;
+#[path = "context_gate_handoff.rs"]
+mod handoff;
 #[path = "context_gate_manual.rs"]
 mod manual;
 #[path = "context_gate_status.rs"]
@@ -243,6 +242,19 @@ pub fn assemble_system(
     })
 }
 
+/// Append selected-profile text after ordinary assembly/template processing.
+/// An absent or empty supplement preserves the original option and bytes.
+/// Authored whitespace and placeholders are not rewritten.
+pub fn supplement_system(system: Option<String>, supplement: Option<&str>) -> Option<String> {
+    let Some(supplement) = supplement.filter(|text| !text.is_empty()) else {
+        return system;
+    };
+    Some(match system {
+        Some(system) if !system.is_empty() => format!("{system}\n\n{supplement}"),
+        _ => supplement.to_owned(),
+    })
+}
+
 pub fn manifest() -> ComponentManifest {
     ComponentManifest {
         name: NAME.to_string(),
@@ -253,6 +265,9 @@ pub fn manifest() -> ComponentManifest {
             PortDecl::new("ask", &[ce::MODEL_CALL_STARTED]),
             // The condenser's answers come back here
             PortDecl::new("condensed", &[ce::MODEL_CALL_COMPLETED]),
+            // Resume only after our accepted replacement has been recorded.
+            PortDecl::new("handoff", &[SUMMARY, DECISION]),
+            PortDecl::new("faults", &[ce::INTERRUPTED]),
             // Settings a person turns mid-conversation. They arrive as
             // ordinary external input, so the act of changing one is on the
             // ledger like everything else, and the kernel needs no notion of
@@ -261,6 +276,7 @@ pub fn manifest() -> ComponentManifest {
         ],
         outputs: vec![
             PortDecl::new("forward", &[ce::MODEL_CALL_STARTED]),
+            PortDecl::new("interrupted", &[ce::INTERRUPTED]),
             // The gate's own condenser calls (wire to a dedicated model
             // instance; the main loop never sees this traffic)
             PortDecl::new("condense", &[ce::MODEL_CALL_STARTED]),
@@ -313,6 +329,8 @@ pub struct ContextGate {
     restored_dials: bool,
     /// In-process handoff protection, never part of a committed checkpoint.
     submission: Option<manual::Submission>,
+    /// Live requests only: restart settles these through the ordinary kernel path.
+    waiting: Vec<EventEnvelope>,
     /// From the model profile; None = the gate is inert (pure pass-through)
     context_window: Option<u64>,
     /// Which native usage field counts input tokens for this model (from
@@ -350,6 +368,9 @@ pub struct ContextGate {
     /// fragments land in the middle, so anything that belongs at the end —
     /// standing rules, the last word — has nowhere else to go.
     system_tail: Option<String>,
+    /// Selected-entry data, loaded with the assembly and replaced on a live
+    /// model selection. Historical dials must not override newly loaded data.
+    system_supplement: Option<String>,
     /// The thinking setting a person turned mid-conversation, stamped onto
     /// every ask from then on. `None` until someone turns it — the adapter's
     /// own config is what runs until then, so a session nobody touches
@@ -377,6 +398,7 @@ impl ContextGate {
             recovery: recovery::empty(),
             restored_dials: false,
             submission: None,
+            waiting: Vec::new(),
             context_window: profile
                 .and_then(|p| p.get("contextWindow"))
                 .and_then(Value::as_u64),
@@ -407,6 +429,11 @@ impl ContextGate {
                 .and_then(Value::as_str)
                 .map(str::to_string),
             thinking: None,
+            system_supplement: profile
+                .and_then(|p| p.get("systemPromptSupplement"))
+                .and_then(Value::as_str)
+                .filter(|text| !text.is_empty())
+                .map(str::to_owned),
             model_name: get("modelName").and_then(Value::as_str).map(str::to_string),
             system_tail: get("systemTail")
                 .and_then(Value::as_str)
@@ -491,13 +518,15 @@ impl ContextGate {
 
     /// The system text of the last MAIN call this gate forwarded (no purpose
     /// marker, system stamped), read off the ledger — no memory, restart-safe.
-    fn last_forwarded_system(&self, ctx: &Ctx) -> Result<Option<String>, String> {
-        // The prompt itself, not the reference to it. Past a size it lives in
-        // a file beside the ledger, and comparing a reference against the
-        // prompt about to be sent would read as "it changed" on every turn.
-        // Resolved outside the scan, because the closure runs under the read
-        // lock and reading a file there would hold it for no reason.
-        let Some(id) = self.observation(ctx.log(), |state| state.system_request.clone())? else {
+    fn last_forwarded_system(
+        &self,
+        ctx: &Ctx,
+        profile_stamp: Option<&str>,
+    ) -> Result<Option<String>, String> {
+        let (request, epoch) = self.observation(ctx.log(), |state| {
+            (state.system_request.clone(), state.epoch)
+        })?;
+        let Some(id) = request else {
             return Ok(None);
         };
         let event = ctx
@@ -505,6 +534,26 @@ impl ContextGate {
             .get(&id)
             .map_err(|e| e.to_string())?
             .ok_or_else(|| "indexed request missing".to_string())?;
+        // Fragment updates can wait for a cold cache; a selected profile cannot.
+        // The stamp also prevents a warm prompt surviving a configuration reload
+        // or removal of the supplement, without duplicating authored text in metadata.
+        if event.seq < epoch || event.payload["contextSystemProfile"].as_str() != profile_stamp {
+            return Ok(None);
+        }
+        // A caller's explicit system belongs to that request, not the common
+        // prompt cache. Read the original header without hydrating its body.
+        let Some(cause) = event.causes.first() else {
+            return Ok(None);
+        };
+        let original = ctx
+            .log()
+            .header(cause)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| "cached system request cause missing".to_string())?;
+        if original.event_type != ce::MODEL_CALL_STARTED || original.has_system {
+            return Ok(None);
+        }
+        // Resolve document-backed text outside the observation scan/read lock.
         Ok(ctx
             .document(&event.payload["system"])?
             .as_str()
@@ -664,23 +713,31 @@ impl Component for ContextGate {
     }
 
     fn handle(&mut self, port: &str, event: &EventEnvelope, ctx: &mut Ctx) {
+        // Held calls are no longer active deliveries in the kernel. Preserve
+        // their identities even if a failed handoff drains the live collection.
+        let affected: Vec<_> = self.waiting.iter().map(|ask| ask.id.clone()).collect();
         if let Err(error) = self.restore_dials(ctx.log(), event.seq) {
-            ctx.fail("restore context settings", error.to_string(), &[]);
+            ctx.fail("restore context settings", error.to_string(), &affected);
             return;
         }
         if let Err(error) = self.refresh_submission(ctx.log()) {
-            ctx.fail("read compaction handoff", error, &[]);
+            ctx.fail("read compaction handoff", error, &affected);
             return;
         }
         let result = match port {
             "ask" => self.on_ask(event, ctx),
             "condensed" => self.on_condensed(event, ctx),
+            "handoff" | "faults" => self.on_handoff(event, ctx),
             "dial" if event.payload["channel"] == COMPACT_CHANNEL => {
                 self.on_manual_compact(event, ctx)
             }
             "dial" => {
                 self.on_dial(event);
-                Ok(())
+                if event.payload["channel"] == MODEL_CHANNEL {
+                    self.reject_waiting("The model changed while compaction was pending; continue explicitly with the new configuration", ctx)
+                } else {
+                    Ok(())
+                }
             }
             _ => Ok(()),
         };
@@ -696,13 +753,27 @@ impl Component for ContextGate {
                     .with_reason(&format!("Compaction could not be applied: {error}")),
                 );
             }
-            ctx.fail("prepare context view", error, &[]);
+            ctx.fail("prepare context view", error, &affected);
         }
     }
 }
 
 impl ContextGate {
     fn on_ask(&mut self, event: &EventEnvelope, ctx: &mut Ctx) -> Result<(), String> {
+        self.on_ask_after(event, None, ctx)
+    }
+
+    fn on_ask_after(
+        &mut self,
+        event: &EventEnvelope,
+        replacement: Option<&str>,
+        ctx: &mut Ctx,
+    ) -> Result<(), String> {
+        let ordinary = event.payload.get("purpose").is_none();
+        if ordinary && self.condense && self.condense_in_flight(ctx.log())? {
+            self.hold(event);
+            return Ok(());
+        }
         let original_parts = event.payload["input"]["parts"]
             .as_array()
             .cloned()
@@ -733,7 +804,11 @@ impl ContextGate {
 
         // Carry the previous view's mechanical digests forward. A smaller
         // measured request is not permission to restore the discarded bytes.
-        let previous = self.observation(ctx.log(), |state| state.forwarded_request.clone())?;
+        let previous = if self.condense {
+            None // Semantic handoff retains originals, including after an upgrade.
+        } else {
+            self.observation(ctx.log(), |state| state.forwarded_request.clone())?
+        };
         let previous_digests = if let Some(id) = previous {
             let e = ctx
                 .log()
@@ -790,8 +865,12 @@ impl ContextGate {
         if let Some(window) = self.context_window {
             let threshold = (window as f64 * self.ratio) as u64;
             let measured = self.last_measured_input(ctx)?;
-            if measured > threshold && summary_measured {
-                let (trimmed, digested) = self.trim(&parts, ctx)?;
+            if ordinary && measured > threshold && summary_measured {
+                let (trimmed, digested) = if self.condense {
+                    (parts.clone(), Vec::new())
+                } else {
+                    self.trim(&parts, ctx)?
+                };
                 if !digested.is_empty() {
                     parts = trimmed;
                     ctx.emit(
@@ -898,7 +977,19 @@ impl ContextGate {
         // The injection axis: base text + every assembled component's own
         // fragment ("installed = the model is told"), in instance order.
         // Recorded in the forwarded event — the exact system prompt of every
-        // call is on the ledger. An upstream-provided system wins untouched.
+        // call is on the ledger. Upstream text replaces the common sections,
+        // not the selected entry's supplement. Internal calls do not acquire it.
+        let ordinary = payload.get("purpose").is_none();
+        let supplement = ordinary
+            .then_some(self.system_supplement.as_deref())
+            .flatten();
+        let profile_stamp = supplement.map(|text| {
+            let selected = json!({"model": self.model_name.as_deref(), "supplement": text});
+            format!(
+                "sha256:{:x}",
+                Sha256::digest(selected.to_string().as_bytes())
+            )
+        });
         if payload["system"].is_null() {
             let fresh = assemble_system(
                 self.system_base.as_deref(),
@@ -907,15 +998,15 @@ impl ContextGate {
                 self.system_tail.as_deref(),
                 self.model_name.as_deref(),
             );
-            if let Some(fresh) = fresh {
+            if let Some(fresh) = supplement_system(fresh, supplement) {
                 // Fragments may change at runtime (a skill library refreshing
                 // its listing, a hot-installed component's passage). A changed
                 // system is adopted on the same terms as a deferred tool:
                 // only when the provider cache is cold anyway, on the record.
                 // Needs a profile — no profile, no cache knowledge, no
                 // deferring.
-                let previous_system = if self.context_window.is_some() {
-                    self.last_forwarded_system(ctx)?
+                let previous_system = if ordinary && self.context_window.is_some() {
+                    self.last_forwarded_system(ctx, profile_stamp.as_deref())?
                 } else {
                     None
                 };
@@ -951,6 +1042,20 @@ impl ContextGate {
                 };
                 payload["system"] = json!(adopted);
             }
+        } else if supplement.is_some() {
+            let upstream = ctx.document(&payload["system"])?;
+            let text = upstream
+                .as_str()
+                .ok_or("upstream system must resolve to text")?;
+            payload["system"] = json!(supplement_system(Some(text.to_owned()), supplement));
+        }
+        // This is gate-owned provenance, not another provider instruction.
+        // Absence preserves old request shapes when no supplement is configured.
+        if let Some(object) = payload.as_object_mut() {
+            object.remove("contextSystemProfile");
+            if let Some(stamp) = profile_stamp {
+                object.insert("contextSystemProfile".into(), json!(stamp));
+            }
         }
         // The thinking axis. Set only once a person has turned it; until then
         // the adapter's own config decides, exactly as before. Stamped on the
@@ -967,7 +1072,7 @@ impl ContextGate {
             // and resident tool definitions. The cause remains the input ask.
             let mut assembled_ask = event.clone();
             assembled_ask.payload = payload.clone();
-            self.maybe_condense(
+            match self.maybe_condense(
                 CondenseTrigger::Window {
                     ask: &assembled_ask,
                     measured,
@@ -976,11 +1081,23 @@ impl ContextGate {
                 &original_parts,
                 &summarized_ids,
                 ctx,
-            )?;
+            )? {
+                CondenseOutcome::Started => {
+                    self.hold(event);
+                    return Ok(());
+                }
+                CondenseOutcome::Skipped(reason) if self.condense => {
+                    Self::reject(event, reason, ctx);
+                    return Ok(());
+                }
+                CondenseOutcome::Skipped(_) => {}
+            }
         }
+        let mut causes = vec![event.id.as_str()];
+        causes.extend(replacement);
         ctx.emit(
             "forward",
-            EventDraft::new(ce::MODEL_CALL_STARTED, &[&event.id], payload),
+            EventDraft::new(ce::MODEL_CALL_STARTED, &causes, payload),
         );
         Ok(())
     }
@@ -998,6 +1115,17 @@ impl ContextGate {
     /// model that ships no profile leaves the previous window in force, which
     /// is the honest fallback (see `crate::profile::context_window`).
     fn on_dial(&mut self, event: &EventEnvelope) {
+        // Profile text follows a live selection, not a restored historical dial:
+        // on startup the currently selected configuration is authoritative.
+        // Missing means an older/partial dial; explicit null clears the supplement.
+        if event.payload["channel"] == MODEL_CHANNEL {
+            if let Some(value) = event.payload.get("systemPromptSupplement") {
+                self.system_supplement = value
+                    .as_str()
+                    .filter(|text| !text.is_empty())
+                    .map(str::to_owned);
+            }
+        }
         let mut dials = dials::Dials::default();
         dials.observe(&event.payload);
         dials.apply(self);
@@ -1079,10 +1207,9 @@ impl ContextGate {
         Ok((rewritten, digested))
     }
 
-    /// Kick off a background condensation of the old segment, unless one is
-    /// already in flight or the segment is too small to be worth a call.
-    /// This turn is NOT delayed: it rides on the mechanical trim while the
-    /// condenser works behind it.
+    /// Prepare condensation of the old segment. Its recorded decision starts
+    /// the independent call; automatic callers wait for an accepted replacement.
+    /// Manual attempts use the same path without creating an ordinary request.
     fn maybe_condense(
         &mut self,
         trigger: CondenseTrigger<'_>,
@@ -1149,14 +1276,16 @@ impl ContextGate {
                 }
             }
         }
-        self.submission = Some(manual::Submission::new(trigger.cause(), trigger.position()));
+        self.submission = Some(manual::Submission::new(
+            trigger.cause(),
+            trigger.position(),
+            payload,
+        ));
+        // The recorded decision is a non-call causal bridge. The compactor
+        // must not look like a forwarding copy of the waiting ordinary call.
         ctx.emit(
             "decision",
             EventDraft::new(DECISION, &[trigger.cause()], decision).with_reason(&reason),
-        );
-        ctx.emit(
-            "condense",
-            EventDraft::new(ce::MODEL_CALL_STARTED, &[trigger.cause()], payload),
         );
         Ok(CondenseOutcome::Started)
     }

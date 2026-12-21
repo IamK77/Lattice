@@ -29,8 +29,11 @@ use crate::components::trust_policy;
 use crate::contracts::core_events as ce;
 use crate::contracts::event::EventEnvelope;
 
+pub mod activity;
+pub mod expert_panel;
 pub mod facts;
 pub mod history;
+pub mod pending;
 use crate::derived_pages as pages;
 pub mod peaks;
 mod transcript;
@@ -311,6 +314,8 @@ pub struct Live {
     pub kind: &'static str,
     /// The key the ledger names it by, e.g. "expert:1"
     pub key: String,
+    /// Shared display identity; never used as a replacement correlation key.
+    pub reference: Option<crate::background_aliases::Reference>,
     /// What it is, in the fewest words that identify it
     pub label: String,
     /// True for something that waits (a timer, a watch); false for something
@@ -336,7 +341,8 @@ pub struct Live {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum TranscriptBlock {
     Welcome,
-    /// Stable display-card ordinal, not a ledger event sequence.
+    /// Display-card ordinal, not a ledger event sequence. Frontends remap
+    /// existing positions when pending cards become visible before them.
     Entries(usize),
     Streaming,
 }
@@ -344,8 +350,41 @@ pub enum TranscriptBlock {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TranscriptPosition {
     pub block: TranscriptBlock,
+    /// Width-independent logical content line, never an expanded screen row.
     pub line: usize,
+    /// Byte position in that line's canonical rendered content. This is not
+    /// necessarily an offset into raw Markdown: table labels and cell values
+    /// have stable coordinates that exclude width-dependent padding.
     pub byte: usize,
+}
+
+/// A human choice, not an authorization grant or service decision.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AuthorizationChoice {
+    Once,
+    Flow,
+    Permanent,
+    #[default]
+    Refuse,
+}
+
+/// A pending question and its local, non-persistent presentation state.
+pub struct AuthorizationPrompt {
+    pub request: String,
+    pub description: String,
+    pub choices: Vec<AuthorizationChoice>,
+    pub selected: AuthorizationChoice,
+    pub detail_line: usize,
+}
+
+/// Data-only projection of the live flow-grant manager, not permission authority.
+#[derive(Default)]
+pub struct GrantPanel {
+    pub state: crate::components::operation_policy::GrantState,
+    pub selected: Option<String>,
+    pub confirming: Option<String>,
+    pub pending: Option<String>,
+    pub problem: Option<String>,
 }
 
 /// An app, a ledger replay, or a per-stream selector can feed the same draw.
@@ -440,16 +479,30 @@ pub trait View {
     /// the "thinking" line settling into "Done" after a reply lands. `None`
     /// before any turn completes (or while one is running). Defaults to `None`:
     /// a replay or a static view shows no such line.
-    /// An open authorization request awaiting the human's y/n (the trust
-    /// gate's card): the request event id. Default: none pending.
+    /// An open authorization request awaiting a human decision: its event id.
     fn pending_auth(&self) -> Option<&str> {
         None
     }
-    /// Lines the user has said that the model has NOT been shown yet — typed
-    /// while a question was already out, and riding along on the next one.
-    /// They are on the ledger (they were really said), so the transcript
-    /// carries them; this is the separate fact that they have not landed in
-    /// front of the model yet, which only a live view can know. Default: none.
+    fn grant_panel(&self) -> Option<&GrantPanel> {
+        None
+    }
+    /// Current live binding only. Historical permission never lights this indicator.
+    fn interface_permission(&self) -> bool {
+        false
+    }
+    /// Resolve the currently answerable question, never a newer transcript card.
+    fn authorization_prompt(&self) -> std::io::Result<Option<AuthorizationPrompt>> {
+        Ok(self.pending_auth().map(|request| AuthorizationPrompt {
+            request: request.to_owned(),
+            description: String::new(),
+            choices: vec![AuthorizationChoice::Once, AuthorizationChoice::Refuse],
+            selected: AuthorizationChoice::Refuse,
+            detail_line: 0,
+        }))
+    }
+    /// Recorded input not yet included in an ordinary model request.
+    /// Pending user messages appear here instead of in the transcript;
+    /// both live observation and recovery derive this from event identities.
     fn unseen(&self) -> &[String] {
         &[]
     }
@@ -576,6 +629,11 @@ pub trait View {
         None
     }
 
+    /// Frontend-owned expert management state, not conversation material.
+    fn expert_panel(&self) -> Option<expert_panel::Panel> {
+        None
+    }
+
     /// A deletion waiting to be confirmed, named so the question can say what
     /// it is about to destroy.
     fn confirm_delete(&self) -> Option<String> {
@@ -594,6 +652,14 @@ pub trait View {
     fn done_at(&self) -> Option<usize> {
         None
     }
+    /// Current turn measurements, distinct from the conversation usage totals.
+    fn turn_summary(&self) -> Option<activity::TurnSummary> {
+        None
+    }
+    /// Outcome shown in the terminal's existing end-of-turn status position.
+    fn turn_status(&self) -> &str {
+        "Done"
+    }
     /// How many turns have started — indexes the thinking/working phrase cast so
     /// each turn keeps one phrase for its duration. Defaults to 0.
     fn turn(&self) -> usize {
@@ -601,9 +667,38 @@ pub trait View {
     }
 }
 
+/// The live text channels replaced by actual assistant-authored cards.
+/// Other cards, including user input and tool updates, replace neither.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CommittedText {
+    pub thinking: bool,
+    pub reply: bool,
+}
+
+pub fn committed_text(event: &EventEnvelope) -> CommittedText {
+    match event.event_type.as_str() {
+        ce::OUTPUT_REPLY => CommittedText {
+            thinking: false,
+            reply: event.payload["text"]
+                .as_str()
+                .is_some_and(|text| !text.is_empty() || event.payload["cancelled"] != true),
+        },
+        ce::MODEL_CALL_COMPLETED if event.payload.get("purpose").is_none() => CommittedText {
+            thinking: !ce::reasoning_text(&event.payload).trim().is_empty(),
+            reply: event.payload["toolCalls"]
+                .as_array()
+                .is_some_and(|calls| !calls.is_empty())
+                && event.payload["text"]
+                    .as_str()
+                    .is_some_and(|text| !text.trim().is_empty()),
+        },
+        _ => CommittedText::default(),
+    }
+}
+
 /// Fold one ledger event into the transcript, returning true when it changed
-/// the view (so the caller can clear its live-streaming buffer). Pure: the only
-/// effect is on the `entries` it is handed.
+/// the view. `committed_text` identifies which live channels it replaces; a
+/// changed tool or user card replaces neither. Only `entries` is mutated.
 pub fn ingest(entries: &mut Vec<Entry>, event: &EventEnvelope) -> bool {
     match event.event_type.as_str() {
         ce::USER_MESSAGE => {
@@ -642,11 +737,14 @@ pub fn ingest(entries: &mut Vec<Entry>, event: &EventEnvelope) -> bool {
         }
         ce::OUTPUT_REPLY => {
             if let Some(text) = event.payload["text"].as_str() {
+                if !committed_text(event).reply {
+                    return false;
+                }
                 entries.push(Entry::Agent(text.to_string()));
                 return true;
             } else if event.payload["cancelled"] == true {
-                entries.push(Entry::Agent("[interrupted]".to_string()));
-                return true;
+                // Cancellation is a turn outcome, not assistant-authored text.
+                return false;
             } else if let Some(msg) = event.payload["error"]["message"].as_str() {
                 entries.push(Entry::Error(msg.to_string()));
                 return true;
@@ -658,32 +756,25 @@ pub fn ingest(entries: &mut Vec<Entry>, event: &EventEnvelope) -> bool {
             if event.payload.get("purpose").is_some() {
                 return false;
             }
-            let mut shown = false;
+            let channels = committed_text(event);
             let thinking = ce::reasoning_text(&event.payload);
-            if !thinking.trim().is_empty() {
+            if channels.thinking {
                 entries.push(Entry::Thinking(ThinkingCard {
                     call: event.id.clone(),
                     lines: thinking.lines().map(str::to_string).collect(),
                 }));
-                shown = true;
             }
             // What the agent SAID on the way to calling a tool. It is already
             // on the ledger and the model already reads it back — but only the
             // final answer of a turn becomes a reply event, so everything said
             // in between never reached the screen. The reader watched it
             // stream in and then watched it vanish when the tool card landed.
-            let mid_turn = event.payload["toolCalls"]
-                .as_array()
-                .is_some_and(|calls| !calls.is_empty());
-            if mid_turn {
-                if let Some(text) = event.payload["text"].as_str() {
-                    if !text.trim().is_empty() {
-                        entries.push(Entry::Agent(text.to_string()));
-                        shown = true;
-                    }
-                }
+            if channels.reply {
+                entries.push(Entry::Agent(
+                    event.payload["text"].as_str().unwrap().to_string(),
+                ));
             }
-            return shown;
+            return channels.thinking || channels.reply;
         }
         ce::TOOL_EXEC_STARTED => {
             // A gated assembly records one request twice — the loop's
@@ -755,8 +846,28 @@ pub fn ingest(entries: &mut Vec<Entry>, event: &EventEnvelope) -> bool {
                 }
             }
         }
-        t if t == trust_policy::AUTH_REQUESTED
-            || t == crate::components::browser_tools::AUTH_REQUESTED =>
+        t if t == crate::components::interface_permissions::STATE => {
+            // Successful state changes belong in the live status indicator,
+            // not in the conversation. The original events remain auditable.
+            if event.payload["accepted"] == false {
+                entries.push(Entry::Notice(format!(
+                    "Permission change refused: {}",
+                    event.payload["error"].as_str().unwrap_or("see ledger")
+                )));
+                return true;
+            }
+        }
+        t if t == crate::components::operation_policy::STATE && !event.causes.is_empty() => {
+            entries.push(Entry::Notice(format!(
+                "{} — /grants to inspect",
+                event.reason.as_deref().unwrap_or("Flow grants changed")
+            )));
+            return true;
+        }
+        t if t == crate::components::operation_policy::AUTH_REQUESTED
+            || t == trust_policy::AUTH_REQUESTED
+            || t == crate::components::browser_tools::AUTH_REQUESTED
+            || t == crate::components::expert_definitions::AUTH_REQUESTED =>
         {
             entries.push(Entry::Approval(approval_text(&event.payload)));
             return true;
@@ -881,8 +992,42 @@ fn tool_output(payload: &Value) -> Vec<String> {
 /// it declared) — a source URL with no idea what it may then do is not a
 /// question anybody can answer well.
 fn approval_text(payload: &Value) -> String {
+    format!(
+        "{}\n    y = allow · n = refuse",
+        authorization_description(payload)
+    )
+}
+
+/// Request details without a frontend-specific keyboard hint.
+pub fn authorization_description(payload: &Value) -> String {
     let tool = payload["tool"].as_str().unwrap_or("something");
     let summary = payload["summary"].as_str().unwrap_or_default();
+    if let Some(grants) = payload["grants"].as_array() {
+        let mut details = format!("Approve {tool} operation\n    {summary}");
+        if grants.is_empty() {
+            details.push_str("\n    This configured rule requires approval each time.");
+        } else {
+            details.push_str("\n    Proposed flow grant (survives reopening):");
+            for grant in grants {
+                match grant["kind"].as_str() {
+                    Some("command_prefix") => details.push_str(&format!(
+                        "\n    {} argv prefix: {}",
+                        grant["tool"].as_str().unwrap_or(tool),
+                        grant["prefix"]
+                    )),
+                    Some("exact_arguments") => {
+                        details.push_str("\n    Exact arguments of this request only")
+                    }
+                    _ => details.push_str(&format!("\n    {grant}")),
+                }
+            }
+            details.push_str("\n    Prefixes do not restrict trailing arguments, directory, remote identity, or executable contents.");
+        }
+        return details;
+    }
+    if payload["confirmation"] == "expert-delete" {
+        return format!("Confirm expert deletion\n    {summary}");
+    }
     // The summary usually reads "tool: subject"; the tool is named already
     let subject = summary
         .strip_prefix(tool)
@@ -914,7 +1059,6 @@ fn approval_text(payload: &Value) -> String {
     if !powers.is_empty() {
         what.push_str(&format!("\n    once in, it may {}", powers.join(", ")));
     }
-    what.push_str("\n    y = allow · n = refuse");
     what
 }
 
@@ -1018,6 +1162,34 @@ mod tests {
                 .all(|e| !matches!(e, Entry::Tool(c) if c.status == ToolStatus::Running)),
             "nothing keeps spinning after the completion"
         );
+    }
+
+    #[test]
+    fn operation_details_show_the_proposed_scope_and_its_limits() {
+        let details =
+            authorization_description(&json!({"tool":"Run", "summary":"git push origin main",
+            "grants":[{"kind":"command_prefix","tool":"Run","prefix":["git","push","origin"]}]}));
+        assert!(details.contains("[\"git\",\"push\",\"origin\"]"));
+        assert!(details.contains("survives reopening"));
+        assert!(details.contains("do not restrict trailing arguments"));
+        assert!(!details.contains("admit new"));
+        let forced = authorization_description(&json!({"tool":"Run","grants":[]}));
+        assert!(forced.contains("requires approval each time"));
+        assert!(!forced.contains("Proposed flow grant"));
+    }
+
+    #[test]
+    fn operation_questions_are_visible_as_approval_cards() {
+        let mut entries = Vec::new();
+        let question = ev(
+            crate::components::operation_policy::AUTH_REQUESTED,
+            json!({"tool":"Run","summary":"Execute git push origin main","grants":[]}),
+        );
+        assert!(ingest(&mut entries, &question));
+        assert!(
+            matches!(entries.first(), Some(Entry::Approval(text)) if text.contains("git push origin main"))
+        );
+        assert!(crate::session::render_line(&question).is_some());
     }
 
     #[test]
