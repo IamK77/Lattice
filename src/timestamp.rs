@@ -9,10 +9,13 @@
 //!   digits, whichever is the shortest exact one, such as
 //!   `2026-12-21T08:30:05.123456+00:00`. A few side records use it.
 //!
-//! Reading accepts RFC 3339 with any offset, so records written by older
-//! versions or edited by hand remain readable. It also accepts the more lenient
-//! forms jiff parses, such as ISO 8601 basic format and RFC 9557 `[...]`
-//! annotations.
+//! Reading accepts RFC 3339 with any offset, so every timestamp older versions
+//! wrote remains readable. It also accepts the more lenient forms jiff parses,
+//! such as ISO 8601 basic format and RFC 9557 `[...]` annotations. Three
+//! hand-written RFC 3339 forms read differently from the chrono-based versions:
+//! a leap second (`:60`) reads as second 59 instead of the next second, more
+//! than nine fractional digits are rejected instead of truncated, and instants
+//! after jiff's maximum (late on 9999-12-30 UTC) are rejected.
 
 use jiff::fmt::temporal::DateTimePrinter;
 use jiff::tz::Offset;
@@ -54,7 +57,8 @@ pub fn rfc3339(time: Timestamp) -> String {
 }
 
 /// Parse an RFC 3339 timestamp with any offset, or a more lenient form that
-/// jiff accepts.
+/// jiff accepts. See the module docs for the forms that read differently from
+/// chrono.
 pub fn parse(text: &str) -> Option<Timestamp> {
     text.parse().ok()
 }
