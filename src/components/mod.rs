@@ -19,6 +19,8 @@ pub mod expert_definitions;
 pub mod expert_ui;
 pub mod fs_tools;
 pub mod fs_watch;
+pub mod interactions_model;
+pub mod interactions_wire;
 pub mod interface_permissions;
 pub mod media_document;
 pub mod minimal_loop;

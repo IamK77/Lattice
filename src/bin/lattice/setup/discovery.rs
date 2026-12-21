@@ -31,6 +31,11 @@ pub(super) fn endpoint(spec: &Value) -> Result<(reqwest::Url, bool), String> {
             native,
         ));
     }
+    // Google's native list uses another key header and shape; only the
+    // preset's OpenAI-format catalog is integrated.
+    if spec["adapter"] == "interactions" {
+        return Err("this endpoint requires manual model entry".into());
+    }
     // Unknown custom endpoints retain the selected dialect's discovery convention.
     let anthropic = spec["adapter"] == "anthropic";
     let url = reqwest::Url::parse(&format!(
@@ -39,6 +44,15 @@ pub(super) fn endpoint(spec: &Value) -> Result<(reqwest::Url, bool), String> {
     ))
     .map_err(|_| "invalid model-list endpoint")?;
     Ok((url, anthropic))
+}
+
+/// Interactions takes bare identifiers, as Google's examples show; a listed
+/// `models/` resource prefix is not part of the name it expects.
+pub(super) fn generation_id(spec: &Value, id: String) -> String {
+    match id.strip_prefix("models/") {
+        Some(bare) if spec["adapter"] == "interactions" && valid_id(bare) => bare.to_owned(),
+        _ => id,
+    }
 }
 
 pub(super) fn key(spec: &Value) -> Result<String, String> {
@@ -179,7 +193,8 @@ pub(super) async fn fetch(spec: &Value, key: &str) -> Result<Vec<Model>, String>
         }
         let page: Value = serde_json::from_slice(&bytes)
             .map_err(|_| "model-list endpoint returned invalid JSON")?;
-        for model in parse_page(&page, anthropic)? {
+        for mut model in parse_page(&page, anthropic)? {
+            model.id = generation_id(spec, model.id);
             if ids.insert(model.id.clone()) {
                 models.push(model);
             }

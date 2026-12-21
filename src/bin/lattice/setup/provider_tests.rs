@@ -20,7 +20,7 @@ fn documented_protocols_and_lattice_defaults_are_pinned_per_service() {
         &["responses,openai"],
         &["anthropic,openai"],
         &["openai,anthropic,responses"],
-        &["openai"],
+        &["interactions,openai"],
         &[
             "openai,anthropic,responses",
             "openai,anthropic,responses",

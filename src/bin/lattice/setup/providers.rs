@@ -16,6 +16,7 @@ impl Route {
         match self.adapter {
             "anthropic" => "Anthropic Messages",
             "responses" => "OpenAI Responses",
+            "interactions" => "Google Interactions",
             _ => "OpenAI Chat Completions",
         }
     }
@@ -136,11 +137,20 @@ pub(super) const PROVIDERS: &[Provider] = &[
         services: &[Service {
             en: "Gemini Developer API",
             zh: "Gemini 开发者 API",
-            routes: &[route(
-                "openai",
-                "https://generativelanguage.googleapis.com/v1beta/openai",
-                Some("https://generativelanguage.googleapis.com/v1beta/openai/models"),
-            )],
+            // Model listing stays on the documented OpenAI-format catalog,
+            // which accepts the same key; generation uses the native route.
+            routes: &[
+                route(
+                    "interactions",
+                    "https://generativelanguage.googleapis.com/v1beta",
+                    Some("https://generativelanguage.googleapis.com/v1beta/openai/models"),
+                ),
+                route(
+                    "openai",
+                    "https://generativelanguage.googleapis.com/v1beta/openai",
+                    Some("https://generativelanguage.googleapis.com/v1beta/openai/models"),
+                ),
+            ],
         }],
     },
     Provider {

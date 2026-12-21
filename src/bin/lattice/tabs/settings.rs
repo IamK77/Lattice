@@ -138,13 +138,19 @@ impl Settings {
                         .or(config["model"].as_str())
                         .unwrap_or_default()
                         .into(),
-                    adapter: ["scripted", "anthropic", "openai", "responses"]
-                        .into_iter()
-                        .find(|adapter| {
-                            Some(preset::brain_name(adapter)) == event.payload["to"].as_str()
-                        })
-                        .ok_or("Recorded side adapter is not supported")?
-                        .into(),
+                    adapter: [
+                        "scripted",
+                        "anthropic",
+                        "openai",
+                        "responses",
+                        "interactions",
+                    ]
+                    .into_iter()
+                    .find(|adapter| {
+                        Some(preset::brain_name(adapter)) == event.payload["to"].as_str()
+                    })
+                    .ok_or("Recorded side adapter is not supported")?
+                    .into(),
                     model: config["model"]
                         .as_str()
                         .ok_or("Recorded model has no name")?

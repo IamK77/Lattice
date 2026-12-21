@@ -65,7 +65,7 @@ Start with the included setup. Customize one thing at a time.
 
 ### Configure existing capabilities
 
-- **Your model:** connect Chat Completions, Responses, or Anthropic Messages endpoints and switch configured models with `/model`. See [model configuration](docs/guides/model-configuration.md).
+- **Your model:** connect Chat Completions, Responses, Anthropic Messages, or Google Interactions endpoints and switch configured models with `/model`. See [model configuration](docs/guides/model-configuration.md).
 - **Your project:** add conventions and testing instructions to your project's `AGENTS.md` or `CLAUDE.md`. Lattice reads project rules at startup; start a new session after changing them. See [project customization](docs/guides/getting-started.md#5-add-your-project-conventions).
 - **Optional integrations:** check the [tools and client guides](docs/README.md#configure-and-customize) for their prerequisites and permissions.
 

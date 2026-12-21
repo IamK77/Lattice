@@ -94,6 +94,7 @@ mkdir -p "$HOME/.lattice"
 | `openai` | Chat Completions |
 | `responses` | Responses |
 | `anthropic` | Anthropic Messages |
+| `interactions` | Google Interactions |
 
 其他字段见[模型配置字段](../../schemas/model_catalog.json)与[型号资料字段](../../schemas/model_profile.json)。
 

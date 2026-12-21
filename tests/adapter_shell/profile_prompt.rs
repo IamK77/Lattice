@@ -175,6 +175,9 @@ fn wire_system(adapter: &str, request: &Value) -> String {
     if adapter == "responses" {
         return request["instructions"].as_str().unwrap().to_owned();
     }
+    if adapter == "interactions" {
+        return request["system_instruction"].as_str().unwrap().to_owned();
+    }
     let value = if adapter == "anthropic" {
         &request["system"]
     } else {

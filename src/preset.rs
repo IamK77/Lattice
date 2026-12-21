@@ -13,10 +13,10 @@ use std::path::PathBuf;
 use serde_json::{json, Value};
 
 use crate::components::{
-    anthropic_model, context_gate, environment, fs_tools, fs_watch, minimal_loop, net_tools,
-    openai_model, project_rules, responses_model, scripted_model, search_tools, shell_tools,
-    silent_ui, skill_library, subagent, timer_tools, tool_catalog, trust_policy, web_search,
-    workshop_sink,
+    anthropic_model, context_gate, environment, fs_tools, fs_watch, interactions_model,
+    minimal_loop, net_tools, openai_model, project_rules, responses_model, scripted_model,
+    search_tools, shell_tools, silent_ui, skill_library, subagent, timer_tools, tool_catalog,
+    trust_policy, web_search, workshop_sink,
 };
 use crate::{AssemblyManifest, ComponentInstance, ComponentManifest, Factory, Wire};
 
@@ -116,7 +116,9 @@ impl PresetConfig {
         }
         let dialect = std::env::var("LATTICE_ADAPTER").unwrap_or_else(|_| "openai".into());
         let anthropic = dialect == "anthropic";
-        let responses = dialect == "responses";
+        // Neither borrows DeepSeek's address or model: its key header would
+        // otherwise be sent to a provider the user never named.
+        let responses = dialect == "responses" || dialect == "interactions";
         let base_url = std::env::var("LATTICE_BASE_URL").unwrap_or_else(|_| {
             if responses {
                 String::new()
@@ -492,11 +494,18 @@ pub fn main_model_config(entry: &crate::models::Entry, thinking: Option<&Value>)
 pub fn condenser_config(entry: &crate::models::Entry) -> Value {
     let native =
         crate::components::model_compat::native_compaction(&entry.adapter, &entry.base_url);
+    // Interactions counts thinking against the output limit and cannot turn
+    // it off, so a 1024-token budget could end in thought before any summary.
+    let max_tokens = if entry.adapter == "interactions" {
+        8192
+    } else {
+        1024
+    };
     json!({
         "model": entry.model,
         "baseUrl": entry.base_url,
         "apiKeyEnv": entry.key_env,
-        "maxTokens": 1024,
+        "maxTokens": max_tokens,
         "compactionProtocol": if native { json!("trigger") } else { Value::Null },
         "system": if native { Value::Null } else { json!(CONDENSER_SYSTEM) },
         // Same component as the main brain, so it carries the same fragment —
@@ -513,6 +522,7 @@ pub fn adapter_of(component: &str) -> &'static str {
         c if c == scripted_model::NAME => "scripted",
         c if c == anthropic_model::NAME => "anthropic",
         c if c == responses_model::NAME => "responses",
+        c if c == interactions_model::NAME => "interactions",
         _ => "openai",
     }
 }
@@ -522,6 +532,7 @@ pub fn brain_name(adapter: &str) -> &'static str {
         "scripted" => scripted_model::NAME,
         "anthropic" => anthropic_model::NAME,
         "responses" => responses_model::NAME,
+        "interactions" => interactions_model::NAME,
         _ => openai_model::NAME,
     }
 }
@@ -561,11 +572,22 @@ pub fn assembly_document(cfg: &PresetConfig) -> Result<Value, String> {
 }
 
 fn validate_model_endpoint(adapter: &str, model: &str, base_url: &str) -> Result<(), String> {
-    if !["openai", "anthropic", "responses", "scripted"].contains(&adapter) {
+    if ![
+        "openai",
+        "anthropic",
+        "responses",
+        "interactions",
+        "scripted",
+    ]
+    .contains(&adapter)
+    {
         return Err(format!("unknown model adapter: {adapter}"));
     }
     if adapter == "responses" && (model.trim().is_empty() || base_url.trim().is_empty()) {
         return Err("Responses requires an explicit model and base URL".into());
+    }
+    if adapter == "interactions" && (model.trim().is_empty() || base_url.trim().is_empty()) {
+        return Err("Interactions requires an explicit model and base URL".into());
     }
     Ok(())
 }
@@ -589,6 +611,7 @@ pub(crate) fn builtin_implementations(
         // in a map.
         (openai_model::NAME, openai_model::manifest()),
         (responses_model::NAME, responses_model::manifest()),
+        (interactions_model::NAME, interactions_model::manifest()),
         (anthropic_model::NAME, anthropic_model::manifest()),
         (scripted_model::NAME, scripted_model::manifest()),
         (fs_tools::READER, fs_tools::reader_manifest()),
@@ -675,6 +698,10 @@ pub(crate) fn builtin_implementations(
     factories.insert(
         responses_model::NAME.to_string(),
         Box::new(|c| Box::new(responses_model::ResponsesModel::from_config(c))),
+    );
+    factories.insert(
+        interactions_model::NAME.to_string(),
+        Box::new(|c| Box::new(interactions_model::InteractionsModel::from_config(c))),
     );
     factories.insert(
         environment::NAME.to_string(),

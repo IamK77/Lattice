@@ -226,3 +226,25 @@ fn response_size_and_nonadvancing_cursors_are_rejected() {
         2
     );
 }
+
+#[test]
+fn interactions_lists_only_through_the_preset_catalog_with_bare_names() {
+    let preset = json!({"adapter":"interactions","baseUrl":"https://generativelanguage.googleapis.com/v1beta"});
+    let (url, native) = endpoint(&preset).unwrap();
+    assert_eq!(
+        url.as_str(),
+        "https://generativelanguage.googleapis.com/v1beta/openai/models"
+    );
+    assert!(!native);
+    let custom =
+        json!({"adapter":"interactions","baseUrl":"https://gateway.example.invalid/v1beta"});
+    assert!(endpoint(&custom).unwrap_err().contains("manual"));
+    assert_eq!(generation_id(&preset, "models/gemini-x".into()), "gemini-x");
+    assert_eq!(generation_id(&preset, "gemini-x".into()), "gemini-x");
+    assert_eq!(generation_id(&preset, "models/".into()), "models/");
+    let chat = json!({"adapter":"openai"});
+    assert_eq!(
+        generation_id(&chat, "models/gemini-x".into()),
+        "models/gemini-x"
+    );
+}

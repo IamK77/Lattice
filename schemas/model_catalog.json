@@ -22,11 +22,12 @@
         "properties": {
           "adapter": {
             "type": "string",
-            "description": "Model dialect: openai for Chat Completions, responses for Responses, anthropic for Messages, or scripted for offline scripts. The bundled catalog loader accepts these short names.",
+            "description": "Model dialect: openai for Chat Completions, responses for Responses, anthropic for Messages, interactions for Google Interactions, or scripted for offline scripts. The bundled catalog loader accepts these short names.",
             "examples": [
               "openai",
               "anthropic",
-              "responses"
+              "responses",
+              "interactions"
             ]
           },
           "model": {

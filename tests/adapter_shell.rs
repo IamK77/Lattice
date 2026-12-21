@@ -267,6 +267,11 @@ fn transport_candidates() -> Vec<Candidate> {
         manifest: responses_model::manifest(),
         factory: Box::new(|c| Box::new(responses_model::ResponsesModel::from_config(c))),
     });
+    use lattice::components::interactions_model;
+    candidates.push(Candidate {
+        manifest: interactions_model::manifest(),
+        factory: Box::new(|c| Box::new(interactions_model::InteractionsModel::from_config(c))),
+    });
     candidates
 }
 
@@ -277,6 +282,18 @@ fn happy_sse(adapter: &str) -> &'static str {
             "data: ",
             r#"{"type":"response.completed","response":{"status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"ok"}]}]}}"#,
             "\n\n"
+        )
+    } else if adapter == lattice::components::interactions_model::NAME {
+        concat!(
+            "event: step.start\ndata: ",
+            r#"{"event_type":"step.start","index":0,"step":{"type":"model_output"}}"#,
+            "\n\nevent: step.delta\ndata: ",
+            r#"{"event_type":"step.delta","index":0,"delta":{"type":"text","text":"ok"}}"#,
+            "\n\nevent: step.stop\ndata: ",
+            r#"{"event_type":"step.stop","index":0}"#,
+            "\n\nevent: interaction.completed\ndata: ",
+            r#"{"event_type":"interaction.completed","interaction":{"status":"completed","usage":{"total_input_tokens":3,"total_output_tokens":1}}}"#,
+            "\n\nevent: done\ndata: [DONE]\n\n"
         )
     } else if adapter == openai_model::NAME {
         "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"},\"finish_reason\":null}]}\n\ndata: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: {\"choices\":[],\"usage\":{\"prompt_tokens\":3,\"completion_tokens\":1}}\n\ndata: [DONE]\n\n"
@@ -679,6 +696,65 @@ fn responses_cancel_and_transport_failures_never_execute_tools() {
         Canned::CutMidStream("data: {"),
         Canned::Sse("data: [DONE]\n\n"),
         Canned::Sse("data: not-json\n\n"),
+    ] {
+        let (url, hits, _) = fake_api(vec![response]);
+        let payload = run_call(candidate(), &url, None);
+        assert_eq!(payload["status"], "error", "{payload}");
+        assert!(payload["toolCalls"].as_array().is_none_or(Vec::is_empty));
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+    }
+    let (tx, rx) = mpsc::channel();
+    let (url, _, _) = fake_api(vec![Canned::Hang(tx)]);
+    let payload = run_call(candidate(), &url, Some(rx));
+    assert_eq!(payload["status"], "cancelled", "{payload}");
+}
+
+#[test]
+fn interactions_failures_and_unfinished_calls_never_execute_tools() {
+    use lattice::components::interactions_model;
+    ensure_key();
+    let candidate = || Candidate {
+        manifest: interactions_model::manifest(),
+        factory: Box::new(|c| Box::new(interactions_model::InteractionsModel::from_config(c))),
+    };
+    let call = concat!(
+        "data: {\"event_type\":\"step.start\",\"index\":0,\"step\":{\"type\":\"function_call\",\"id\":\"c\",\"name\":\"Run\",\"arguments\":{}}}\n\n",
+        "data: {\"event_type\":\"step.delta\",\"index\":0,\"delta\":{\"type\":\"arguments_delta\",\"arguments\":\"{}\"}}\n\n",
+    );
+    let failed: &'static str = Box::leak(
+        format!("{call}data: {{\"event_type\":\"step.stop\",\"index\":0}}\n\ndata: {{\"event_type\":\"interaction.completed\",\"interaction\":{{\"status\":\"failed\"}}}}\n\n")
+            .into_boxed_str(),
+    );
+    let errored: &'static str = Box::leak(
+        format!("{call}data: {{\"event_type\":\"error\",\"error\":{{\"code\":\"gateway_timeout\",\"message\":\"m\"}}}}\n\n")
+            .into_boxed_str(),
+    );
+    let unstopped: &'static str = Box::leak(
+        format!("{call}data: {{\"event_type\":\"interaction.completed\",\"interaction\":{{\"status\":\"requires_action\"}}}}\n\n")
+            .into_boxed_str(),
+    );
+    let restarted: &'static str = Box::leak(
+        format!("{call}data: {{\"event_type\":\"step.stop\",\"index\":0}}\n\ndata: {{\"event_type\":\"step.start\",\"index\":0,\"step\":{{\"type\":\"function_call\",\"id\":\"d\",\"name\":\"Run\",\"arguments\":{{}}}}}}\n\ndata: {{\"event_type\":\"interaction.completed\",\"interaction\":{{\"status\":\"requires_action\"}}}}\n\n")
+            .into_boxed_str(),
+    );
+    // Steps echoed in the terminal event never stood the start/stop checks,
+    // so they cannot add a call the stream did not finish.
+    let echoed = "data: {\"event_type\":\"interaction.completed\",\"interaction\":{\"status\":\"requires_action\",\"steps\":[{\"type\":\"function_call\",\"id\":\"c\",\"name\":\"Run\",\"arguments\":{}}]}}\n\n";
+    let (url, _, _) = fake_api(vec![Canned::Sse(echoed)]);
+    let payload = run_call(candidate(), &url, None);
+    assert!(
+        payload["toolCalls"].as_array().is_none_or(Vec::is_empty),
+        "{payload}"
+    );
+    for response in [
+        Canned::Status(400),
+        Canned::CutMidStream("data: {"),
+        Canned::Sse(call),
+        Canned::Sse("data: [DONE]\n\n"),
+        Canned::Sse(failed),
+        Canned::Sse(errored),
+        Canned::Sse(unstopped),
+        Canned::Sse(restarted),
     ] {
         let (url, hits, _) = fake_api(vec![response]);
         let payload = run_call(candidate(), &url, None);

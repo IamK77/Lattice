@@ -120,6 +120,8 @@ async fn send(entry: &Entry, key: &str) -> Result<(), String> {
         .map_err(|_| "cannot initialize the HTTP client")?;
     let request = if entry.adapter == "anthropic" {
         lattice::components::model_compat::messages_auth(client.post(&url), &url, key)
+    } else if entry.adapter == "interactions" {
+        client.post(url).header("x-goog-api-key", key)
     } else {
         client.post(url).bearer_auth(key)
     };
@@ -181,6 +183,13 @@ fn request(entry: &Entry) -> Result<(String, Value), String> {
             lattice::components::model_compat::responses_request(base, &mut body, &[], false);
             (format!("{base}/responses"), body)
         }
+        // Thinking counts against this budget, so it is larger than the
+        // other probes'; the request is still a single short reply.
+        "interactions" => (
+            format!("{base}/interactions"),
+            json!({"model":entry.model,"input":"Reply with OK.","stream":false,"store":false,
+                "generation_config":{"max_output_tokens":1024}}),
+        ),
         "anthropic" => (
             lattice::components::model_compat::messages_url(base),
             json!({"model":entry.model,"messages":message,"max_tokens":32,"stream":false}),
@@ -219,6 +228,19 @@ fn valid_response(adapter: &str, value: &Value) -> bool {
                                 parts
                                     .iter()
                                     .any(|p| p["type"] == "output_text" && text(&p["text"]))
+                            })
+                    })
+                })
+        }
+        "interactions" => {
+            value["status"] == "completed"
+                && value["steps"].as_array().is_some_and(|steps| {
+                    steps.iter().any(|step| {
+                        step["type"] == "model_output"
+                            && step["content"].as_array().is_some_and(|parts| {
+                                parts
+                                    .iter()
+                                    .any(|p| p["type"] == "text" && text(&p["text"]))
                             })
                     })
                 })

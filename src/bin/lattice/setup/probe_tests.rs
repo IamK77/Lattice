@@ -162,3 +162,88 @@ fn failed_http_test_sends_once_and_journals_no_credential_or_response_body() {
     assert_eq!(records[0]["attempt"], records[1]["attempt"]);
     assert_eq!(records[1]["ok"], false);
 }
+
+#[test]
+fn interactions_probe_is_stateless_and_requires_completed_model_text() {
+    let mut e = entry("https://example.invalid/v1beta/".into());
+    e.adapter = "interactions".into();
+    let (url, body) = request(&e).unwrap();
+    assert_eq!(url, "https://example.invalid/v1beta/interactions");
+    assert_eq!(body["store"], false);
+    assert_eq!(body["stream"], false);
+    assert!(body.get("tools").is_none());
+    let mut reply = json!({"status":"completed","steps":[
+        {"type":"thought","signature":"sig"},
+        {"type":"model_output","content":[{"type":"text","text":"OK"}]}]});
+    assert!(valid_response("interactions", &reply));
+    reply["status"] = json!("incomplete");
+    assert!(!valid_response("interactions", &reply));
+    reply["status"] = json!("completed");
+    reply["steps"] = json!([{"type":"thought","signature":"sig"}]);
+    assert!(!valid_response("interactions", &reply));
+    // The legacy `outputs` field is not a completed answer.
+    assert!(!valid_response(
+        "interactions",
+        &json!({"status":"completed","outputs":[{"type":"text","text":"OK"}]})
+    ));
+}
+
+#[test]
+fn interactions_http_probe_authenticates_with_the_google_key_header() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut bytes = Vec::new();
+        let mut buffer = [0; 4096];
+        let request = loop {
+            let n = stream.read(&mut buffer).unwrap();
+            assert!(n > 0);
+            bytes.extend_from_slice(&buffer[..n]);
+            let text = String::from_utf8_lossy(&bytes).to_string();
+            if let Some(header_end) = text.find("\r\n\r\n") {
+                let length: usize = text[..header_end]
+                    .lines()
+                    .find_map(|line| {
+                        line.to_ascii_lowercase()
+                            .strip_prefix("content-length: ")
+                            .map(str::to_owned)
+                    })
+                    .unwrap()
+                    .parse()
+                    .unwrap();
+                if bytes.len() >= header_end + 4 + length {
+                    break text;
+                }
+            }
+        };
+        let body = r#"{"status":"completed","steps":[{"type":"model_output","content":[{"type":"text","text":"OK"}]}]}"#;
+        write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        )
+        .unwrap();
+        request
+    });
+    let dir = tempfile::tempdir().unwrap();
+    std::env::set_var(
+        "LATTICE_SYNTHETIC_INTERACTIONS_KEY",
+        "SYNTHETIC_GOOGLE_SECRET",
+    );
+    let mut e = entry(format!("http://{address}/v1beta"));
+    e.adapter = "interactions".into();
+    e.key_env = "LATTICE_SYNTHETIC_INTERACTIONS_KEY".into();
+    HttpTest::new(dir.path().join("setup-tests"))
+        .test(&e)
+        .unwrap();
+    let request = server.join().unwrap();
+    let lower = request.to_ascii_lowercase();
+    assert!(lower.starts_with("post /v1beta/interactions http/1.1\r\n"));
+    assert!(lower.contains("x-goog-api-key: synthetic_google_secret\r\n"));
+    assert!(!lower.contains("authorization:"));
+}

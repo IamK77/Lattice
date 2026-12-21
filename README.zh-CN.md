@@ -65,7 +65,7 @@ cargo build --locked --release --bin lattice
 
 ### 配置现有功能
 
-- **你的模型：** 接入 Chat Completions、Responses 或 Anthropic Messages 端点，用 `/model` 切换已配置的模型，见[模型配置](docs/guides/model-configuration.zh-CN.md)。
+- **你的模型：** 接入 Chat Completions、Responses、Anthropic Messages 或 Google Interactions 端点，用 `/model` 切换已配置的模型，见[模型配置](docs/guides/model-configuration.zh-CN.md)。
 - **你的项目：** 在项目的 `AGENTS.md` 或 `CLAUDE.md` 中写下约定与测试要求。Lattice 在启动时读取项目规则；修改后需要启动新会话，见[项目定制](docs/guides/getting-started.zh-CN.md#5-加入项目约定)。
 - **可选集成：** 使用前查看[工具和客户端指南](docs/README.zh-CN.md#配置与定制)中的依赖与权限。
 
