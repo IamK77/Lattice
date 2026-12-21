@@ -185,6 +185,43 @@ fn main_is_the_only_long_lived_branch() {
 }
 
 #[test]
+fn msrv_job_uses_the_declared_rust_version() {
+    let declared = include_str!("../Cargo.toml")
+        .lines()
+        .find_map(|line| line.strip_prefix("rust-version = \""))
+        .and_then(|rest| rest.strip_suffix('"'))
+        .expect("Cargo.toml declares rust-version");
+    assert_eq!(
+        declared.split('.').count(),
+        2,
+        "rust-version is major.minor"
+    );
+    let ci: Value = serde_saphyr::from_str(include_str!("../.github/workflows/ci.yml")).unwrap();
+    let steps = ci["jobs"]["msrv"]["steps"].as_array().unwrap();
+    let read = steps
+        .iter()
+        .position(|step| step["id"] == "msrv")
+        .expect("msrv job reads Cargo.toml");
+    assert!(steps[read]["run"]
+        .as_str()
+        .unwrap()
+        .contains("rust-version"));
+    let toolchain = steps
+        .iter()
+        .position(|step| {
+            step["uses"]
+                .as_str()
+                .is_some_and(|action| action.starts_with("dtolnay/rust-toolchain@"))
+        })
+        .unwrap();
+    assert!(read < toolchain);
+    assert_eq!(
+        steps[toolchain]["with"]["toolchain"],
+        "${{ steps.msrv.outputs.version }}"
+    );
+}
+
+#[test]
 fn frontend_lock_is_complete_and_matches_the_private_package() {
     let package: Value = serde_json::from_str(include_str!("../clients/ink/package.json")).unwrap();
     let lock: Value =

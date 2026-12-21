@@ -8,7 +8,7 @@
 
 - Linux：格式、无警告的 Clippy、Rust 测试套件与 heartbeat 示例。
 - macOS ARM64：程序入口、版本、社区资料及契约检查，以及关闭默认功能后的库构建。不表示每个外部集成都测过 macOS。
-- Rust 兼容性：单独检查声明的最低工具链，主要 Rust 检查另外运行当前稳定版。
+- Rust 兼容性：单独检查 `Cargo.toml` 声明的最低工具链（[规则](versioning.zh-CN.md)），主要 Rust 检查另外运行当前稳定版。
 - 前端：从已提交的锁文件执行 `npm ci --ignore-scripts`，运行 Node 测试，并以脚本模型做真实客户端与后台进程的跨语言冒烟，不使用付费模型凭证。
 - Rust 依赖：cargo-deny 检查锁定依赖图的已知通告、可接受许可证及来源，拒绝未知注册源和 Git 源。明确设置 `unsound = "all"`、`unmaintained = "all"`，覆盖间接依赖；启用全部 Cargo 功能并不会扩大这两类通告的检查范围。
 - 前端生产依赖：npm audit 拒绝高危和严重问题，较低级别仍会显示在输出里；不承诺零风险。

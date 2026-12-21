@@ -6,6 +6,17 @@ use the same version in the package manifest, lockfile package entry, tag
 package metadata is synchronized when preparing a release; it is not published
 to npm.
 
+## Minimum Rust version
+
+`rust-version` in `Cargo.toml` declares the oldest supported Rust toolchain, and
+the CI `msrv` job reads it from there. The policy is the latest stable Rust
+release minus two minor versions: when 1.100 is the latest stable, the floor is
+1.98. Before preparing each release, raise the floor through an ordinary PR if
+it has fallen behind; it need not move between releases. Source builds need the
+new floor, so note it under `## [Unreleased]` in `CHANGELOG.md`. A dependency
+update that needs a newer toolchain may raise the floor in the same PR, up to the
+policy value; an update that needs more waits.
+
 ## Build identity
 
 - An ordinary build reports `vX.Y.Z-dev+g<commit>` when Git metadata is available.

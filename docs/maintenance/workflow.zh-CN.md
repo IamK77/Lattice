@@ -56,9 +56,10 @@ gh pr create --base main
 
 什么时候发布由维护者决定，把发布 PR 合入 `main` 才确认本次发布；准备候选不等于发布。版本以 `Cargo.toml` 为正本，重要变更记录在 [CHANGELOG.md](../../CHANGELOG.md)。检查通过本身不构成发布授权。
 
-1. 在 `main` 上运行 **Prepare release**。它按上次发布以来的提交算出下一个版本，创建或更新 `release/next` 的 PR，改版本号和变更记录。
-2. 合并前 `main` 又有新提交时，再运行一次 **Prepare release** 刷新候选。
-3. 检查通过且发布范围得到确认后，合并发布 PR。**Release** 工作流对这个合并提交构建、签名、打标签并发布。
+1. 最低 Rust 版本落后时，先用普通 PR 抬上去（见[版本与变更记录](versioning.zh-CN.md)）。
+2. 在 `main` 上运行 **Prepare release**。它按上次发布以来的提交算出下一个版本，创建或更新 `release/next` 的 PR，改版本号和变更记录。
+3. 合并前 `main` 又有新提交时，再运行一次 **Prepare release** 刷新候选。
+4. 检查通过且发布范围得到确认后，合并发布 PR。**Release** 工作流对这个合并提交构建、签名、打标签并发布。
 
 紧急修复走同一条路：`fix/` PR 合进 `main`，再发布。没有第二条线需要同步。详见[候选准备](release-preparation.zh-CN.md)和[发布与恢复](release-publication.zh-CN.md)。
 

@@ -56,9 +56,10 @@ GitHub branch protection and merge settings live on GitHub, not in a clone. A fo
 
 The maintainer decides when to release and approves it by merging the release PR into `main`; preparation alone is not publication. `Cargo.toml` owns the version and [CHANGELOG.md](../../CHANGELOG.md) records notable changes. Never publish merely because checks passed.
 
-1. Run **Prepare release** on `main`. It computes the next version from the commits since the last release and opens or refreshes the `release/next` PR, which changes the version and Changelog.
-2. If `main` advances before you merge, run **Prepare release** again to refresh the candidate.
-3. After all checks pass and the release scope is approved, merge the release PR. The **Release** workflow builds, signs, tags, and publishes that exact merge commit.
+1. Raise the minimum Rust version if it has fallen behind (see [versioning](versioning.md)), through an ordinary PR.
+2. Run **Prepare release** on `main`. It computes the next version from the commits since the last release and opens or refreshes the `release/next` PR, which changes the version and Changelog.
+3. If `main` advances before you merge, run **Prepare release** again to refresh the candidate.
+4. After all checks pass and the release scope is approved, merge the release PR. The **Release** workflow builds, signs, tags, and publishes that exact merge commit.
 
 An urgent fix takes the same path: a `fix/` PR into `main`, then a release. There is no second line to synchronize. See [release preparation](release-preparation.md) and [publication and recovery](release-publication.md).
 

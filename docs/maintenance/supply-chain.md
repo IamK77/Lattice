@@ -11,7 +11,8 @@ an input; it is not an independent audit of that input.
 - Linux: formatting, warning-free Clippy, the Rust suite, and the heartbeat example.
 - macOS ARM64: executable/version/community/schema checks and the library without
   default features. This is not a claim that every integration is tested on macOS.
-- Rust compatibility: a separate job checks the declared minimum toolchain;
+- Rust compatibility: a separate job checks the minimum toolchain declared in
+  `Cargo.toml` ([policy](versioning.md));
   the main Rust jobs also exercise the current stable toolchain.
 - Frontend: `npm ci --ignore-scripts` from the committed lockfile, Node tests,
   and a real daemon/client smoke using a scripted model, not paid credentials.
