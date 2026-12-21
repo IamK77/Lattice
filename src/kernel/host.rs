@@ -554,7 +554,7 @@ fn record_stream_start(
         .map(|(name, instance)| (name.clone(), Value::String(instance.component.clone())))
         .collect();
     let last = (!log.is_empty()).then(|| log.reader().snapshot_end());
-    let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let now = crate::timestamp::now_millis();
     let mut payload = match last {
         None => json!({
             "lattice": env!("CARGO_PKG_VERSION"),

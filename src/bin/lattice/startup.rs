@@ -114,7 +114,7 @@ fn past_ledgers(home: &Path) -> Vec<PathBuf> {
 pub(super) fn ledger_for(home: &Path, resume: Resume) -> std::io::Result<(PathBuf, bool)> {
     match resume {
         Resume::Fresh => {
-            let stamp = chrono::Utc::now().format("%Y%m%d-%H%M%S").to_string();
+            let stamp = jiff::Timestamp::now().strftime("%Y%m%d-%H%M%S").to_string();
             let dir = lattice::ledgers::dir(home);
             std::fs::create_dir_all(&dir)?;
             Ok((
@@ -217,7 +217,7 @@ impl Trace {
     pub fn start() -> Self {
         let timer = lattice::startup::PhaseTimer::start();
         Self {
-            started_at: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+            started_at: lattice::timestamp::now_millis(),
             timer,
             resumed: false,
             history_events: 0,
@@ -252,7 +252,7 @@ impl Trace {
     ) -> Option<lattice::session::StartupNote> {
         pending.take().map(|trace| lattice::session::StartupNote {
             started_at: trace.started_at,
-            first_frame_at: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+            first_frame_at: lattice::timestamp::now_millis(),
             resumed: trace.resumed,
             history_events: trace.history_events,
             frontend: trace.timer.finish("first_draw"),

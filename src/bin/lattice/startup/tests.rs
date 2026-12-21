@@ -42,7 +42,7 @@ fn startup_note_preserves_entry_time_and_is_consumed_by_the_first_frame() {
     };
     let note = Trace::first_frame(&mut pending, &kernel).unwrap();
     assert_eq!(note.started_at, "2000-01-01T00:00:00.000Z");
-    assert!(chrono::DateTime::parse_from_rfc3339(&note.first_frame_at).is_ok());
+    assert!(lattice::timestamp::parse(&note.first_frame_at).is_some());
     assert!(note.resumed);
     assert_eq!(note.history_events, 42);
     assert_eq!(note.kernel.total_ms, 15.0);

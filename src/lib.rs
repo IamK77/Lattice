@@ -30,6 +30,7 @@ pub mod session;
 pub mod shutdown;
 pub mod startup;
 pub mod subagent_host;
+pub mod timestamp;
 pub mod view;
 pub mod workshop;
 pub mod wrap;

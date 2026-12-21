@@ -285,10 +285,10 @@ impl EventFacts {
             model_consumed: false,
         };
         if event.event_type == ce::MODEL_CALL_STARTED {
-            if let Ok(time) = chrono::DateTime::parse_from_rfc3339(&event.time) {
+            if let Some(millis) = crate::timestamp::parse_millis(&event.time) {
                 fact.model_start = Some(ModelStart {
                     model: event.payload["model"].as_str().unwrap_or_default().into(),
-                    millis: time.timestamp_millis(),
+                    millis,
                 });
             }
         }

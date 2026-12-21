@@ -205,7 +205,7 @@ fn declare_compaction_web_history(body: &mut Value) {
 }
 
 fn history_observation(ctx: &Ctx) -> Value {
-    let at = chrono::Utc::now().to_rfc3339();
+    let at = crate::timestamp::now_rfc3339();
     match ctx.log().memory_stats() {
         Ok(stats) => json!({"at": at, "stats": stats}),
         Err(error) => json!({"at": at, "error": error.to_string()}),

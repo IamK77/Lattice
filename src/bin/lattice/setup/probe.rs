@@ -92,7 +92,7 @@ impl SetupNetwork for HttpTest {
         let attempt = format!(
             "{}-{}",
             std::process::id(),
-            chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+            i64::try_from(jiff::Timestamp::now().as_nanosecond()).unwrap_or_default()
         );
         let mut journal = self.new_record()?;
         Self::record(

@@ -23,9 +23,7 @@ pub(super) struct EventInputs {
 
 /// RFC 3339 (what the ledger writes) to epoch milliseconds.
 pub(super) fn stamp_millis(time: &str) -> Option<i64> {
-    chrono::DateTime::parse_from_rfc3339(time)
-        .ok()
-        .map(|t| t.timestamp_millis())
+    lattice::timestamp::parse_millis(time)
 }
 
 impl EventInputs {

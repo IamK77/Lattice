@@ -7,7 +7,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use chrono::{SecondsFormat, Utc};
 use serde_json::Value;
 
 use crate::contracts::event::{EventDraft, EventEnvelope, EventTypeDecl, ENVELOPE_VERSION};
@@ -800,7 +799,7 @@ impl EventLog {
             id: format!("ev_{seq}_{nanos:08x}"),
             seq,
             stream: self.stream.clone(),
-            time: Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
+            time: crate::timestamp::now_millis(),
             event_type: draft.event_type,
             source: source.to_string(),
             causes: draft.causes,
