@@ -55,8 +55,9 @@ MiniMax Responses 文档还有一个明确缺口：输出思考使用 `content`�
 Lattice 以无状态方式使用 Interactions API：每次请求都发送 `store: false` 和本地账本里的完整历史，不发送 `previous_interaction_id`，也不依赖 Google 保存的对话。请求发往 `{base}/interactions`，密钥放在 `x-goog-api-key` 请求头。预设基址是 `https://generativelanguage.googleapis.com/v1beta`。依据 2026-12-21 读的官方资料：[总览](https://aistudio.google.com/docs/interactions-overview)、[函数调用](https://aistudio.google.com/docs/function-calling)、[思考](https://aistudio.google.com/docs/thinking)、[流式](https://aistudio.google.com/docs/streaming)和[破坏性变更](https://aistudio.google.com/docs/interactions-breaking-changes-may-2026)（2026 年 5 月 `outputs` 改为 `steps`）。
 
 - 步骤由 `step.start`、`step.delta`、`step.stop` 事件拼成。调用以 `interaction.completed` 中的状态结束；`failed`、`cancelled`、流内的 `error` 事件或提前断开的流都按失败处理，不当作部分结果。函数调用的参数要等这一步结束才解析，不是完整 JSON 对象的参数不会执行。
-- 思考步骤连同签名一起保存，下一轮按原位置原样发回，这是思考文档对无状态用法的要求。可读的思考摘要通过 `thinking_summaries: "auto"` 请求。思考档位对应 `thinking_level`；Interactions 文档没有关闭思考的取值，要求关闭时会提示并采用服务默认。
-- 模型列表使用 Google 的 OpenAI 格式目录，用同一个密钥。Google 文档中的模型编号是不带前缀的形式，例如 `gemini-3.8-flash`；该目录实际返回的编号是否完全如此，没有用真实账号核对。
+- 思考步骤连同签名一起保存，下一轮按原位置原样发回，这是思考文档对无状态用法的要求。可读的思考摘要通过 `thinking_summaries: "auto"` 请求。思考档位对应 `thinking_level`。Interactions 文档没有关闭思考的取值，要求关闭时使用型号配置中最低的档位，没有配置档位时采用服务默认，并给出提示。思考占用输出上限，所以这个格式在后台生成纪要时用比其他格式更大的输出上限。
+- 模型列表使用 Google 的 OpenAI 格式目录，用同一个密钥；因为 Interactions 的示例使用不带前缀的编号（例如 `gemini-3.8-flash`），列表里开头的 `models/` 会被去掉。该目录实际返回的编号形式没有用真实账号核对。自定义的 Interactions 地址需要手填模型。
+- 工具截图作为内嵌 PNG 图片随函数结果发送。
 - 不支持：Google 托管的工具（搜索、代码执行、网址上下文等）、图片或音频输出、Lattice 的原生压缩、后台模式和 Vertex AI 入口。已有对话切换到 Interactions 时，其他格式留下的思考没有 Google 签名，不会发回；Google 是否接受这样的历史工具调用，没有用真实账号验证。
 
 ## 订阅账号与验证

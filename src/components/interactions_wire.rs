@@ -15,6 +15,9 @@ pub fn input_steps(messages: &[Value]) -> Result<Vec<Value>, String> {
     // earlier in the same material.
     let mut names = std::collections::HashMap::new();
     for message in messages {
+        if message.get("_native_compaction").is_some() {
+            return Err("native Responses compaction requires its originating dialect".into());
+        }
         if let Some(native) = message["_interactions_steps"].as_array() {
             for step in native {
                 if step["type"] == "function_call" {
@@ -165,12 +168,19 @@ impl StepAssembler {
                 if !event["step"].is_object() {
                     return Err("step.start carries no step".into());
                 }
+                // A reused index would let a stale stop vouch for a new call.
+                if self.steps[index].is_some() {
+                    return Err("step index started twice".into());
+                }
                 self.steps[index] = Some(event["step"].clone());
                 Ok(None)
             }
             Some("step.delta") => {
                 let index = index()?;
                 self.slot(index)?;
+                if self.stopped[index] {
+                    return Err("step.delta after its step.stop".into());
+                }
                 let step = self.steps[index]
                     .as_mut()
                     .ok_or("step.delta before its step.start")?;
@@ -205,6 +215,9 @@ impl StepAssembler {
             Some("step.stop") => {
                 let index = index()?;
                 self.slot(index)?;
+                if self.stopped[index] {
+                    return Err("step stopped twice".into());
+                }
                 let step = self.steps[index]
                     .as_mut()
                     .ok_or("step.stop before its step.start")?;

@@ -276,3 +276,33 @@ fn request_is_stateless_streamed_and_strips_local_tool_fields() {
     );
     assert!(request("model", vec![], &[], 1).get("tools").is_none());
 }
+
+#[test]
+fn a_reused_index_or_late_delta_cannot_borrow_an_earlier_stop() {
+    let call =
+        json!({"index":0,"step":{"type":"function_call","id":"c","name":"Run","arguments":{}}});
+    let stop = event("step.stop", json!({"index":0}));
+    assert!(fold(&[
+        event("step.start", call.clone()),
+        stop.clone(),
+        event("step.start", call.clone())
+    ])
+    .is_err());
+    assert!(fold(&[
+        event("step.start", call.clone()),
+        stop.clone(),
+        event(
+            "step.delta",
+            json!({"index":0,"delta":{"type":"arguments_delta","arguments":"{}"}})
+        ),
+    ])
+    .is_err());
+    assert!(fold(&[event("step.start", call), stop.clone(), stop]).is_err());
+}
+
+#[test]
+fn responses_compaction_in_history_names_its_dialect() {
+    let problem =
+        input_steps(&[json!({"_native_compaction":{"dialect":"responses"}})]).unwrap_err();
+    assert!(problem.contains("originating dialect"), "{problem}");
+}

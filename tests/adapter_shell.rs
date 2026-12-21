@@ -710,6 +710,56 @@ fn responses_cancel_and_transport_failures_never_execute_tools() {
 }
 
 #[test]
+fn interactions_failures_and_unfinished_calls_never_execute_tools() {
+    use lattice::components::interactions_model;
+    ensure_key();
+    let candidate = || Candidate {
+        manifest: interactions_model::manifest(),
+        factory: Box::new(|c| Box::new(interactions_model::InteractionsModel::from_config(c))),
+    };
+    let call = concat!(
+        "data: {\"event_type\":\"step.start\",\"index\":0,\"step\":{\"type\":\"function_call\",\"id\":\"c\",\"name\":\"Run\",\"arguments\":{}}}\n\n",
+        "data: {\"event_type\":\"step.delta\",\"index\":0,\"delta\":{\"type\":\"arguments_delta\",\"arguments\":\"{}\"}}\n\n",
+    );
+    let failed: &'static str = Box::leak(
+        format!("{call}data: {{\"event_type\":\"step.stop\",\"index\":0}}\n\ndata: {{\"event_type\":\"interaction.completed\",\"interaction\":{{\"status\":\"failed\"}}}}\n\n")
+            .into_boxed_str(),
+    );
+    let errored: &'static str = Box::leak(
+        format!("{call}data: {{\"event_type\":\"error\",\"error\":{{\"code\":\"gateway_timeout\",\"message\":\"m\"}}}}\n\n")
+            .into_boxed_str(),
+    );
+    let unstopped: &'static str = Box::leak(
+        format!("{call}data: {{\"event_type\":\"interaction.completed\",\"interaction\":{{\"status\":\"requires_action\"}}}}\n\n")
+            .into_boxed_str(),
+    );
+    let restarted: &'static str = Box::leak(
+        format!("{call}data: {{\"event_type\":\"step.stop\",\"index\":0}}\n\ndata: {{\"event_type\":\"step.start\",\"index\":0,\"step\":{{\"type\":\"function_call\",\"id\":\"d\",\"name\":\"Run\",\"arguments\":{{}}}}}}\n\ndata: {{\"event_type\":\"interaction.completed\",\"interaction\":{{\"status\":\"requires_action\"}}}}\n\n")
+            .into_boxed_str(),
+    );
+    for response in [
+        Canned::Status(400),
+        Canned::CutMidStream("data: {"),
+        Canned::Sse(call),
+        Canned::Sse("data: [DONE]\n\n"),
+        Canned::Sse(failed),
+        Canned::Sse(errored),
+        Canned::Sse(unstopped),
+        Canned::Sse(restarted),
+    ] {
+        let (url, hits, _) = fake_api(vec![response]);
+        let payload = run_call(candidate(), &url, None);
+        assert_eq!(payload["status"], "error", "{payload}");
+        assert!(payload["toolCalls"].as_array().is_none_or(Vec::is_empty));
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+    }
+    let (tx, rx) = mpsc::channel();
+    let (url, _, _) = fake_api(vec![Canned::Hang(tx)]);
+    let payload = run_call(candidate(), &url, Some(rx));
+    assert_eq!(payload["status"], "cancelled", "{payload}");
+}
+
+#[test]
 fn responses_uses_native_input_and_terminal_output() {
     use lattice::components::responses_model;
     ensure_key();

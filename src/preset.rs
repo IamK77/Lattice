@@ -116,7 +116,9 @@ impl PresetConfig {
         }
         let dialect = std::env::var("LATTICE_ADAPTER").unwrap_or_else(|_| "openai".into());
         let anthropic = dialect == "anthropic";
-        let responses = dialect == "responses";
+        // Neither borrows DeepSeek's address or model: its key header would
+        // otherwise be sent to a provider the user never named.
+        let responses = dialect == "responses" || dialect == "interactions";
         let base_url = std::env::var("LATTICE_BASE_URL").unwrap_or_else(|_| {
             if responses {
                 String::new()
@@ -492,11 +494,18 @@ pub fn main_model_config(entry: &crate::models::Entry, thinking: Option<&Value>)
 pub fn condenser_config(entry: &crate::models::Entry) -> Value {
     let native =
         crate::components::model_compat::native_compaction(&entry.adapter, &entry.base_url);
+    // Interactions counts thinking against the output limit and cannot turn
+    // it off, so a 1024-token budget could end in thought before any summary.
+    let max_tokens = if entry.adapter == "interactions" {
+        8192
+    } else {
+        1024
+    };
     json!({
         "model": entry.model,
         "baseUrl": entry.base_url,
         "apiKeyEnv": entry.key_env,
-        "maxTokens": 1024,
+        "maxTokens": max_tokens,
         "compactionProtocol": if native { json!("trigger") } else { Value::Null },
         "system": if native { Value::Null } else { json!(CONDENSER_SYSTEM) },
         // Same component as the main brain, so it carries the same fragment —
@@ -576,6 +585,9 @@ fn validate_model_endpoint(adapter: &str, model: &str, base_url: &str) -> Result
     }
     if adapter == "responses" && (model.trim().is_empty() || base_url.trim().is_empty()) {
         return Err("Responses requires an explicit model and base URL".into());
+    }
+    if adapter == "interactions" && (model.trim().is_empty() || base_url.trim().is_empty()) {
+        return Err("Interactions requires an explicit model and base URL".into());
     }
     Ok(())
 }

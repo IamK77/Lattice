@@ -23,7 +23,27 @@ pub fn materialize(
     docs: Option<&std::path::Path>,
 ) -> Result<Vec<Value>, String> {
     let messages = openai_model::materialize_with_reasoning(parts, log, docs, true)?;
-    interactions_wire::input_steps(&messages)
+    let mut steps = interactions_wire::input_steps(&messages)?;
+    // Tool screenshots are stored beside the ledger; send their verified
+    // pixels with the result, as the other dialects do.
+    for step in &mut steps {
+        if step["type"] != "function_result" {
+            continue;
+        }
+        let Some(result) = step["result"][0]["text"]
+            .as_str()
+            .and_then(|text| serde_json::from_str::<Value>(text).ok())
+        else {
+            continue;
+        };
+        for data in super::media_document::tool_pngs(&result, docs)? {
+            step["result"]
+                .as_array_mut()
+                .expect("encoded results are arrays")
+                .push(json!({"type":"image","mime_type":"image/png","data":data}));
+        }
+    }
+    Ok(steps)
 }
 
 pub struct InteractionsModel {
@@ -88,8 +108,9 @@ impl InteractionsModel {
     }
 }
 
-/// The documented `thinking_level` has no "off". Asking for none is reported
-/// and left to the service default rather than mapped to the lowest level.
+/// The documented `thinking_level` has no "off". Asking for none uses the
+/// model's lowest DECLARED level, which it is known to accept; with nothing
+/// declared it is left to the service default. Either way it is reported.
 fn thinking_level(
     thinking: Option<&model_common::Thinking>,
     rungs: &[String],
@@ -99,13 +120,20 @@ fn thinking_level(
         .iter()
         .map(|level| level.to_string())
         .collect();
-    let ladder = if rungs.is_empty() { &documented } else { rungs };
     match thinking? {
         model_common::Thinking::Off => {
-            ctx.notify(json!({"note": "Interactions cannot disable thinking; using the service default (thinking may remain enabled)"}));
-            None
+            let lowest = model_common::place(model_common::Effort::Minimal, rungs);
+            ctx.notify(json!({"note": match lowest {
+                Some(level) => format!("Interactions cannot disable thinking; using this model's lowest level ({level})"),
+                None => "Interactions cannot disable thinking; using the service default (thinking may remain enabled)".to_string(),
+            }}));
+            lowest.map(str::to_owned)
         }
-        model_common::Thinking::Rung(rung) => model_common::place(*rung, ladder).map(str::to_owned),
+        // Declared words this ruler cannot place fall back to the documented
+        // levels rather than silently sending nothing.
+        model_common::Thinking::Rung(rung) => model_common::place(*rung, rungs)
+            .or_else(|| model_common::place(*rung, &documented))
+            .map(str::to_owned),
         model_common::Thinking::Raw(word) => Some(word.clone()),
     }
 }

@@ -188,7 +188,7 @@ fn request(entry: &Entry) -> Result<(String, Value), String> {
         "interactions" => (
             format!("{base}/interactions"),
             json!({"model":entry.model,"input":"Reply with OK.","stream":false,"store":false,
-                "generation_config":{"max_output_tokens":256}}),
+                "generation_config":{"max_output_tokens":1024}}),
         ),
         "anthropic" => (
             lattice::components::model_compat::messages_url(base),

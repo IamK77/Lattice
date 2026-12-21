@@ -114,3 +114,83 @@ fn thinking_maps_to_documented_levels_and_off_is_left_to_the_service() {
         .get("thinking_level")
         .is_none());
 }
+
+#[test]
+fn unanswered_native_calls_are_left_out_and_screenshots_ride_with_their_result() {
+    use crate::contracts::core_events::core_event_decls;
+    use crate::kernel::log::EventLog;
+    let directory = tempfile::tempdir().unwrap();
+    let mut png = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut png, 1, 1);
+        encoder.set_color(png::ColorType::Rgb);
+        encoder.set_depth(png::BitDepth::Eight);
+        encoder
+            .write_header()
+            .unwrap()
+            .write_image_data(&[255, 0, 0])
+            .unwrap();
+    }
+    let shot = crate::contracts::document::store_bytes(directory.path(), &png, "png").unwrap();
+    let mut log = EventLog::in_memory(core_event_decls(), "main");
+    let asked = log
+        .append(
+            EventDraft::new(ce::USER_MESSAGE, &[], json!({"text":"look"})),
+            "ui",
+        )
+        .unwrap();
+    let steps = json!([
+        {"type":"thought","signature":"S"},
+        {"type":"function_call","id":"answered","name":"Screenshot","arguments":{}},
+        {"type":"function_call","id":"hanging","name":"Install","arguments":{}}
+    ]);
+    let reply = log
+        .append(
+            EventDraft::new(
+                ce::MODEL_CALL_COMPLETED,
+                &[],
+                json!({"status":"ok","text":"","toolCalls":[
+                    {"id":"answered","tool":"Screenshot","arguments":{}},
+                    {"id":"hanging","tool":"Install","arguments":{}}],
+                    "reasoning":[{"kind":"hidden","opaque":{"interactions":steps[0]}}],
+                    "interactionsSteps":steps}),
+            ),
+            "model",
+        )
+        .unwrap();
+    let result =
+        json!({"latticeImages":[{"file":shot.file,"bytes":shot.bytes,"mediaType":"image/png"}]});
+    let outcome = log
+        .append(
+            EventDraft::new(
+                ce::TOOL_EXEC_COMPLETED,
+                &[&reply.id],
+                json!({"call":"answered","status":"ok","result":result}),
+            ),
+            "tools",
+        )
+        .unwrap();
+    let input = materialize(
+        &[
+            json!({"event":asked.id}),
+            json!({"event":reply.id}),
+            json!({"event":outcome.id}),
+        ],
+        &log.reader(),
+        Some(directory.path()),
+    )
+    .unwrap();
+    let kinds: Vec<_> = input.iter().map(|step| step["type"].clone()).collect();
+    assert_eq!(
+        kinds,
+        vec!["user_input", "thought", "function_call", "function_result"]
+    );
+    assert_eq!(input[2]["id"], "answered");
+    assert_eq!(input[3]["call_id"], "answered");
+    use base64::Engine;
+    assert_eq!(
+        input[3]["result"][1],
+        json!({"type":"image","mime_type":"image/png",
+            "data":base64::engine::general_purpose::STANDARD.encode(&png)})
+    );
+}
