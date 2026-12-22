@@ -160,7 +160,7 @@ impl Background {
     }
     /// Commit a row's counters and logical byte cursor only after a successful
     /// whole read. Model interpretation is supplied by the current parent view.
-    pub fn refresh(&mut self, model: &str, dialect: &str) {
+    pub fn refresh(&mut self, model: &str) {
         for row in &mut self.rows {
             let Some(path) = row.ledger.as_ref() else {
                 continue;
@@ -175,7 +175,7 @@ impl Background {
                         ce::TOOL_EXEC_STARTED => tools = tools.saturating_add(1),
                         ce::MODEL_CALL_COMPLETED => {
                             if let Some(usage) =
-                                super::accounting::read_usage(&event.payload, model, dialect)
+                                super::accounting::read_usage(&event.payload, model)
                             {
                                 tokens = tokens
                                     .saturating_add(usage.prompt)

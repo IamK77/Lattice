@@ -25,7 +25,9 @@ use crate::kernel::log::LogReader;
 
 #[path = "anthropic_earlier_thinking.rs"]
 mod earlier_thinking;
-use earlier_thinking::EarlierThinking;
+#[path = "anthropic_refusals.rs"]
+mod refusals;
+use refusals::Refused;
 
 pub const NAME: &str = "anthropic-model";
 
@@ -66,9 +68,8 @@ pub struct AnthropicModel {
     /// is announced ONCE rather than before every call. Cleared when the
     /// setting changes, so a later downshift speaks again.
     reported_downshift: Option<String>,
-    /// How this conversation's requests carry earlier thinking. Learned from
-    /// the endpoint, kept while this adapter runs.
-    earlier_thinking: EarlierThinking,
+    /// What the endpoint does not take, learned from its refusals.
+    refused: Refused,
     system: Option<String>,
     base_url: String,
     api_key: Option<String>,
@@ -101,7 +102,7 @@ impl AnthropicModel {
                 })
                 .unwrap_or_default(),
             reported_downshift: None,
-            earlier_thinking: EarlierThinking::default(),
+            refused: Refused::default(),
             system: get("system").and_then(Value::as_str).map(str::to_string),
             base_url: get("baseUrl")
                 .and_then(Value::as_str)
@@ -246,30 +247,27 @@ impl Component for AnthropicModel {
         // The async shell: select between the stream and the cancellation
         // token — Go-context style, zero polling. `block_on` runs on this
         // component's own thread; only this component waits.
-        let mut accepted = self.earlier_thinking;
+        let mut accepted = self.refused;
         let payload = self.runtime.block_on(async {
-            let mut earlier = accepted;
+            let mut refused = accepted;
             let response = loop {
-                let (body, beta) = earlier.request(&body);
+                let (body, beta) = refused.request(&body);
                 match send_with_retries(&client, &url, &api_key, &body, beta, &token).await {
                     Ok(response) => {
-                        earlier = earlier.settled(&body);
+                        refused = refused.settled(&body);
                         break response;
                     }
-                    Err(failure) => match earlier.after(&failure, &body) {
-                        Some(next) => earlier = next,
+                    Err(failure) => match refused.after(&failure, &body) {
+                        Some(next) => refused = next,
                         None => return failure,
                     },
                 }
             };
             // Only a way that worked is kept for the next request.
-            if accepted == EarlierThinking::AsRecorded && earlier != accepted {
-                ctx.notify(super::model_common::stream_notice(
-                    event,
-                    json!({"note": earlier_thinking::NOTE}),
-                ));
+            if let Some(note) = refused.note(accepted) {
+                ctx.notify(super::model_common::stream_notice(event, json!({"note": note})));
             }
-            accepted = earlier;
+            accepted = refused;
             let mut accumulator = Accumulator::default();
             let mut parser = SseParser::default();
             let mut stream = response.bytes_stream();
@@ -310,7 +308,7 @@ impl Component for AnthropicModel {
             }
             accumulator.finish()
         });
-        self.earlier_thinking = accepted;
+        self.refused = accepted;
         let mut payload = payload;
         if let Some(purpose) = completed_purpose {
             payload["purpose"] = purpose;
@@ -433,7 +431,7 @@ fn build_request(
 ///
 /// Anthropic's own endpoint is documented to refuse an unsigned block and, with
 /// adaptive thinking, to accept a turn without one. It still gets the block
-/// here, until [`EarlierThinking`] has learned that it checks thinking. What the
+/// here; [`Refused`] leaves it out once the endpoint has said so. What the
 /// block buys is every conversation that crosses dialects: a thought recorded
 /// through the OpenAI wire has no signature to carry and never will.
 fn thinking_blocks(payload: &Value) -> Vec<Value> {

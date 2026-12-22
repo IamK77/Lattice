@@ -1,21 +1,15 @@
-//! Conversations with a model that ties its thinking to what came before it.
+//! Conversations with models that are particular about thinking: most tie it
+//! to what came before it, some always think, and all want it signed.
 //!
-//! The local endpoint applies the documented rule
-//! (<https://platform.claude.com/docs/en/build-with-claude/preserved-thinking/prefix-checks>):
-//! it signs every thinking block over the system prompt, tools and messages
-//! before it, and refuses a request that sends a block back after any of those
-//! changed. The loop, the context gate and the adapter are the real ones, so
-//! each test makes its change the way a conversation makes it.
-//!
-//! This is the documentation played locally. It is not evidence of what the
-//! real endpoint does beyond what is written there.
+//! The endpoint is the documentation played locally, see [`claude_api`]. The
+//! loop, the context gate and the adapter are the real ones, so each test makes
+//! its change the way a conversation makes it.
 
-use std::collections::{HashMap, VecDeque};
-use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream};
+mod claude_api;
+
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex, Once};
-use std::time::Duration;
 
 use lattice_core::{
     anthropic_model, context_gate, core_events as ce, minimal_loop, AssemblyManifest, Component,
@@ -23,330 +17,10 @@ use lattice_core::{
     Kernel, KernelOptions, PortDecl, Wire,
 };
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
+
+use claude_api::{blocks, calls, is_thinking, says, Api, Endpoint, Seen, BOUND, SUMMARY};
 
 const KEY: &str = "LATTICE_PRESERVED_THINKING_TEST_KEY";
-const BETA: &str = "thinking-binding-controls-2026-08-01";
-const BOUND: &str = "Invalid `signature` in `thinking` block. The block is bound to a different conversation. Remove the block, or set `thinking.block_binding.prefix_mismatch_behavior` to \"drop_block\".";
-const SUMMARY: &str = "Done: looked twice\nState: idle\nOpen: none\nFacts: none";
-
-// ---------------------------------------------------------------- endpoint
-
-#[derive(Clone, Copy, PartialEq)]
-enum Endpoint {
-    /// The API itself, or a gateway that forwards everything.
-    Direct,
-    /// A gateway that forwards the body but not the beta header.
-    LosesHeader,
-    /// A gateway that forwards neither the header nor the setting.
-    LosesSetting,
-    /// A gateway that refuses a field it does not know, in its own words.
-    RefusesSetting(u16),
-    /// Answers every request with this 400.
-    Always400(&'static str),
-}
-
-struct Reply {
-    /// Its thinking comes sealed, as `redacted_thinking`.
-    sealed: bool,
-    text: &'static str,
-    tool: Option<(&'static str, &'static str)>,
-    input_tokens: u64,
-}
-
-fn calls(id: &'static str, tool: &'static str) -> Reply {
-    Reply {
-        sealed: false,
-        text: "",
-        tool: Some((id, tool)),
-        input_tokens: 100,
-    }
-}
-
-fn says(text: &'static str) -> Reply {
-    Reply {
-        sealed: false,
-        text,
-        tool: None,
-        input_tokens: 100,
-    }
-}
-
-impl Reply {
-    fn using(mut self, input_tokens: u64) -> Self {
-        self.input_tokens = input_tokens;
-        self
-    }
-
-    fn sealed(mut self) -> Self {
-        self.sealed = true;
-        self
-    }
-}
-
-/// One request as the endpoint saw it.
-#[derive(Clone)]
-struct Seen {
-    /// `main` or `condense`: the two adapters of an assembly.
-    path: String,
-    header: bool,
-    body: Value,
-    /// The error it answered with, if it did.
-    refused: Option<String>,
-    /// Signatures that passed the check, and those it dropped when asked to.
-    kept: Vec<String>,
-    dropped: Vec<String>,
-}
-
-impl Seen {
-    fn setting(&self) -> &Value {
-        &self.body["thinking"]["block_binding"]["prefix_mismatch_behavior"]
-    }
-
-    fn thinking_sent(&self) -> usize {
-        blocks(&self.body)
-            .iter()
-            .filter(|(_, _, block)| is_thinking(block))
-            .count()
-    }
-}
-
-struct Api {
-    base: String,
-    seen: Arc<Mutex<Vec<Seen>>>,
-}
-
-impl Api {
-    fn start(endpoint: Endpoint, main: Vec<Reply>, condense: Vec<Reply>) -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let base = format!("http://{}", listener.local_addr().unwrap());
-        let seen: Arc<Mutex<Vec<Seen>>> = Arc::default();
-        let record = Arc::clone(&seen);
-        std::thread::spawn(move || {
-            let mut scripts = HashMap::from([
-                ("main".to_string(), VecDeque::from(main)),
-                ("condense".to_string(), VecDeque::from(condense)),
-            ]);
-            for socket in listener.incoming() {
-                let Ok(mut socket) = socket else { break };
-                let (head, body) = read_request(&mut socket);
-                let path = head.split('/').nth(1).unwrap_or_default().to_string();
-                let mut request = Seen {
-                    header: head.contains(BETA),
-                    body: serde_json::from_str(&body).unwrap(),
-                    path,
-                    refused: None,
-                    kept: Vec::new(),
-                    dropped: Vec::new(),
-                };
-                let (status, answer) = match judge(endpoint, &mut request) {
-                    Ok(()) => {
-                        let reply = scripts.get_mut(&request.path).unwrap().pop_front();
-                        let reply = reply.expect("the script covers every accepted request");
-                        (200, stream(&request, &reply))
-                    }
-                    Err((status, message)) => {
-                        request.refused = Some(message.clone());
-                        let error = json!({"type": "error", "error": {
-                            "type": "invalid_request_error", "message": message}});
-                        (status, error.to_string())
-                    }
-                };
-                // Recorded before it is answered, so a test that has the reply
-                // also has the request.
-                record.lock().unwrap().push(request);
-                let _ = write!(
-                    socket,
-                    "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}",
-                    answer.len()
-                );
-            }
-        });
-        Self { base, seen }
-    }
-
-    fn seen(&self, path: &str) -> Vec<Seen> {
-        let seen = self.seen.lock().unwrap();
-        seen.iter().filter(|s| s.path == path).cloned().collect()
-    }
-
-    fn refused(&self, path: &str) -> usize {
-        let seen = self.seen(path);
-        seen.iter().filter(|s| s.refused.is_some()).count()
-    }
-}
-
-fn read_request(socket: &mut TcpStream) -> (String, String) {
-    socket
-        .set_read_timeout(Some(Duration::from_secs(10)))
-        .unwrap();
-    let mut bytes = Vec::new();
-    let mut byte = [0];
-    while !bytes.ends_with(b"\r\n\r\n") {
-        socket.read_exact(&mut byte).unwrap();
-        bytes.push(byte[0]);
-    }
-    let head = String::from_utf8(bytes).unwrap().to_lowercase();
-    let length = head
-        .lines()
-        .find_map(|line| line.strip_prefix("content-length:"))
-        .unwrap()
-        .trim()
-        .parse()
-        .unwrap();
-    let mut body = vec![0; length];
-    socket.read_exact(&mut body).unwrap();
-    (head, String::from_utf8(body).unwrap())
-}
-
-fn is_thinking(block: &Value) -> bool {
-    matches!(
-        block["type"].as_str(),
-        Some("thinking" | "redacted_thinking")
-    )
-}
-
-/// Every content block with its place, a plain string counting as one text.
-fn blocks(body: &Value) -> Vec<(String, Value, Value)> {
-    let mut all = Vec::new();
-    for (at, message) in body["messages"].as_array().unwrap().iter().enumerate() {
-        let content = match &message["content"] {
-            Value::String(text) => vec![json!({"type": "text", "text": text})],
-            content => content.as_array().unwrap().clone(),
-        };
-        for (index, block) in content.into_iter().enumerate() {
-            let place = format!("messages.{at}.content.{index}");
-            all.push((place, message["role"].clone(), block));
-        }
-    }
-    all
-}
-
-fn digest(value: &Value) -> String {
-    format!("{:x}", Sha256::digest(value.to_string().as_bytes()))[..16].to_string()
-}
-
-/// What a thinking block is tied to: `system`, `tools` and the content before
-/// it. Cache markers do not count, and neither does other thinking.
-fn before(body: &Value, content: &[Value]) -> String {
-    let mut system = body["system"].clone();
-    for block in system.as_array_mut().into_iter().flatten() {
-        block.as_object_mut().unwrap().remove("cache_control");
-    }
-    digest(&json!([system, body["tools"], content]))
-}
-
-/// The documented outcome for one request: accepted, or this error.
-///
-/// One rule is left out: most models that run this check also refuse
-/// `thinking: disabled`. With thinking off, this is Claude Haiku 5.5.
-fn judge(endpoint: Endpoint, request: &mut Seen) -> Result<(), (u16, String)> {
-    let refuse = |message: String| Err((400, message));
-    if let Endpoint::Always400(message) = endpoint {
-        return refuse(message.to_string());
-    }
-    let header =
-        request.header && !matches!(endpoint, Endpoint::LosesHeader | Endpoint::LosesSetting);
-    let mut thinking = request.body["thinking"].clone();
-    if endpoint == Endpoint::LosesSetting {
-        if let Some(thinking) = thinking.as_object_mut() {
-            thinking.remove("block_binding");
-        }
-    }
-    let binding = thinking.get("block_binding");
-    if let (Endpoint::RefusesSetting(status), Some(_)) = (endpoint, binding) {
-        return Err((status, "unknown field in `thinking`".into()));
-    }
-    if binding.is_some() && (!header || thinking["type"] != "adaptive") {
-        return refuse("thinking.block_binding: Extra inputs are not permitted".into());
-    }
-    let drop = binding.is_some_and(|b| b["prefix_mismatch_behavior"] == "drop_block");
-    let mut content = Vec::new();
-    for (place, role, block) in blocks(&request.body) {
-        if !is_thinking(&block) {
-            content.push(json!([role, block]));
-            continue;
-        }
-        let Some(signature) = block["signature"].as_str().or(block["data"].as_str()) else {
-            return refuse(format!("{place}.thinking.signature: Field required"));
-        };
-        let (prefix, previous) = signature.split_once('.').unwrap();
-        // Each block after the first must follow the block it followed when
-        // it was produced; earlier ones may be left out.
-        let in_order = request
-            .kept
-            .last()
-            .is_none_or(|last| previous == digest(&json!(last)));
-        if prefix == before(&request.body, &content) && in_order {
-            request.kept.push(signature.to_string());
-        } else if drop {
-            request.dropped.push(signature.to_string());
-        } else {
-            return refuse(format!("{place}: {BOUND}"));
-        }
-    }
-    Ok(())
-}
-
-fn stream(request: &Seen, reply: &Reply) -> String {
-    let mut events = vec![json!({"type": "message_start", "message": {
-        "usage": {"input_tokens": reply.input_tokens}}})];
-    let mut index = 0;
-    let mut block = |start: Value, delta: Value| {
-        events.push(json!({"type": "content_block_start", "index": index, "content_block": start}));
-        if !delta.is_null() {
-            events.push(json!({"type": "content_block_delta", "index": index, "delta": delta}));
-        }
-        events.push(json!({"type": "content_block_stop", "index": index}));
-        index += 1;
-    };
-    if request.body["thinking"]["type"] != "disabled" {
-        let content: Vec<Value> = blocks(&request.body)
-            .into_iter()
-            .filter(|(_, _, block)| !is_thinking(block))
-            .map(|(_, role, block)| json!([role, block]))
-            .collect();
-        let signature = format!(
-            "{}.{}",
-            before(&request.body, &content),
-            digest(&json!(request.kept.last()))
-        );
-        if reply.sealed {
-            block(
-                json!({"type": "redacted_thinking", "data": signature}),
-                Value::Null,
-            );
-        } else {
-            block(
-                json!({"type": "thinking", "thinking": "", "signature": ""}),
-                json!({"type": "signature_delta", "signature": signature}),
-            );
-        }
-    }
-    if !reply.text.is_empty() {
-        block(
-            json!({"type": "text", "text": ""}),
-            json!({"type": "text_delta", "text": reply.text}),
-        );
-    }
-    if let Some((id, tool)) = reply.tool {
-        block(
-            json!({"type": "tool_use", "id": id, "name": tool, "input": {}}),
-            json!({"type": "input_json_delta", "partial_json": "{}"}),
-        );
-    }
-    let stop = if reply.tool.is_some() {
-        "tool_use"
-    } else {
-        "end_turn"
-    };
-    events.push(json!({"type": "message_delta", "delta": {"stop_reason": stop}}));
-    events.push(json!({"type": "message_stop"}));
-    events
-        .iter()
-        .map(|event| format!("data: {event}\n\n"))
-        .collect()
-}
 
 // ---------------------------------------------------------------- assembly
 
@@ -462,8 +136,10 @@ fn start(api: &Api, setup: Setup) -> Chat {
     }
     gate["modelName"] = json!("first");
     let model = |path: &str, thinking: Value| {
+        // A limit for a call that does not think may be small.
+        let most = if thinking == json!(false) { 1024 } else { 4096 };
         json!({"baseUrl": format!("{}/{path}", api.base), "apiKeyEnv": KEY,
-               "model": "synthetic", "thinking": thinking, "prompt": null,
+               "model": "synthetic", "thinking": thinking, "prompt": null, "maxTokens": most,
                "system": format!("Fallback instructions of {path}.")})
     };
     let assembly = AssemblyManifest {
@@ -638,11 +314,21 @@ fn shortened_tool_results() {
     assert_eq!(chat.notes().len(), 1, "said once: {:?}", chat.notes());
 }
 
+/// A small window, and a summary once it is nearly full.
+fn summarizing(condenser_thinking: Value) -> Setup<'static> {
+    Setup {
+        gate: json!({"profile": {"contextWindow": 1000}, "condense": true,
+                     "keepRecentParts": 2, "minCondense": 2}),
+        condenser_thinking,
+        ..Default::default()
+    }
+}
+
 /// The call that writes the summary sends old turns under other instructions
 /// and without tools; the turns kept after it then follow a summary.
-fn check_summary(condenser_thinking: Value) -> (Api, Chat) {
+fn check_summary(endpoint: Endpoint, condenser_thinking: Value) -> (Api, Chat) {
     let api = Api::start(
-        Endpoint::Direct,
+        endpoint,
         vec![
             calls("a", "look"),
             calls("b", "look"),
@@ -652,26 +338,17 @@ fn check_summary(condenser_thinking: Value) -> (Api, Chat) {
         ],
         vec![says(SUMMARY)],
     );
-    let mut chat = start(
-        &api,
-        Setup {
-            gate: json!({"profile": {"contextWindow": 1000}, "condense": true,
-                         "keepRecentParts": 2, "minCondense": 2}),
-            condenser_thinking,
-            ..Default::default()
-        },
-    );
+    let mut chat = start(&api, summarizing(condenser_thinking));
     assert_eq!(chat.say("look three times")["text"], "three looks");
     assert_eq!(chat.recorded(context_gate::SUMMARY).len(), 1);
     assert_eq!(chat.say("and now?")["text"], "still here");
     assert_recovered(&api);
-    assert_eq!(api.refused("condense"), 1);
     (api, chat)
 }
 
 #[test]
 fn a_summary_written_with_thinking_off() {
-    let (api, chat) = check_summary(json!(false));
+    let (api, chat) = check_summary(Endpoint::Direct, json!(false));
     // The setting is not allowed with thinking off, so the thinking is left
     // out instead, and only the thinking.
     let seen = api.seen("condense");
@@ -694,7 +371,7 @@ fn a_summary_written_with_thinking_off() {
 
 #[test]
 fn a_summary_written_with_thinking_on() {
-    let (api, _) = check_summary(Value::Null);
+    let (api, _) = check_summary(Endpoint::Direct, Value::Null);
     let seen = api.seen("condense");
     assert_eq!(seen.len(), 2);
     assert_eq!(seen[1].setting(), "drop_block");
@@ -821,6 +498,201 @@ fn a_side_conversation_whose_parent_moved_on() {
     parent.say("second question");
     assert_eq!(side.say("and now?")["text"], "two");
     assert_recovered(&api);
+}
+
+/// What is old enough to be summarized can stop at an answer of the model. A
+/// request may not end there.
+#[test]
+fn a_summary_of_turns_that_end_with_an_answer() {
+    let api = Api::start(
+        Endpoint::Direct,
+        vec![says("one").using(900), says("two")],
+        vec![says(SUMMARY)],
+    );
+    let mut setup = summarizing(json!(false));
+    setup.gate["keepRecentParts"] = json!(1);
+    let mut chat = start(&api, setup);
+    chat.say("first");
+    assert_eq!(chat.say("second")["text"], "two");
+    assert_eq!(chat.recorded(context_gate::SUMMARY).len(), 1);
+    let request = &api.seen("condense")[0].body["messages"];
+    let roles: Vec<_> = request
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| &m["role"])
+        .collect();
+    assert_eq!(roles, ["user", "assistant", "user"]);
+    // Asked for once, and no part of what the summary replaces.
+    let summary = &chat.recorded(context_gate::SUMMARY)[0];
+    assert_eq!(summary.payload["covers"].as_array().unwrap().len(), 2);
+}
+
+// --------------------------------------------- a model that always thinks
+
+#[test]
+fn a_summary_from_a_model_that_always_thinks() {
+    for endpoint in [Endpoint::AlwaysThinks, Endpoint::BetweenTools] {
+        let (api, chat) = check_summary(endpoint, json!(false));
+        let seen = api.seen("condense");
+        // Thinking off, then as recorded, then without what no longer matches.
+        assert_eq!(seen.len(), 3);
+        assert_eq!(seen[0].body["thinking"], json!({"type": "disabled"}));
+        for request in &seen[1..] {
+            assert_eq!(request.body["output_config"], json!({"effort": "low"}));
+            // 1024 tokens would be gone before the summary begins.
+            assert!(request.body["max_tokens"].as_u64().unwrap() > 4096);
+        }
+        assert!(seen[1].body.get("thinking").is_none());
+        assert_eq!(seen[2].setting(), "drop_block");
+        assert_eq!(chat.notes().len(), 1, "{:?}", chat.notes());
+    }
+}
+
+#[test]
+fn thinking_turned_off_for_a_model_that_always_thinks() {
+    let api = Api::start(
+        Endpoint::AlwaysThinks,
+        vec![says("one"), says("two"), says("three"), says("four")],
+        vec![],
+    );
+    let mut chat = start(&api, Setup::default());
+    chat.say("first");
+    chat.dial(effort(json!(false)));
+    assert_eq!(chat.say("second")["text"], "two");
+    assert_eq!(chat.say("third")["text"], "three");
+    assert_eq!(chat.notes().len(), 1, "said once: {:?}", chat.notes());
+    assert!(chat.notes()[0].contains("cannot turn thinking off"));
+    // Another level is that level, not what replaced `off`.
+    chat.dial(effort(json!("max")));
+    assert_eq!(chat.say("fourth")["text"], "four");
+    let seen = api.seen("main");
+    let efforts: Vec<_> = seen
+        .iter()
+        .map(|s| &s.body["output_config"]["effort"])
+        .collect();
+    assert_eq!(
+        efforts,
+        [
+            &json!("high"),
+            &Value::Null,
+            &json!("low"),
+            &json!("low"),
+            &json!("max")
+        ]
+    );
+    assert_eq!(api.refused("main"), 1);
+}
+
+/// Only a way that worked is kept for the next request.
+#[test]
+fn what_did_not_help_is_not_kept() {
+    let api = Api::start(Endpoint::RefusesEffort, vec![], vec![]);
+    let mut chat = start(&api, Setup::default());
+    chat.dial(effort(json!(false)));
+    for _ in 0..2 {
+        let reply = chat.try_say("hello");
+        let message = reply["error"]["message"].as_str().unwrap();
+        assert!(message.contains("output_config"), "{message}");
+    }
+    let seen = api.seen("main");
+    assert_eq!(seen.len(), 4);
+    for tries in seen.chunks(2) {
+        assert_eq!(tries[0].body["thinking"], json!({"type": "disabled"}));
+        assert!(tries[1].body.get("thinking").is_none());
+    }
+    assert!(chat.notes().is_empty());
+}
+
+// --------------------------------------------- thinking without a signature
+
+#[test]
+fn a_tool_turn_without_thinking() {
+    let api = Api::start(
+        Endpoint::Direct,
+        vec![
+            calls("a", "look"),
+            calls("b", "look").unthought(),
+            calls("c", "look"),
+            says("three looks"),
+            says("still here"),
+        ],
+        vec![],
+    );
+    let mut chat = start(&api, Setup::default());
+    assert_eq!(chat.say("look three times")["text"], "three looks");
+    assert_eq!(chat.say("and now?")["text"], "still here");
+    let seen = api.seen("main");
+    let refusal = seen[2].refused.as_ref().unwrap();
+    assert!(refusal.contains("signature: Field required"), "{refusal}");
+    assert_eq!(api.refused("main"), 1);
+    // Only the block without a signature is gone, and nothing else is asked for.
+    assert_eq!(seen[2].thinking_sent(), 2);
+    assert_eq!(seen[3].thinking_sent(), 1);
+    let last = seen.last().unwrap();
+    assert_eq!(last.kept.len(), 2);
+    assert!(last.body.get("thinking").is_none() && !last.header);
+    assert!(chat.notes().is_empty(), "nothing was lost");
+}
+
+#[test]
+fn an_endpoint_that_needs_thinking_on_tool_turns() {
+    let api = Api::start(
+        Endpoint::NeedsThinking,
+        vec![
+            calls("a", "look"),
+            calls("b", "look").unthought(),
+            calls("c", "look").using(900),
+            says("three looks"),
+            calls("d", "look").unthought(),
+            says("still here"),
+        ],
+        vec![says(SUMMARY)],
+    );
+    let mut chat = start(&api, summarizing(json!(false)));
+    assert_eq!(chat.say("look three times")["text"], "three looks");
+    chat.dial(effort(json!(false)));
+    assert_eq!(chat.say("and now?")["text"], "still here");
+    // It gets what it always got: nothing is refused, so nothing changes.
+    assert_eq!(api.refused("main") + api.refused("condense"), 0);
+    let condense = api.seen("condense");
+    assert_eq!(condense.len(), 1);
+    assert_eq!(condense[0].body["thinking"], json!({"type": "disabled"}));
+    assert_eq!(condense[0].body["max_tokens"], 1024);
+    let last = api.seen("main").pop().unwrap();
+    assert_eq!(last.body["thinking"], json!({"type": "disabled"}));
+    assert!(last.thinking_sent() > 0);
+    assert!(chat.notes().is_empty());
+}
+
+/// A conversation that began on another service goes on with Claude.
+#[test]
+fn thinking_recorded_without_a_signature() {
+    let dir = tempfile::tempdir().unwrap();
+    let ledger = dir.path().join("moved.jsonl");
+    let kept = || Setup {
+        ledger: Some(&ledger),
+        ..Default::default()
+    };
+    let other = Api::start(
+        Endpoint::NeedsThinking,
+        vec![calls("a", "look"), says("one look")],
+        vec![],
+    );
+    let mut chat = start(&other, kept());
+    chat.say("look");
+    drop(chat);
+    let api = Api::start(
+        Endpoint::AlwaysThinks,
+        vec![calls("b", "look"), says("two looks")],
+        vec![],
+    );
+    let mut chat = start(&api, kept());
+    assert_eq!(chat.say("look again")["text"], "two looks");
+    assert_eq!(api.refused("main"), 1);
+    assert_eq!(api.seen("main").pop().unwrap().kept.len(), 1);
+    let first = &chat.recorded(ce::MODEL_CALL_COMPLETED)[0];
+    assert_eq!(first.payload["reasoning"][0]["text"], "a thought");
 }
 
 // --------------------------------------------- when the setting cannot help

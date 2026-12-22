@@ -48,7 +48,9 @@ GLM Messages 故意**不作为普通标准账号预设**。其 `/api/anthropic` 
 - 已识别的兼容 Responses 服务使用 Lattice 的普通文字纪要，不套用 Codex 专用的触发式原生压缩。支持 `/responses` 本身不证明支持该扩展。
 - 新支持的兼容 Messages 入口会保留真实思考和签名，不凭空补一个空思考块。Responses 保留原始输出项用于回传，并把明文思考呈现出来，包括 GLM 使用单个对象表示内容的形式。这些本地性质不等于每家托管的每个型号都能接收所有历史项。
 - 较新的 Claude 型号会[把思考和它前面的对话绑在一起](https://platform.claude.com/docs/en/build-with-claude/preserved-thinking/prefix-checks)，写过纪要、截短过工具结果、改过系统提示或工具以后，就拒收旧思考。Messages 路线遇到这种拒绝时，Lattice 会重发一次，不带过时的思考，提示一次，之后这个对话都这样发送。被拒的请求多花一次往返：通常对话本身一次，写纪要的调用一次，重启或换模型后再各有一次；代理不转发所用的设置时再多一次。型号看不到那些旧思考，可能会多想一些。测试用的是按官方文档规则写的本地服务器，没有用真实接口验证。
-- 设了思考档位时，Lattice 写纪要的请求会要求[关闭思考](https://platform.claude.com/docs/en/build-with-claude/thinking/turn-off)。上一条说的这些 Claude 型号里，官方文档只写了 Haiku 5.5 接受这种请求。其余型号会拒绝写纪要，所以对话长到需要纪要时仍会停下。
+- 设了思考档位时，Lattice 写纪要的请求会要求[关闭思考](https://platform.claude.com/docs/en/build-with-claude/thinking/turn-off)；你自己关掉思考时，普通回复也一样。较新的 Claude 型号大多一直思考，会拒绝这种请求，上一条说的型号里只有 Haiku 5.5 接受。被拒后 Lattice 用 `low` 档重发，输出上限不到 8192 的提到 8192（思考也算在上限里），之后一直这样发送，到重启或换模型为止。如果是你自己关的思考，会提示一次。
+- 工具轮没有思考时，回传会带一个空的思考块，因为 DeepSeek 需要它。Claude 拒收没有签名的思考块。被拒后 Lattice 去掉这些块重发，之后一直这样发送。同一个对话里以前由别的服务产生、没有签名的思考，也会这样去掉。别的服务产生、带着签名的思考（例如 DeepSeek 的 Anthropic 格式入口）仍会发送，Claude 可能拒收，这时请新开对话。
+- 上一次请求占满型号上下文窗口的 85% 时开始压缩。窗口大小取自型号档案或你的目录条目；两者都没有时，启动时按 100 万 token 算，中途换过去的沿用上一个型号的大小。Anthropic 格式把来自提示缓存的输入记在 `input_tokens` 之外，OpenAI 格式记在输入数之内；压缩判断和界面显示的数字都按这个区别计算。[Anthropic](https://platform.claude.com/docs/en/build-with-claude/prompt-caching#tracking-cache-performance)、[DeepSeek](https://api-docs.deepseek.com/guides/anthropic_api)、[MiniMax](https://platform.minimax.io/docs/api-reference/text-prompt-caching) 和[阿里云百炼](https://help.aliyun.com/zh/model-studio/anthropic-api-messages)的文档都写明它们的 Anthropic 格式入口是这样计数的，其他服务没有核对。
 
 MiniMax Responses 文档还有一个明确缺口：输出思考使用 `content`，输入结构却描述 `summary`。Lattice 不把两者悄悄改写成同一种东西。其完整思考回传和准确的流式结束行为仍需真实端点验证；不能接受这一不确定性时，使用官方推荐的 Messages 路线。
 

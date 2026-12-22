@@ -229,32 +229,14 @@ pub fn usage_by_day(home: &Path) -> std::collections::BTreeMap<String, Day> {
             let Some(day) = event["time"].as_str().and_then(|t| t.get(..10)) else {
                 continue;
             };
-            let usage = &event["payload"]["usage"];
-            let at = |path: &str| -> u64 {
-                let mut cur = usage;
-                for step in path.split('.') {
-                    match cur.get(step) {
-                        Some(next) => cur = next,
-                        None => return 0,
-                    }
-                }
-                cur.as_u64().unwrap_or(0)
-            };
-            let pick = |names: &[&str]| names.iter().map(|n| at(n)).find(|v| *v > 0).unwrap_or(0);
+            let counts =
+                crate::usage::Counts::read(&event["payload"]["usage"], &Default::default());
             let entry = file_days.entry(day.to_string()).or_default();
             entry.calls += 1;
-            entry.prompt += pick(&["prompt_tokens", "input_tokens"]);
-            entry.cached += pick(&[
-                "prompt_tokens_details.cached_tokens",
-                "input_tokens_details.cached_tokens",
-                "prompt_cache_hit_tokens",
-                "cache_read_input_tokens",
-            ]);
-            entry.output += pick(&["completion_tokens", "output_tokens"]);
-            entry.reasoning += pick(&[
-                "completion_tokens_details.reasoning_tokens",
-                "output_tokens_details.reasoning_tokens",
-            ]);
+            entry.prompt += counts.whole_input().map_or(0, |input| input.tokens);
+            entry.cached += counts.cached.unwrap_or(0);
+            entry.output += counts.output.unwrap_or(0);
+            entry.reasoning += counts.reasoning.unwrap_or(0);
             if counted_this_file.insert(day.to_string()) {
                 entry.conversations += 1;
             }
@@ -596,7 +578,7 @@ mod tests {
                 crate::EventDraft::new(
                     crate::contracts::core_events::MODEL_CALL_COMPLETED,
                     &[],
-                    json!({"status":"ok","usage":{"input_tokens":12,"output_tokens":3}}),
+                    json!({"status":"ok","usage":{"input_tokens":2,"cache_read_input_tokens":10,"output_tokens":3}}),
                 ),
                 "model",
             )
@@ -625,6 +607,7 @@ mod tests {
             Day {
                 calls: 1,
                 prompt: 12,
+                cached: 10,
                 output: 3,
                 conversations: 1,
                 ..Day::default()

@@ -38,7 +38,6 @@ fn fold(summary: &mut Summary, e: &EventEnvelope) {
         e.event_type == ce::USER_MESSAGE && e.causes.is_empty(),
         e.event_type == ce::TURN_COMPLETED,
         "synthetic",
-        "openai",
     );
 }
 fn view(summary: &Summary) -> TurnSummary {
@@ -188,11 +187,11 @@ fn interruption_settles_the_forwarded_chain_without_fabricating_usage() {
 }
 
 #[test]
-fn request_dialect_survives_model_swap_and_includes_cache_exactly_once() {
+fn input_includes_the_cache_exactly_once_across_a_model_swap() {
     let mut s = Summary::default();
     fold(&mut s, &input(1));
-    s.observe(&start(2, &[]), false, false, "synthetic", "anthropic");
-    s.observe(&done(3,"e2",json!({"input_tokens":10,"cache_read_input_tokens":40,"cache_creation_input_tokens":5,"output_tokens":3})),false,false,"different-model","openai");
+    s.observe(&start(2, &[]), false, false, "synthetic");
+    s.observe(&done(3,"e2",json!({"input_tokens":10,"cache_read_input_tokens":40,"cache_creation_input_tokens":5,"output_tokens":3})),false,false,"different-model");
     assert_eq!(view(&s).input, measured(55, true));
     fold(&mut s, &start(4, &[]));
     fold(
@@ -214,7 +213,7 @@ fn provider_field_presence_does_not_invent_zero_or_double_count_reasoning() {
         json!({"input_tokens":"12","output_tokens":-1}),
     ] {
         assert_eq!(
-            accounting::token_counts(&json!({"usage":usage}), "synthetic", "openai"),
+            accounting::token_counts(&json!({"usage":usage}), "synthetic"),
             (TokenCount::default(), TokenCount::default())
         );
     }
@@ -233,31 +232,28 @@ fn provider_field_presence_does_not_invent_zero_or_double_count_reasoning() {
         ),
     ] {
         assert_eq!(
-            accounting::token_counts(&json!({"usage":usage}), "synthetic", "openai"),
+            accounting::token_counts(&json!({"usage":usage}), "synthetic"),
             expected
         );
     }
     assert_eq!(
         accounting::token_counts(
             &json!({"usage":{"cache_read_input_tokens":10}}),
-            "synthetic",
-            "anthropic"
+            "synthetic"
         ),
         (measured(10, false), TokenCount::default())
     );
     assert_eq!(
         accounting::token_counts(
             &json!({"usage":{"input_tokens":u64::MAX,"cache_read_input_tokens":1,"output_tokens":0}}),
-            "synthetic",
-            "anthropic"
+            "synthetic"
         ),
         (measured(u64::MAX, false), measured(0, true))
     );
     assert_eq!(
         accounting::read_usage(
             &json!({"usage":{"cache_read_input_tokens":10}}),
-            "synthetic",
-            "anthropic"
+            "synthetic"
         )
         .unwrap()
         .prompt,
@@ -317,7 +313,7 @@ fn pending_submissions_hide_old_wakes_and_old_endings_until_their_echo() {
     clock.submitted(now);
     clock.submitted(now + Duration::from_secs(1));
     let wake = event(1, ce::WAKE, &[], json!({"text":"background"}));
-    s.observe(&wake, true, false, "synthetic", "openai");
+    s.observe(&wake, true, false, "synthetic");
     clock.observe(&s, &wake, now + Duration::from_secs(2));
     let end = event(2, ce::TURN_COMPLETED, &[], json!({}));
     fold(&mut s, &end);

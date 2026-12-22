@@ -494,12 +494,21 @@ pub fn main_model_config(entry: &crate::models::Entry, thinking: Option<&Value>)
 pub fn condenser_config(entry: &crate::models::Entry) -> Value {
     let native =
         crate::components::model_compat::native_compaction(&entry.adapter, &entry.base_url);
-    // Interactions counts thinking against the output limit and cannot turn
-    // it off, so a 1024-token budget could end in thought before any summary.
-    let max_tokens = if entry.adapter == "interactions" {
-        8192
-    } else {
-        1024
+    // Thinking counts against the output limit. Interactions cannot turn it
+    // off, and behind Messages are many models that think unless told not to,
+    // or in any case. 1024 tokens could end in thought before any summary.
+    let max_tokens = match entry.adapter.as_str() {
+        "interactions" => 8192,
+        // No more than a reply asks for, and than is free when a summary is due
+        "anthropic" => 8192
+            .min(entry.max_output().unwrap_or(4096))
+            .min(
+                entry
+                    .context_window()
+                    .map_or(u64::MAX, |all| all * 15 / 100),
+            )
+            .max(1024),
+        _ => 1024,
     };
     json!({
         "model": entry.model,
@@ -1576,6 +1585,29 @@ mod tests {
         let config = condenser_config(&model);
         assert!(config["compactionProtocol"].is_null());
         assert_eq!(config["system"], CONDENSER_SYSTEM);
+    }
+
+    /// Many models behind Messages think although nobody asked them to, and
+    /// what they think comes out of the limit for the summary.
+    #[test]
+    fn a_summary_over_messages_has_room_for_thinking() {
+        let mut model = entry("fixture", "UNUSED");
+        model.adapter = "anthropic".into();
+        for (profile, most) in [
+            (Value::Null, 4096),
+            (json!({"maxOutputTokens": 128_000}), 8192),
+            (
+                json!({"maxOutputTokens": 128_000, "contextWindow": 32_768}),
+                4915,
+            ),
+            (json!({"contextWindow": 4096}), 1024),
+            (json!({"maxOutputTokens": 2048}), 2048),
+        ] {
+            model.profile = Some(profile.clone());
+            assert_eq!(condenser_config(&model)["maxTokens"], most, "{profile}");
+        }
+        model.adapter = "openai".into();
+        assert_eq!(condenser_config(&model)["maxTokens"], 1024);
     }
 
     fn entry(id: &str, key_env: &str) -> crate::models::Entry {

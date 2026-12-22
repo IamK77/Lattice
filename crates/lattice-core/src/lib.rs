@@ -24,6 +24,7 @@ mod profile;
 mod shutdown;
 mod startup;
 mod timestamp;
+mod usage;
 
 pub use contracts::assembly::{parse_endpoint, AssemblyManifest, ComponentInstance, Wire};
 pub use contracts::component::{
@@ -158,5 +159,8 @@ pub mod unstable {
     }
     pub mod timestamp {
         pub use crate::timestamp::*;
+    }
+    pub mod usage {
+        pub use crate::usage::*;
     }
 }

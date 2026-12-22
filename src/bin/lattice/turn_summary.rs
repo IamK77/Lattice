@@ -65,7 +65,6 @@ impl LiveCount {
 struct Call {
     turn: Option<String>,
     model: String,
-    dialect: String,
     counted: bool,
 }
 
@@ -107,14 +106,7 @@ impl Default for Summary {
 }
 
 impl Summary {
-    pub fn observe(
-        &mut self,
-        event: &EventEnvelope,
-        new_turn: bool,
-        ended: bool,
-        model: &str,
-        dialect: &str,
-    ) {
+    pub fn observe(&mut self, event: &EventEnvelope, new_turn: bool, ended: bool, model: &str) {
         if new_turn {
             self.id = Some(event.id.clone());
             self.started_ms = stamp_millis(&event.time);
@@ -149,7 +141,6 @@ impl Summary {
                         Call {
                             turn: self.running.then(|| self.id.clone()).flatten(),
                             model: event.payload["model"].as_str().unwrap_or(model).to_owned(),
-                            dialect: dialect.to_owned(),
                             counted: false,
                         },
                     );
@@ -175,7 +166,7 @@ impl Summary {
                         self.live.remove(root);
                         if call.turn.is_some() && call.turn == self.id {
                             let (input, output) = if event.event_type == ce::MODEL_CALL_COMPLETED {
-                                accounting::token_counts(&event.payload, &call.model, &call.dialect)
+                                accounting::token_counts(&event.payload, &call.model)
                             } else {
                                 Default::default()
                             };
@@ -226,7 +217,7 @@ impl Summary {
             }
         }
         if payload.get("usage").is_some() {
-            let (input, output) = accounting::token_counts(payload, &call.model, &call.dialect);
+            let (input, output) = accounting::token_counts(payload, &call.model);
             if input.known.is_some() {
                 live.input = input;
             }

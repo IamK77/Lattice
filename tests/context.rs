@@ -383,6 +383,74 @@ fn compaction_cannot_separate_a_tool_call_from_its_thinking() {
     assert_eq!(assistant["reasoning_content"], "first, add them");
 }
 
+/// What came from the prompt cache takes its place in the window too, once. The
+/// gate reads a report by the names of the running model, the terminal by those
+/// of the profiles that ship, and both must come to the same number.
+#[test]
+fn cached_input_counts_toward_the_window_for_every_adapter() {
+    let entry = |adapter: &str, model: &str| lattice::models::Entry {
+        id: "fixture".into(),
+        adapter: adapter.into(),
+        model: model.into(),
+        base_url: "https://example.invalid".into(),
+        key_env: "UNUSED".into(),
+        profile: None,
+    };
+    let anthropic = json!({"input_tokens": 5, "cache_read_input_tokens": 400,
+                           "cache_creation_input_tokens": 100});
+    for (adapter, model, usage) in [
+        ("anthropic", "claude-sonnet-5", anthropic.clone()),
+        ("anthropic", "claude-opus-5-6", anthropic.clone()),
+        // Its profile has the names of the other format.
+        ("anthropic", "deepseek-v4-flash", anthropic),
+        (
+            "openai",
+            "deepseek-v4-flash",
+            json!({"prompt_tokens": 505, "prompt_cache_hit_tokens": 400}),
+        ),
+        (
+            "openai",
+            "other",
+            json!({"prompt_tokens": 505, "prompt_tokens_details": {"cached_tokens": 400}}),
+        ),
+        (
+            "responses",
+            "other",
+            json!({"input_tokens": 505, "input_tokens_details": {"cached_tokens": 400}}),
+        ),
+        (
+            "interactions",
+            "other",
+            json!({"total_input_tokens": 505, "total_cached_tokens": 400}),
+        ),
+    ] {
+        let named = lattice::profile::usage_fields(model);
+        let shown = lattice::usage::Counts::read(&usage, &named).whole_input();
+        assert_eq!(shown.unwrap().tokens, 505, "{adapter} {model}");
+        for window in [1000, 1020] {
+            let call = json!({"id": "c1", "tool": "calc", "arguments": {"numbers": [4, 7]}});
+            let mut kernel = build_gated_kernel(
+                json!({"profile": {"contextWindow": window,
+                                   "usageFields": entry(adapter, model).usage_fields()},
+                       "ratio": 0.5, "keepRecentTools": 0}),
+                json!({"script": [
+                    {"status": "ok", "usage": usage, "toolCalls": [call]},
+                    {"status": "ok", "text": "11", "usage": usage},
+                ]}),
+            );
+            say(&mut kernel, "add 4 and 7");
+            let events = kernel.log().replay(1).unwrap();
+            let decision = events
+                .iter()
+                .find(|e| e.event_type == context_gate::DECISION);
+            let measured = decision.map(|e| e.payload["measured"].clone());
+            let expected = (window == 1000).then(|| json!(505));
+            assert_eq!(measured, expected, "{adapter} {model} of {window}");
+            kernel.shutdown();
+        }
+    }
+}
+
 #[test]
 fn without_a_profile_the_gate_is_inert() {
     let kernel = start_gated_kernel(json!({}));
@@ -1139,6 +1207,40 @@ fn over_budget_waits_for_compaction_and_reuses_the_accepted_summary() {
     );
 }
 
+/// Some services refuse a request that ends with an answer of the model, others
+/// one with two user messages in a row. Wherever the old turns are cut off, the
+/// request for their summary does neither.
+#[test]
+fn the_request_for_a_summary_ends_with_one_user_message() {
+    for keep in 1..=4 {
+        let turn = |text: &str, tokens: u64| json!({"status": "ok", "text": text, "usage": {"input_tokens": tokens}});
+        let mut kernel = condensing_kernel(
+            json!({"script": [{"status": "ok", "text": "Done: a\nState: b\nOpen: c\nFacts: d"}]}),
+            json!({"script": [turn("1", 10), turn("2", 10), turn("3", 900), turn("4", 10)]}),
+            json!({"profile": {"contextWindow": 1000, "usageFields": {"input": "input_tokens"}},
+                   "ratio": 0.5, "condense": true, "keepRecentParts": keep, "minCondense": 1}),
+        );
+        for text in ["one", "two", "three", "four"] {
+            say(&mut kernel, text);
+        }
+        let events = kernel.log().replay(1).unwrap();
+        let request = events
+            .iter()
+            .find(|e| e.payload["purpose"] == context_gate::CONDENSE_PURPOSE)
+            .expect("the fourth message is over budget");
+        let parts = request.payload["input"]["parts"].as_array().unwrap();
+        let reader = kernel.log().reader();
+        let messages = lattice::components::openai_model::materialize(parts, &reader, None);
+        let messages = messages.unwrap();
+        for (at, message) in messages.iter().enumerate() {
+            let expected = if at % 2 == 0 { "user" } else { "assistant" };
+            assert_eq!(message["role"], expected, "keeping {keep}: {messages:?}");
+        }
+        assert_eq!(messages.last().unwrap()["role"], "user", "keeping {keep}");
+        kernel.shutdown();
+    }
+}
+
 #[test]
 fn a_second_condensation_rolls_the_previous_summary_in() {
     let mut kernel = condensing_kernel(
@@ -1828,10 +1930,10 @@ fn a_model_change_re_budgets_against_the_new_window_and_its_own_usage_names() {
         "with a million-token window, 900 tokens is not a reason to give anything up"
     );
 
-    // Now a model whose provider calls it something else. The script reports
-    // `input_tokens` and nothing else, so under the new name the gate measures
-    // nothing — and measuring nothing is not the same as measuring zero over
-    // budget: it must not trim on a number it did not find.
+    // Now a model whose profile calls it something else, as when DeepSeek is
+    // used through its Anthropic format. The script goes on reporting
+    // `input_tokens`: a name that is not in the report must not read as a
+    // request without input, or nothing would ever be given up again.
     kernel.injector("ui").emit(
         "answer",
         EventDraft::new(
@@ -1846,10 +1948,9 @@ fn a_model_change_re_budgets_against_the_new_window_and_its_own_usage_names() {
         ),
     );
     say(&mut kernel, "and again");
-    assert_eq!(
-        digests(&kernel),
-        after_one,
-        "the usage field changed with the model; the old name's number is not this model's"
+    assert!(
+        digests(&kernel) > after_one,
+        "900 is over budget again, whatever the profile calls it"
     );
 
     // And a change that names the numbers for a DIFFERENT provider must
