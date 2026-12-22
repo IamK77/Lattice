@@ -91,11 +91,11 @@ impl ContextGate {
         ctx: &mut Ctx,
     ) -> Result<(), String> {
         if !self.condense {
-            self.manual_compact_skipped(event, "Compaction is turned off", ctx);
+            self.manual_compact_skipped(event, Skip::Off.reason(), ctx);
             return Ok(());
         }
         if self.condense_in_flight(ctx.log())? {
-            self.manual_compact_skipped(event, "Already compacting", ctx);
+            self.manual_compact_skipped(event, Skip::Running.reason(), ctx);
             return Ok(());
         }
         let Some(id) = self.observation(ctx.log(), |state| state.forwarded_request.clone())? else {
@@ -150,7 +150,9 @@ impl ContextGate {
             ctx,
         )? {
             CondenseOutcome::Started => {}
-            CondenseOutcome::Skipped(reason) => self.manual_compact_skipped(event, reason, ctx),
+            CondenseOutcome::Skipped(skip) => {
+                self.manual_compact_skipped(event, skip.reason(), ctx)
+            }
         }
         Ok(())
     }
@@ -194,7 +196,7 @@ impl ContextGate {
         }
         let suspend = reject && current;
         let reason = if reject && !current {
-            "Compaction result belongs to an older configuration or attempt; the current pause is unchanged"
+            "A late compaction result was not used"
         } else {
             reason
         };

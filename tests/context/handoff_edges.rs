@@ -10,7 +10,7 @@ fn command(kernel: &mut Kernel, channel: &str) {
 
 #[test]
 fn manual_retry_cannot_overtake_the_previous_failure_handoff() {
-    let mut kernel = fixture_controlled(None, true, false, true);
+    let mut kernel = fixture_controlled(None, true, false, Delay::Outcomes);
     let (ask, first) = pending(&mut kernel);
     complete(
         &mut kernel,
@@ -358,4 +358,32 @@ fn a_person_who_ends_the_wait_is_not_told_that_compaction_did() {
         assert_eq!(held_back(&kernel, &ask.id), Value::Null);
         kernel.shutdown();
     }
+}
+
+#[test]
+fn a_stop_recorded_before_the_compaction_is_sent_ends_the_wait_without_a_cause() {
+    // The gate hears of its own decision before it hears of the stop, but the
+    // stop is on the ledger by then.
+    let mut kernel = fixture_controlled(None, true, false, Delay::LaunchUntilStop);
+    let ui = kernel.injector("ui");
+    let mut stopped = false;
+    kernel.subscribe_log(move |event| {
+        if event.payload["action"] == "condense" && !std::mem::replace(&mut stopped, true) {
+            ui.emit(
+                "interrupt",
+                EventDraft::new(ce::INTERRUPTED, &[], json!({"by":"user"})),
+            );
+        }
+    });
+    say(&mut kernel, "read source and two more results");
+    let events = kernel.log().replay(1).unwrap();
+    assert!(!events
+        .iter()
+        .any(|e| e.payload["purpose"] == context_gate::CONDENSE_PURPOSE));
+    assert!(events.iter().any(|e| {
+        e.payload["action"] == "compact_skipped"
+            && e.reason.as_deref() == Some("Compaction cancelled")
+    }));
+    assert_eq!(held_back(&kernel, &last_ask(&kernel)), Value::Null);
+    kernel.shutdown();
 }

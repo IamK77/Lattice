@@ -183,9 +183,38 @@ impl CondenseTrigger<'_> {
 
 enum CondenseOutcome {
     Started,
-    Skipped(&'static str),
+    Skipped(Skip),
 }
-const PAUSED: &str = "Automatic compaction is paused";
+
+/// Why no compaction was started.
+#[derive(Clone, Copy)]
+enum Skip {
+    Off,
+    Running,
+    /// By an earlier failure
+    Paused,
+    TooFew,
+}
+
+impl Skip {
+    fn reason(self) -> &'static str {
+        match self {
+            Self::Off => "Compaction is turned off",
+            Self::Running => "Already compacting",
+            Self::Paused => "Automatic compaction is paused",
+            Self::TooFew => "Too few older messages to compact",
+        }
+    }
+
+    /// The `cause` of a held request that ends because of this.
+    fn cause(self) -> &'static str {
+        match self {
+            Self::Paused => "failed",
+            Self::TooFew => "too_few",
+            Self::Off | Self::Running => "ended",
+        }
+    }
+}
 
 /// What a provider is assumed to call its usage numbers when nothing says.
 /// Anthropic's names, because those are what this gate was first written
@@ -1080,17 +1109,12 @@ impl ContextGate {
                     self.hold(event);
                     return Ok(());
                 }
-                CondenseOutcome::Skipped(reason) if self.condense => {
-                    // Paused by an earlier failure, or too little to compact.
-                    let cause = if reason == PAUSED {
-                        "failed"
-                    } else {
-                        "too_few"
-                    };
-                    Self::reject(event, reason, Some(cause), ctx);
+                // Without compaction, shortening old results is all there is.
+                CondenseOutcome::Skipped(Skip::Off) => {}
+                CondenseOutcome::Skipped(skip) => {
+                    Self::reject(event, skip.reason(), Some(skip.cause()), ctx);
                     return Ok(());
                 }
-                CondenseOutcome::Skipped(_) => {}
             }
         }
         let mut causes = vec![event.id.as_str()];
@@ -1218,13 +1242,13 @@ impl ContextGate {
         ctx: &mut Ctx,
     ) -> Result<CondenseOutcome, String> {
         if !self.condense {
-            return Ok(CondenseOutcome::Skipped("Compaction is turned off"));
+            return Ok(CondenseOutcome::Skipped(Skip::Off));
         }
         if self.condense_in_flight(ctx.log())? {
-            return Ok(CondenseOutcome::Skipped("Already compacting"));
+            return Ok(CondenseOutcome::Skipped(Skip::Running));
         }
         if !trigger.manual() && self.condensation_paused(ctx.log())? {
-            return Ok(CondenseOutcome::Skipped(PAUSED));
+            return Ok(CondenseOutcome::Skipped(Skip::Paused));
         }
         // The segment: original pointers old enough to give up, not yet
         // covered by a summary. The recent tail stays out.
@@ -1241,9 +1265,7 @@ impl ContextGate {
             .map(|id| id.to_string())
             .collect();
         if segment.len() < self.min_condense {
-            return Ok(CondenseOutcome::Skipped(
-                "Too few older messages to compact",
-            ));
+            return Ok(CondenseOutcome::Skipped(Skip::TooFew));
         }
 
         let (decision, reason) = trigger.decision(&segment);
@@ -1293,8 +1315,12 @@ impl ContextGate {
         if !self.observation(ctx.log(), |state| {
             state.condense_completion.as_deref() == Some(&event.id)
         })? {
-            return self.compact_without_summary(event, false,
-                "Compaction result belongs to an older configuration or attempt; no summary was applied", ctx);
+            return self.compact_without_summary(
+                event,
+                false,
+                "A late compaction result was not used",
+                ctx,
+            );
         }
         if event.payload["status"] != "ok" {
             return self.compact_without_summary(event, event.payload["status"] == "error",

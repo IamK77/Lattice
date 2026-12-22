@@ -34,12 +34,33 @@ impl lattice::Component for Compactor {
     }
 }
 
-// This test transport can delay a completed failure's delivery while its
-// ledger record is already visible. The real gate is still the subject.
+#[derive(Clone, Copy, PartialEq)]
+enum Delay {
+    Nothing,
+    /// An outcome is on the ledger, and the gate hears of it when released.
+    Outcomes,
+    /// The gate hears of its own decision only once a stop is on the ledger.
+    LaunchUntilStop,
+}
+
+// This test transport can delay a delivery while the ledger already shows more.
+// The real gate is still the subject.
 struct DeferredGate {
     inner: context_gate::ContextGate,
-    delay_outcomes: bool,
+    delay: Delay,
     buffered: Vec<lattice::EventEnvelope>,
+}
+fn wait_for_a_stop(log: &lattice::LogReader) {
+    let limit = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !log
+        .replay(1)
+        .unwrap()
+        .iter()
+        .any(|e| e.event_type == ce::INTERRUPTED && e.payload["by"] == "user")
+    {
+        assert!(std::time::Instant::now() < limit, "no stop was recorded");
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
 }
 impl lattice::Component for DeferredGate {
     fn restore(&mut self, ctx: &mut lattice::Ctx) {
@@ -50,7 +71,7 @@ impl lattice::Component for DeferredGate {
             for held in std::mem::take(&mut self.buffered) {
                 lattice::Component::handle(&mut self.inner, "handoff", &held, ctx);
             }
-        } else if self.delay_outcomes
+        } else if self.delay == Delay::Outcomes
             && port == "handoff"
             && event.event_type == context_gate::DECISION
             && matches!(
@@ -60,6 +81,9 @@ impl lattice::Component for DeferredGate {
         {
             self.buffered.push(event.clone());
         } else {
+            if self.delay == Delay::LaunchUntilStop && event.payload["action"] == "condense" {
+                wait_for_a_stop(ctx.log());
+            }
             lattice::Component::handle(&mut self.inner, port, event, ctx);
         }
     }
@@ -70,14 +94,14 @@ fn fixture_with_compactor(
     deliver_summary: bool,
     crash: bool,
 ) -> Kernel {
-    fixture_controlled(log, deliver_summary, crash, false)
+    fixture_controlled(log, deliver_summary, crash, Delay::Nothing)
 }
 
 fn fixture_controlled(
     log: Option<&std::path::Path>,
     deliver_summary: bool,
     crash: bool,
-    delay_outcomes: bool,
+    delay: Delay,
 ) -> Kernel {
     let mut registry: HashMap<String, lattice::ComponentManifest> = [
         (silent_ui::NAME.into(), silent_ui::manifest()),
@@ -105,7 +129,7 @@ fn fixture_controlled(
         Box::new(move |c| {
             Box::new(DeferredGate {
                 inner: context_gate::ContextGate::from_config(c),
-                delay_outcomes,
+                delay,
                 buffered: Vec::new(),
             })
         }),
