@@ -36,6 +36,8 @@
    OpenAI 兼容的 DeepSeek 工具轮使用 `reasoning_content`。原生 Anthropic、DeepSeek Anthropic 与既有自定义入口保留原有的工具轮空块策略：思考在内容前部，有原始签名时带回签名，非工具轮不因此强制附加推理。新支持的兼容 Messages 入口则回传真实存在的思考和签名，包括非工具轮，不凭空补空块。端点清单与验证范围见[服务商指南](../guides/model-providers.zh-CN.md)，不能把某个端点的接受规则当作所有服务的共同保证。
 
    **跨方言兼容性有边界**：可读正文可以迁移，目标方言没有对应位置的签名不迁移，也不伪造新签名。DeepSeek 的 Anthropic 格式端点与 Anthropic 官方端点不能视为同一实现；官方端点对无签名块的接受行为尚无完整验证，封存的 `redacted_thinking` 也不是所有兼容端点都支持。跨端点切换可能因此被拒，不能保证已有推理历史总能无损续接。
+
+   **前文变过以后，旧推理可能被拒收**。部分 Claude 型号把每个思考块和它前面的系统提示、工具清单、消息绑在一起，其中任何一样变了，再送回这个块就报 400（[prefix check](https://platform.claude.com/docs/en/build-with-claude/preserved-thinking/prefix-checks)）。写纪要、用纪要替换旧消息、截短旧工具结果、换系统提示或工具清单，都会改变前文。Messages 适配件先照原样回传；端点以 `The block is bound to a different conversation` 拒绝时，同一次调用改用 `prefix_mismatch_behavior: "drop_block"` 重发，由端点丢掉对不上的块，重发时也不带没有签名的块。思考关闭时不能带这个设置，代理也可能不接受或不转发它，这两种情况改为不送任何旧思考。成功的做法在这个适配件实例里一直沿用，重启后从头判断；适配件给出一次提示，流水里的推理零件不变。判断只看这一种拒绝，不看型号名或地址，没有这项校验的端点收到的请求不变。这只解决前文变化引起的拒绝：设了思考档位时，写纪要的请求要求关闭思考，做这项校验的型号里官方只写了 Haiku 5.5 接受，其余型号仍会拒绝写纪要。
 3. **推理与它那一轮的工具调用同生共死**。这条不需要额外执法：上下文关卡做取舍的单位是"指向某条事件的指针"，只能整条留下或整条换成摘要件，没有能力伸进事件里单独摘掉推理。
 
 Chat Completions 适配件还可在完成事件中保留 `chatMessage`，携带原始 `reasoning_content`、`reasoning`、`reasoning_details` 或分块 `content`。这些字段用于同方言历史回传，不供核心解释；已经收到的原字段也可随非工具轮回传，以满足保留完整思考历史的服务。工具调用自身的附加字段放在该条 `toolCalls` 的 `opaque.chat` 中：`extra_content` 保留该调用的签名等资料，`arguments` 保留原始 JSON 字符串，回传前验证它与中立参数对象一致。签名不复制到其他调用，也不通过 Responses 的共用材料读取路径带入另一种协议。现有 Schema 允许这些扩展，不改变事件信封或工具执行参数。跨服务的签名是否仍可接受，仍属上述兼容边界。
@@ -83,7 +85,7 @@ Responses 适配件以 `responsesOutput` 保留原始输出项，以推理零件
 
 一轮从收到输入开始，到本循环发出 `turn_completed` 为止；等后台结果而暂停（`loop.waiting`）和进程重启都不算结束，批数和“是否提醒过”接着算，重启后从流水重新数出。
 
-收窄工具清单和只出现一次的提醒都会改变后续请求的前文。部分模型服务要求带签名的思考原样接在不变的前文之后（例如 Anthropic 的 [prefix check](https://platform.claude.com/docs/en/build-with-claude/preserved-thinking/prefix-checks)），这类模型开着思考时可能拒绝请求；循环不处理这种差异，由方言适配件负责。
+收窄工具清单和只出现一次的提醒都会改变后续请求的前文。部分模型服务要求带签名的思考原样接在不变的前文之后，否则拒绝请求；循环不处理这种差异，由方言适配件负责，Messages 适配件的做法见上文“推理内容”第 2 条。
 
 选项写错（类型不对、有不认识的字段、工具名或提醒为空、`maxToolRounds` 为 0、`require` 没有配 `tools`）时，循环在启动时记 `core.component_failed` 并停用，不回退到默认值。
 
