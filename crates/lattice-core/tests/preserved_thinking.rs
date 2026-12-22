@@ -1,14 +1,9 @@
-//! Conversations with a model that ties its thinking to what came before it.
+//! Conversations with models that are particular about thinking: they tie it
+//! to what came before it, and want it signed.
 //!
-//! The local endpoint applies the documented rule
-//! (<https://platform.claude.com/docs/en/build-with-claude/preserved-thinking/prefix-checks>):
-//! it signs every thinking block over the system prompt, tools and messages
-//! before it, and refuses a request that sends a block back after any of those
-//! changed. The loop, the context gate and the adapter are the real ones, so
-//! each test makes its change the way a conversation makes it.
-//!
-//! This is the documentation played locally. It is not evidence of what the
-//! real endpoint does beyond what is written there.
+//! The endpoint is the documentation played locally, see [`claude_api`]. The
+//! loop, the context gate and the adapter are the real ones, so each test makes
+//! its change the way a conversation makes it.
 
 mod claude_api;
 
@@ -141,8 +136,10 @@ fn start(api: &Api, setup: Setup) -> Chat {
     }
     gate["modelName"] = json!("first");
     let model = |path: &str, thinking: Value| {
+        // The product gives a summary 1024 tokens, for a call that does not think.
+        let most = if thinking == json!(false) { 1024 } else { 4096 };
         json!({"baseUrl": format!("{}/{path}", api.base), "apiKeyEnv": KEY,
-               "model": "synthetic", "thinking": thinking, "prompt": null,
+               "model": "synthetic", "thinking": thinking, "prompt": null, "maxTokens": most,
                "system": format!("Fallback instructions of {path}.")})
     };
     let assembly = AssemblyManifest {
@@ -317,6 +314,16 @@ fn shortened_tool_results() {
     assert_eq!(chat.notes().len(), 1, "said once: {:?}", chat.notes());
 }
 
+/// A small window, and a summary once it is nearly full.
+fn summarizing(condenser_thinking: Value) -> Setup<'static> {
+    Setup {
+        gate: json!({"profile": {"contextWindow": 1000}, "condense": true,
+                     "keepRecentParts": 2, "minCondense": 2}),
+        condenser_thinking,
+        ..Default::default()
+    }
+}
+
 /// The call that writes the summary sends old turns under other instructions
 /// and without tools; the turns kept after it then follow a summary.
 fn check_summary(condenser_thinking: Value) -> (Api, Chat) {
@@ -331,20 +338,11 @@ fn check_summary(condenser_thinking: Value) -> (Api, Chat) {
         ],
         vec![says(SUMMARY)],
     );
-    let mut chat = start(
-        &api,
-        Setup {
-            gate: json!({"profile": {"contextWindow": 1000}, "condense": true,
-                         "keepRecentParts": 2, "minCondense": 2}),
-            condenser_thinking,
-            ..Default::default()
-        },
-    );
+    let mut chat = start(&api, summarizing(condenser_thinking));
     assert_eq!(chat.say("look three times")["text"], "three looks");
     assert_eq!(chat.recorded(context_gate::SUMMARY).len(), 1);
     assert_eq!(chat.say("and now?")["text"], "still here");
     assert_recovered(&api);
-    assert_eq!(api.refused("condense"), 1);
     (api, chat)
 }
 
@@ -500,6 +498,97 @@ fn a_side_conversation_whose_parent_moved_on() {
     parent.say("second question");
     assert_eq!(side.say("and now?")["text"], "two");
     assert_recovered(&api);
+}
+
+// --------------------------------------------- thinking without a signature
+
+#[test]
+fn a_tool_turn_without_thinking() {
+    let api = Api::start(
+        Endpoint::Direct,
+        vec![
+            calls("a", "look"),
+            calls("b", "look").unthought(),
+            calls("c", "look"),
+            says("three looks"),
+            says("still here"),
+        ],
+        vec![],
+    );
+    let mut chat = start(&api, Setup::default());
+    assert_eq!(chat.say("look three times")["text"], "three looks");
+    assert_eq!(chat.say("and now?")["text"], "still here");
+    let seen = api.seen("main");
+    let refusal = seen[2].refused.as_ref().unwrap();
+    assert!(refusal.contains("signature: Field required"), "{refusal}");
+    assert_eq!(api.refused("main"), 1);
+    // Only the block without a signature is gone, and nothing else is asked for.
+    assert_eq!(seen[2].thinking_sent(), 2);
+    assert_eq!(seen[3].thinking_sent(), 1);
+    let last = seen.last().unwrap();
+    assert_eq!(last.kept.len(), 2);
+    assert!(last.body.get("thinking").is_none() && !last.header);
+    assert!(chat.notes().is_empty(), "nothing was lost");
+}
+
+#[test]
+fn an_endpoint_that_needs_thinking_on_tool_turns() {
+    let api = Api::start(
+        Endpoint::NeedsThinking,
+        vec![
+            calls("a", "look"),
+            calls("b", "look").unthought(),
+            calls("c", "look").using(900),
+            says("three looks"),
+            calls("d", "look").unthought(),
+            says("still here"),
+        ],
+        vec![says(SUMMARY)],
+    );
+    let mut chat = start(&api, summarizing(json!(false)));
+    assert_eq!(chat.say("look three times")["text"], "three looks");
+    chat.dial(effort(json!(false)));
+    assert_eq!(chat.say("and now?")["text"], "still here");
+    // It gets what it always got: nothing is refused, so nothing changes.
+    assert_eq!(api.refused("main") + api.refused("condense"), 0);
+    let condense = api.seen("condense");
+    assert_eq!(condense.len(), 1);
+    assert_eq!(condense[0].body["thinking"], json!({"type": "disabled"}));
+    assert_eq!(condense[0].body["max_tokens"], 1024);
+    let last = api.seen("main").pop().unwrap();
+    assert_eq!(last.body["thinking"], json!({"type": "disabled"}));
+    assert!(last.thinking_sent() > 0);
+    assert!(chat.notes().is_empty());
+}
+
+/// A conversation that began on another service goes on with Claude.
+#[test]
+fn thinking_recorded_without_a_signature() {
+    let dir = tempfile::tempdir().unwrap();
+    let ledger = dir.path().join("moved.jsonl");
+    let kept = || Setup {
+        ledger: Some(&ledger),
+        ..Default::default()
+    };
+    let other = Api::start(
+        Endpoint::NeedsThinking,
+        vec![calls("a", "look"), says("one look")],
+        vec![],
+    );
+    let mut chat = start(&other, kept());
+    chat.say("look");
+    drop(chat);
+    let api = Api::start(
+        Endpoint::Direct,
+        vec![calls("b", "look"), says("two looks")],
+        vec![],
+    );
+    let mut chat = start(&api, kept());
+    assert_eq!(chat.say("look again")["text"], "two looks");
+    assert_eq!(api.refused("main"), 1);
+    assert_eq!(api.seen("main").pop().unwrap().kept.len(), 1);
+    let first = &chat.recorded(ce::MODEL_CALL_COMPLETED)[0];
+    assert_eq!(first.payload["reasoning"][0]["text"], "a thought");
 }
 
 // --------------------------------------------- when the setting cannot help

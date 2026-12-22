@@ -4,6 +4,8 @@
 //! before it, and refuses a request that sends a block back after any of those
 //! changed
 //! (<https://platform.claude.com/docs/en/build-with-claude/preserved-thinking/prefix-checks>).
+//! It takes no thinking block without a signature, and thinking takes its share
+//! of the output limit.
 //!
 //! It is not evidence of what the real endpoint does beyond what is written
 //! there.
@@ -19,12 +21,19 @@ use sha2::{Digest, Sha256};
 
 const BETA: &str = "thinking-binding-controls-2026-08-01";
 pub const BOUND: &str = "Invalid `signature` in `thinking` block. The block is bound to a different conversation. Remove the block, or set `thinking.block_binding.prefix_mismatch_behavior` to \"drop_block\".";
+/// What a reply spends on thinking, out of its output limit.
+const THOUGHT: u64 = 1024;
 pub const SUMMARY: &str = "Done: looked twice\nState: idle\nOpen: none\nFacts: none";
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Endpoint {
-    /// The API itself, or a gateway that forwards everything.
+    /// The API itself, or a gateway that forwards everything, with a model
+    /// that can turn thinking off: Claude Haiku 5.5.
     Direct,
+    /// Not Claude: takes `disabled`, checks and sends no signature, and needs
+    /// a thinking block in front of every tool call, as DeepSeek did when it
+    /// was measured on 2026-07-31.
+    NeedsThinking,
     /// A gateway that forwards the body but not the beta header.
     LosesHeader,
     /// A gateway that forwards neither the header nor the setting.
@@ -38,26 +47,31 @@ pub enum Endpoint {
 pub struct Reply {
     /// Its thinking comes sealed, as `redacted_thinking`.
     pub sealed: bool,
+    /// The model went without thinking, as it may on any request.
+    pub unthought: bool,
     pub text: &'static str,
-    pub tool: Option<(&'static str, &'static str)>,
+    /// Call id, tool name and arguments.
+    pub tool: Option<(&'static str, &'static str, Value)>,
     pub input_tokens: u64,
+    /// The input that came from the cache. `input_tokens` does not count it.
+    pub cached_tokens: u64,
 }
 
 pub fn calls(id: &'static str, tool: &'static str) -> Reply {
     Reply {
-        sealed: false,
-        text: "",
-        tool: Some((id, tool)),
-        input_tokens: 100,
+        tool: Some((id, tool, json!({}))),
+        ..says("")
     }
 }
 
 pub fn says(text: &'static str) -> Reply {
     Reply {
         sealed: false,
+        unthought: false,
         text,
         tool: None,
         input_tokens: 100,
+        cached_tokens: 0,
     }
 }
 
@@ -69,6 +83,11 @@ impl Reply {
 
     pub fn sealed(mut self) -> Self {
         self.sealed = true;
+        self
+    }
+
+    pub fn unthought(mut self) -> Self {
+        self.unthought = true;
         self
     }
 }
@@ -119,11 +138,17 @@ impl Api {
             for socket in listener.incoming() {
                 let Ok(mut socket) = socket else { break };
                 let (head, body) = read_request(&mut socket);
-                let path = head.split('/').nth(1).unwrap_or_default().to_string();
+                let body: Value = serde_json::from_str(&body).unwrap();
+                // The product's two adapters share an address.
+                let path = if body["system"].to_string().contains("You condense") {
+                    "condense"
+                } else {
+                    head.split('/').nth(1).unwrap_or_default()
+                };
                 let mut request = Seen {
                     header: head.contains(BETA),
-                    body: serde_json::from_str(&body).unwrap(),
-                    path,
+                    path: path.to_string(),
+                    body,
                     refused: None,
                     kept: Vec::new(),
                     dropped: Vec::new(),
@@ -132,7 +157,7 @@ impl Api {
                     Ok(()) => {
                         let reply = scripts.get_mut(&request.path).unwrap().pop_front();
                         let reply = reply.expect("the script covers every accepted request");
-                        (200, stream(&request, &reply))
+                        (200, stream(endpoint, &request, &reply))
                     }
                     Err((status, message)) => {
                         request.refused = Some(message.clone());
@@ -226,13 +251,16 @@ fn before(body: &Value, content: &[Value]) -> String {
 }
 
 /// The documented outcome for one request: accepted, or this error.
-///
-/// One rule is left out: most models that run this check also refuse
-/// `thinking: disabled`. With thinking off, this is Claude Haiku 5.5.
 fn judge(endpoint: Endpoint, request: &mut Seen) -> Result<(), (u16, String)> {
     let refuse = |message: String| Err((400, message));
     if let Endpoint::Always400(message) = endpoint {
         return refuse(message.to_string());
+    }
+    if endpoint == Endpoint::NeedsThinking {
+        return match tool_turn_without_thinking(&request.body) {
+            Some(at) => refuse(format!("messages.{at}: thinking must be passed back")),
+            None => Ok(()),
+        };
     }
     let header =
         request.header && !matches!(endpoint, Endpoint::LosesHeader | Endpoint::LosesSetting);
@@ -277,9 +305,24 @@ fn judge(endpoint: Endpoint, request: &mut Seen) -> Result<(), (u16, String)> {
     Ok(())
 }
 
-fn stream(request: &Seen, reply: &Reply) -> String {
+/// The first assistant message that calls a tool and does not lead with
+/// thinking.
+fn tool_turn_without_thinking(body: &Value) -> Option<usize> {
+    let messages = body["messages"].as_array().unwrap();
+    messages.iter().position(|message| {
+        let content = message["content"].as_array();
+        content.is_some_and(|content| {
+            content.iter().any(|block| block["type"] == "tool_use") && !is_thinking(&content[0])
+        })
+    })
+}
+
+fn stream(endpoint: Endpoint, request: &Seen, reply: &Reply) -> String {
     let mut events = vec![json!({"type": "message_start", "message": {
-        "usage": {"input_tokens": reply.input_tokens}}})];
+        "usage": {"input_tokens": reply.input_tokens, "cache_creation_input_tokens": 0,
+                  "cache_read_input_tokens": reply.cached_tokens}}})];
+    let thinks = request.body["thinking"]["type"] != "disabled" && !reply.unthought;
+    let cut = thinks && request.body["max_tokens"].as_u64().unwrap() <= THOUGHT;
     let mut index = 0;
     let mut block = |start: Value, delta: Value| {
         events.push(json!({"type": "content_block_start", "index": index, "content_block": start}));
@@ -289,7 +332,12 @@ fn stream(request: &Seen, reply: &Reply) -> String {
         events.push(json!({"type": "content_block_stop", "index": index}));
         index += 1;
     };
-    if request.body["thinking"]["type"] != "disabled" {
+    if thinks && endpoint == Endpoint::NeedsThinking {
+        block(
+            json!({"type": "thinking", "thinking": ""}),
+            json!({"type": "thinking_delta", "thinking": "a thought"}),
+        );
+    } else if thinks {
         let content: Vec<Value> = blocks(&request.body)
             .into_iter()
             .filter(|(_, _, block)| !is_thinking(block))
@@ -312,19 +360,21 @@ fn stream(request: &Seen, reply: &Reply) -> String {
             );
         }
     }
-    if !reply.text.is_empty() {
+    if !cut && !reply.text.is_empty() {
         block(
             json!({"type": "text", "text": ""}),
             json!({"type": "text_delta", "text": reply.text}),
         );
     }
-    if let Some((id, tool)) = reply.tool {
+    if let (false, Some((id, tool, arguments))) = (cut, &reply.tool) {
         block(
             json!({"type": "tool_use", "id": id, "name": tool, "input": {}}),
-            json!({"type": "input_json_delta", "partial_json": "{}"}),
+            json!({"type": "input_json_delta", "partial_json": arguments.to_string()}),
         );
     }
-    let stop = if reply.tool.is_some() {
+    let stop = if cut {
+        "max_tokens"
+    } else if reply.tool.is_some() {
         "tool_use"
     } else {
         "end_turn"

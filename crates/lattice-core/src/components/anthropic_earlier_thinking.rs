@@ -45,13 +45,7 @@ impl EarlierThinking {
         match self {
             Self::AsRecorded => (Cow::Borrowed(body), None),
             Self::DropChanged { .. } if thinks_adaptively(body) => {
-                // An endpoint that checks signatures takes no block without one,
-                // such as the empty block a tool turn gets for other services.
-                let mut body = keeping(body, |block| {
-                    !is_thinking(block)
-                        || block["type"] == "redacted_thinking"
-                        || block["signature"].is_string()
-                });
+                let mut body = body.clone();
                 // The setting needs the type spelled out. It is what these
                 // models do anyway when a request leaves `thinking` unsaid.
                 body["thinking"]["type"] = json!("adaptive");
@@ -75,8 +69,10 @@ impl EarlierThinking {
         let message = failure["error"]["message"].as_str()?;
         let bad_request = message.starts_with("API error 400: ");
         match self {
-            Self::AsRecorded => (bad_request && message.contains(REFUSAL) && sends_thinking(sent))
-                .then_some(Self::DropChanged { proven: false }),
+            Self::AsRecorded => {
+                (bad_request && message.contains(REFUSAL) && sends(sent, is_thinking))
+                    .then_some(Self::DropChanged { proven: false })
+            }
             // Thinking is off, so there was no setting to go without.
             Self::DropChanged { .. } if !carries_setting(sent) => None,
             // The first request with the setting: whatever the endpoint has
@@ -118,19 +114,20 @@ fn is_thinking(block: &Value) -> bool {
     )
 }
 
-fn sends_thinking(body: &Value) -> bool {
+/// Is there a content block like this in the request?
+pub(super) fn sends(body: &Value, like: impl Fn(&Value) -> bool) -> bool {
     body["messages"]
         .as_array()
         .into_iter()
         .flatten()
         .filter_map(|message| message["content"].as_array())
         .flatten()
-        .any(is_thinking)
+        .any(like)
 }
 
 /// The same request with only the content blocks that `keep` accepts. A message
 /// left without any goes too.
-fn keeping(body: &Value, keep: impl Fn(&Value) -> bool) -> Value {
+pub(super) fn keeping(body: &Value, keep: impl Fn(&Value) -> bool) -> Value {
     let mut body = body.clone();
     if let Some(messages) = body["messages"].as_array_mut() {
         messages.retain_mut(|message| {
@@ -154,9 +151,9 @@ mod tests {
             {"role": "assistant", "content": [
                 {"type": "thinking", "thinking": "", "signature": "s"},
                 {"type": "redacted_thinking", "data": "d"},
-                {"type": "thinking", "thinking": ""},
                 {"type": "text", "text": "answer"}]},
-            {"role": "assistant", "content": [{"type": "thinking", "thinking": ""}]},
+            {"role": "assistant", "content": [
+                {"type": "thinking", "thinking": "", "signature": "s"}]},
             {"role": "user", "content": [{"type": "text", "text": "next"}]},
         ]});
         if !thinking.is_null() {
@@ -173,16 +170,7 @@ mod tests {
 
         let (sent, beta) = EarlierThinking::DropChanged { proven: false }.request(&recorded);
         assert_eq!(beta, Some(BETA));
-        assert_eq!(sent["messages"].as_array().unwrap().len(), 3);
-        assert_eq!(sent["messages"][0], recorded["messages"][0]);
-        assert_eq!(
-            sent["messages"][1]["content"],
-            json!([
-                {"type": "thinking", "thinking": "", "signature": "s"},
-                {"type": "redacted_thinking", "data": "d"},
-                {"type": "text", "text": "answer"},
-            ])
-        );
+        assert_eq!(sent["messages"], recorded["messages"]);
 
         let off = body(json!({"type": "disabled"}));
         for way in [
@@ -192,6 +180,8 @@ mod tests {
             let (sent, beta) = way.request(&off);
             assert_eq!(beta, None);
             assert_eq!(sent["thinking"], off["thinking"]);
+            assert_eq!(sent["messages"].as_array().unwrap().len(), 3);
+            assert_eq!(sent["messages"][0], off["messages"][0]);
             assert_eq!(
                 sent["messages"][1]["content"],
                 json!([{"type": "text", "text": "answer"}])
