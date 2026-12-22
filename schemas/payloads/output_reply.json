@@ -10,6 +10,32 @@
     "cancelled": {
       "type": "boolean"
     },
+    "finishedBy": {
+      "type": "object",
+      "description": "The successful tool call that ended the turn, when the loop is configured with finish tools; `text` is then null",
+      "required": [
+        "tool"
+      ],
+      "properties": {
+        "call": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tool": {
+          "type": "string"
+        }
+      }
+    },
+    "finished": {
+      "type": "boolean",
+      "description": "false when the loop requires a finish tool and the turn ended without one"
+    },
+    "reason": {
+      "type": "string",
+      "description": "Why `finished` is false, such as finish_tool_missing"
+    },
     "error": {
       "anyOf": [
         {
