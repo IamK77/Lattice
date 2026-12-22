@@ -36,9 +36,10 @@ release. Published artifacts and their publication dates are recorded in
   when that command has ended or moved to the background. A client that attaches
   to `lattice serve`, or asks it for older history, gets its answer then too.
 - `yieldAfterMs` in the configuration of the shell component is accepted and
-  ignored. An assembly of your own needs two more wires: `ui.interrupt` to
-  `shell.control`, or an interrupt does not reach a command, and `ui.answer` to
-  `shell.answer`, or a command cannot be moved to the background.
+  ignored. A complete assembly of your own (`LATTICE_ASSEMBLY`) needs the wire
+  `ui.answer` to `shell.answer` to move commands to the background; Ctrl+B says
+  so when it is missing. Export the assembly again, or add the wire together with
+  `ui.interrupt` to `shell.control`.
 - Stopping `lattice serve` cancels the turns that are running instead of waiting
   for them to end.
 - `Watch` keeps going when it cannot read part of a directory tree and lists the

@@ -564,6 +564,28 @@ fn a_request_over_no_wire_still_gets_a_receipt() {
     assert!(work.survived());
 }
 
+/// An assembly written before the shell took interrupts does not connect them.
+/// Esc must stop its commands all the same.
+#[test]
+fn an_interrupt_over_no_wire_still_stops_the_command() {
+    let directory = tempfile::tempdir().unwrap();
+    let work = Work::new(directory.path(), "work");
+    let shell = shell_tools::manifest();
+    let options = KernelOptions::default();
+    let mut stream = Stream::of(assembled_without(
+        "shell.control",
+        shell,
+        json!({}),
+        options,
+    ));
+    stream.run("work", &work);
+    stream.interrupt();
+    stream.outcome("work");
+    assert!(!work.survived());
+    let events = stream.close();
+    assert_cancelled(&events, "work");
+}
+
 /// Only the frontends named may ask, and the kernel stamps who did.
 #[test]
 fn a_request_counts_only_from_a_controller() {
