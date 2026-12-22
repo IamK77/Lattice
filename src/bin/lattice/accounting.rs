@@ -2,7 +2,9 @@
 //! event order; fallible peak writes remain separate from pure measurement updates.
 use super::event_inputs::{stamp_millis, EventInputs};
 use super::material::accumulates;
+use lattice::usage::Counts;
 use lattice::view::{
+    activity::TokenCount,
     facts::json_bytes,
     peaks::{GrowthSummary, Peaks, State as PeakState},
 };
@@ -233,12 +235,11 @@ impl Accounting {
 }
 
 /// Preflight is read-only: the request pairing is consumed by the later fold,
-/// including a completion without usage. Dialect still comes from the current model.
+/// including a completion without usage.
 pub(super) fn completed_usage(
     event: &EventEnvelope,
     inputs: &EventInputs,
     fallback_model: &str,
-    dialect: &str,
 ) -> Option<Usage> {
     if event.event_type != ce::MODEL_CALL_COMPLETED || event.payload.get("purpose").is_some() {
         return None;
@@ -247,7 +248,7 @@ pub(super) fn completed_usage(
     let model = begun
         .map(|(model, _)| model.as_str())
         .unwrap_or(fallback_model);
-    let mut usage = read_usage(&event.payload, model, dialect)?;
+    let mut usage = read_usage(&event.payload, model)?;
     if let (Some((_, began)), Some(ended)) = (begun, stamp_millis(&event.time)) {
         usage.millis = (ended - began).max(0) as u64;
     }
@@ -256,116 +257,36 @@ pub(super) fn completed_usage(
 
 /// Provider count parsing is also used for expert progress, without adding that
 /// progress to this conversation's accumulated usage.
-pub(super) fn read_usage(payload: &Value, model: &str, dialect: &str) -> Option<Usage> {
+pub(super) fn read_usage(payload: &Value, model: &str) -> Option<Usage> {
     let usage = payload.get("usage")?;
-    let fields = UsageFields::read(usage, model);
+    let counts = Counts::read(usage, &lattice::profile::usage_fields(model));
     Some(Usage {
-        prompt: fields.prompt(dialect).known.unwrap_or(0),
-        cached: fields.cached.unwrap_or(0),
-        written: fields.written.unwrap_or(0),
-        output: fields.output.unwrap_or(0),
-        reasoning: fields.reasoning.unwrap_or(0),
+        prompt: counts.whole_input().map_or(0, |input| input.tokens),
+        cached: counts.cached.unwrap_or(0),
+        written: counts.written.unwrap_or(0),
+        output: counts.output.unwrap_or(0),
+        reasoning: counts.reasoning.unwrap_or(0),
         millis: 0,
         calls: 1,
     })
 }
 
-/// Preserve field presence for the activity summary while sharing the existing
-/// profile aliases, cache inclusion, and nonzero-fallback precedence.
-pub(super) fn token_counts(
-    payload: &Value,
-    model: &str,
-    dialect: &str,
-) -> (
-    lattice::view::activity::TokenCount,
-    lattice::view::activity::TokenCount,
-) {
+/// The same counts for the activity summary, which tells a number that was not
+/// reported from a zero.
+pub(super) fn token_counts(payload: &Value, model: &str) -> (TokenCount, TokenCount) {
     let Some(usage) = payload.get("usage") else {
         return Default::default();
     };
-    let fields = UsageFields::read(usage, model);
-    (
-        fields.prompt(dialect),
-        lattice::view::activity::TokenCount {
-            known: fields.output,
-            complete: fields.output.is_some(),
-        },
-    )
-}
-
-struct UsageFields {
-    input: Option<u64>,
-    cached: Option<u64>,
-    written: Option<u64>,
-    output: Option<u64>,
-    reasoning: Option<u64>,
-}
-
-impl UsageFields {
-    fn prompt(&self, dialect: &str) -> lattice::view::activity::TokenCount {
-        // Optional cache buckets contribute to input. A cache-only report is
-        // useful, but it is a lower bound rather than a complete input count.
-        let anthropic = dialect == "anthropic";
-        if self.input.is_none() && self.cached.is_none() && (!anthropic || self.written.is_none()) {
-            return Default::default();
-        }
-        let input = self.input.unwrap_or(0);
-        let cached = self.cached.unwrap_or(0);
-        let total = if anthropic {
-            input
-                .checked_add(cached)
-                .and_then(|n| n.checked_add(self.written.unwrap_or(0)))
-        } else {
-            Some(input.max(cached))
-        };
-        lattice::view::activity::TokenCount {
-            known: Some(total.unwrap_or(u64::MAX)),
-            complete: self.input.is_some() && total.is_some(),
-        }
-    }
-
-    fn read(usage: &Value, model: &str) -> Self {
-        let named = lattice::profile::usage_fields(model);
-        let at = |path: &str| -> Option<u64> {
-            let mut cur = usage;
-            for step in path.split('.') {
-                cur = cur.get(step)?;
-            }
-            cur.as_u64()
-        };
-        let get = |role: &str, fallbacks: &[&str]| -> Option<u64> {
-            let declared = named.get(role).and_then(Value::as_str).and_then(at);
-            declared
-                .filter(|n| *n > 0)
-                .or_else(|| fallbacks.iter().filter_map(|f| at(f)).find(|n| *n > 0))
-                .or(declared)
-                .or_else(|| fallbacks.iter().find_map(|f| at(f)))
-        };
-        let input = get("input", &["input_tokens", "prompt_tokens"]);
-        let cached = get(
-            "cacheRead",
-            &[
-                "cache_read_input_tokens",
-                "prompt_cache_hit_tokens",
-                "prompt_tokens_details.cached_tokens",
-                "input_tokens_details.cached_tokens",
-            ],
-        );
-        let written = get("cacheWrite", &["cache_creation_input_tokens"]);
-        Self {
-            input,
-            cached,
-            written,
-            output: get("output", &["output_tokens", "completion_tokens"]),
-            reasoning: get(
-                "reasoning",
-                &[
-                    "completion_tokens_details.reasoning_tokens",
-                    "output_tokens_details.reasoning_tokens",
-                ],
-            ),
-        }
-    }
+    let counts = Counts::read(usage, &lattice::profile::usage_fields(model));
+    let input = counts.whole_input().map(|input| TokenCount {
+        known: Some(input.tokens),
+        complete: input.complete,
+    });
+    let output = TokenCount {
+        known: counts.output,
+        complete: counts.output.is_some(),
+    };
+    (input.unwrap_or_default(), output)
 }
 
 /// Growth counts positive deltas per material kind, not repeated snapshots.

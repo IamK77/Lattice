@@ -165,7 +165,7 @@ fn context_checkpoint_tail_preserves_epochs_pending_promotions_and_target_summar
     let gate = ContextGate::from_config(None);
     assert!(gate.condense_in_flight(&log.reader()).unwrap());
     assert_eq!(
-        gate.last_main_usage(&log.reader(), "input_tokens").unwrap(),
+        gate.last_main_usage(&log.reader()).unwrap()["input_tokens"],
         17
     );
     let plain = append(&mut log, SUMMARY, &[], json!({"covers":[],"text":"plain"}));
@@ -212,7 +212,7 @@ fn context_checkpoint_tail_preserves_epochs_pending_promotions_and_target_summar
     assert!(!resumed.condense_in_flight(&log.reader()).unwrap());
     assert!(!resumed.condensation_paused(&log.reader()).unwrap());
     assert_eq!(
-        resumed.last_main_usage(&log.reader(), "alternate").unwrap(),
+        resumed.last_main_usage(&log.reader()).unwrap()["alternate"],
         41
     );
     let actual = resumed

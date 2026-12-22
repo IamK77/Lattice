@@ -552,9 +552,9 @@ impl Ui {
             .model
             .catalog()
             .current()
-            .map(|m| (m.model.clone(), m.dialect.clone()))
+            .map(|m| m.model.clone())
             .unwrap_or_default();
-        self.domain.background.refresh(&model.0, &model.1);
+        self.domain.background.refresh(&model);
     }
 
     #[cfg(test)]

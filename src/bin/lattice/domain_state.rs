@@ -132,7 +132,6 @@ impl<T: TurnState, B: BackgroundState<T::Clock>> Domain<T, B> {
             event,
             &self.event_inputs,
             current.map(|row| row.model.as_str()).unwrap_or_default(),
-            current.map(|row| row.dialect.as_str()).unwrap_or_default(),
         )
     }
 
@@ -172,7 +171,6 @@ impl<T: TurnState, B: BackgroundState<T::Clock>> Domain<T, B> {
                 new_turn,
                 event.event_type == ce::TURN_COMPLETED && self.turns.history().done,
                 current.map(|row| row.model.as_str()).unwrap_or_default(),
-                current.map(|row| row.dialect.as_str()).unwrap_or_default(),
             );
             self.note_usage(event);
         });

@@ -10,7 +10,8 @@
 //! <https://platform.claude.com/docs/en/build-with-claude/thinking/turn-off/troubleshooting>.
 //!
 //! It is not evidence of what the real endpoint does beyond what is written
-//! there.
+//! there. Two test files use it, and each only a part.
+#![allow(dead_code)]
 
 use std::collections::{HashMap, VecDeque};
 use std::io::{Read, Write};
@@ -89,6 +90,11 @@ impl Reply {
         self
     }
 
+    pub fn cached(mut self, cached_tokens: u64) -> Self {
+        self.cached_tokens = cached_tokens;
+        self
+    }
+
     pub fn sealed(mut self) -> Self {
         self.sealed = true;
         self
@@ -96,6 +102,11 @@ impl Reply {
 
     pub fn unthought(mut self) -> Self {
         self.unthought = true;
+        self
+    }
+
+    pub fn with(mut self, arguments: Value) -> Self {
+        self.tool.as_mut().unwrap().2 = arguments;
         self
     }
 }

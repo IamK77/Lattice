@@ -63,7 +63,7 @@ fn classification_uses_cold_metadata_but_selected_bodies_still_fail() {
     }
     let gate = ContextGate::from_config(None);
     assert_eq!(
-        gate.last_main_usage(&log.reader(), "input_tokens").unwrap(),
+        gate.last_main_usage(&log.reader()).unwrap()["input_tokens"],
         19
     );
     assert!(gate.condense_in_flight(&log.reader()).unwrap());
@@ -88,9 +88,7 @@ fn classification_uses_cold_metadata_but_selected_bodies_still_fail() {
     drop(log);
     let log = EventLog::open(ce::core_event_decls(), "classification", Some(path.clone())).unwrap();
     disk.write_all_at(b"!", main_offset).unwrap();
-    let error = gate
-        .last_main_usage(&log.reader(), "input_tokens")
-        .unwrap_err();
+    let error = gate.last_main_usage(&log.reader()).unwrap_err();
     assert!(error.contains(&main_reply.id), "{error}");
     disk.write_all_at(b"{", main_offset).unwrap();
     drop(log);

@@ -485,33 +485,36 @@ impl ContextGate {
         }
     }
 
-    /// The provider's count of the last MAIN call's input, read off the
-    /// ledger. Side-channel completions (the gate's own condenser answers,
+    /// How much the last MAIN call put in the context window, by the provider's
+    /// count, read off the ledger. Side-channel completions (the gate's own condenser answers,
     /// recognizable by the purpose marker on their causing request) never
     /// weigh in: the scale measures the conversation, not the plumbing —
     /// and the two land on the ledger in scheduler order, so trusting
     /// "the last completion" blindly would make the scale nondeterministic.
     fn last_measured_input(&self, ctx: &Ctx) -> Result<u64, String> {
-        self.last_main_usage(ctx.log(), &self.usage_input_field)
+        let usage = self.last_main_usage(ctx.log())?;
+        let named = [
+            ("input", &self.usage_input_field),
+            ("cacheRead", &self.usage_cache_field),
+        ];
+        let named = named.map(|(role, field)| (role.to_string(), json!(field)));
+        let counts = crate::usage::Counts::read(&usage, &named.into_iter().collect());
+        Ok(counts.whole_input().map_or(0, |input| input.tokens))
     }
 
-    /// One number off the last MAIN model completion. Scanned in place: the
+    /// What the last MAIN model completion reported. Scanned in place: the
     /// side-channel test needs the request each answer answers, and following
     /// that cause inside the scan costs a hash lookup where copying the
     /// conversation to do it outside cost the conversation.
-    fn last_main_usage(&self, log: &crate::LogReader, field: &str) -> Result<u64, String> {
+    fn last_main_usage(&self, log: &crate::LogReader) -> Result<Value, String> {
         let Some(id) = self.observation(log, |state| state.main_completion.clone())? else {
-            return Ok(0);
+            return Ok(Value::Null);
         };
         let event = log
             .get(&id)
             .map_err(|error| format!("reading {id}: {error}"))?
             .ok_or_else(|| format!("indexed completion {id} missing"))?;
-        Ok(field
-            .split('.')
-            .try_fold(&event.payload["usage"], |value, key| value.get(key))
-            .and_then(Value::as_u64)
-            .unwrap_or(0))
+        Ok(event.payload["usage"].clone())
     }
 
     /// Is a condensation already on its way? Read off the ledger, never from
@@ -540,7 +543,13 @@ impl ContextGate {
     /// completions skipped, same as the input scale). Zero when the provider
     /// reported none — a cold cache.
     fn last_cache_read(&self, ctx: &Ctx) -> Result<u64, String> {
-        self.last_main_usage(ctx.log(), &self.usage_cache_field)
+        let usage = self.last_main_usage(ctx.log())?;
+        Ok(self
+            .usage_cache_field
+            .split('.')
+            .try_fold(&usage, |value, key| value.get(key))
+            .and_then(Value::as_u64)
+            .unwrap_or(0))
     }
 
     /// The system text of the last MAIN call this gate forwarded (no purpose

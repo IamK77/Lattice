@@ -381,6 +381,56 @@ fn compaction_cannot_separate_a_tool_call_from_its_thinking() {
     assert_eq!(assistant["reasoning_content"], "first, add them");
 }
 
+/// What came from the prompt cache takes its place in the window too. The
+/// Anthropic format counts it beside the input, the others within it.
+#[test]
+fn cached_input_counts_toward_the_window_once() {
+    let responses =
+        json!({"input": "input_tokens", "cacheRead": "input_tokens_details.cached_tokens"});
+    for (fields, usage, over) in [
+        (
+            json!({"input": "input_tokens"}),
+            json!({"input_tokens": 5, "cache_read_input_tokens": 500,
+                   "cache_creation_input_tokens": 0}),
+            true,
+        ),
+        (
+            json!({"input": "input_tokens"}),
+            json!({"input_tokens": 5, "cache_read_input_tokens": 0,
+                   "cache_creation_input_tokens": 500}),
+            true,
+        ),
+        (
+            responses.clone(),
+            json!({"input_tokens": 505, "input_tokens_details": {"cached_tokens": 400}}),
+            true,
+        ),
+        (
+            responses,
+            json!({"input_tokens": 400, "input_tokens_details": {"cached_tokens": 390}}),
+            false,
+        ),
+    ] {
+        let call = json!({"id": "c1", "tool": "calc", "arguments": {"numbers": [4, 7]}});
+        let mut kernel = build_gated_kernel(
+            json!({"profile": {"contextWindow": 1000, "usageFields": fields},
+                   "ratio": 0.5, "keepRecentTools": 0}),
+            json!({"script": [
+                {"status": "ok", "usage": usage, "toolCalls": [call]},
+                {"status": "ok", "text": "11", "usage": usage},
+            ]}),
+        );
+        say(&mut kernel, "add 4 and 7");
+        let events = kernel.log().replay(1).unwrap();
+        let decision = events
+            .iter()
+            .find(|e| e.event_type == context_gate::DECISION);
+        let measured = decision.map(|e| e.payload["measured"].clone());
+        assert_eq!(measured, over.then(|| json!(505)), "{usage}");
+        kernel.shutdown();
+    }
+}
+
 #[test]
 fn without_a_profile_the_gate_is_inert() {
     let kernel = start_gated_kernel(json!({}));
@@ -1822,10 +1872,10 @@ fn a_model_change_re_budgets_against_the_new_window_and_its_own_usage_names() {
         "with a million-token window, 900 tokens is not a reason to give anything up"
     );
 
-    // Now a model whose provider calls it something else. The script reports
-    // `input_tokens` and nothing else, so under the new name the gate measures
-    // nothing — and measuring nothing is not the same as measuring zero over
-    // budget: it must not trim on a number it did not find.
+    // Now a model whose profile calls it something else, as when DeepSeek is
+    // used through its Anthropic format. The script goes on reporting
+    // `input_tokens`: a name that is not in the report must not read as a
+    // request without input, or nothing would ever be given up again.
     kernel.injector("ui").emit(
         "answer",
         EventDraft::new(
@@ -1840,10 +1890,9 @@ fn a_model_change_re_budgets_against_the_new_window_and_its_own_usage_names() {
         ),
     );
     say(&mut kernel, "and again");
-    assert_eq!(
-        digests(&kernel),
-        after_one,
-        "the usage field changed with the model; the old name's number is not this model's"
+    assert!(
+        digests(&kernel) > after_one,
+        "900 is over budget again, whatever the profile calls it"
     );
 
     // And a change that names the numbers for a DIFFERENT provider must

@@ -2,7 +2,7 @@
 pub use lattice_core::unstable::contracts::core_events;
 pub use lattice_core::unstable::{
     background_aliases, compact, contracts, document, export, kernel, ledgers, memory, profile,
-    run_bridge_child, shutdown, startup, timestamp, Compacted, Exported, LedgerPath, Router,
+    run_bridge_child, shutdown, startup, timestamp, usage, Compacted, Exported, LedgerPath, Router,
     StreamHost, StreamTemplate,
 };
 pub use lattice_core::{
