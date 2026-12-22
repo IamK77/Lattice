@@ -19,7 +19,7 @@ class BuildTests(unittest.TestCase):
         (self.root / "assets").mkdir()
         for name in ["LICENSE", "NOTICE", "assets/README.md", "about.toml", "about.hbs"]:
             (self.root / name).write_text("Synthetic tracked input.\n")
-        (self.root / "Cargo.toml").write_text('[package]\nname = "lattice"\nversion = "0.1.0"\n')
+        (self.root / "Cargo.toml").write_text('[workspace.package]\nversion = "0.1.0"\n\n[package]\nname = "lattice"\nversion.workspace = true\n')
         (self.root / "Cargo.lock").write_text('version = 4\n[[package]]\nname = "lattice"\nversion = "0.1.0"\n')
         (self.root / ".gitignore").write_text("/target/\n")
         git(self.root, "init", "-q", "-b", "main")
@@ -78,7 +78,7 @@ class BuildTests(unittest.TestCase):
             if self.mutation == "source":
                 (self.root / "Cargo.lock").write_text((self.root / "Cargo.lock").read_text() + "# changed\n")
             return json.dumps({"packages": [{"id": "root", "name": "lattice", "version": "0.1.0", "source": None, "license": "Apache-2.0"}],
-                               "resolve": {"root": "root", "nodes": [{"id": "root", "dependencies": []}]}})
+                               "workspace_members": ["root"], "resolve": {"root": "root", "nodes": [{"id": "root", "dependencies": []}]}})
         raise AssertionError(arguments)
 
     def invoke(self):

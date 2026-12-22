@@ -8,11 +8,11 @@
 
 | 任务 | 阅读 | 机器可读结构与实现定位 |
 | --- | --- | --- |
-| 读取或发出事件 | [一、事件信封](01-envelope.zh-CN.md) | [envelope.json](../../schemas/envelope.json) · [event.rs](../../src/contracts/event.rs) |
-| 处理核心请求、结果或控制事件 | [二、核心事件类型](02-core-events.zh-CN.md) | [信纸 Schema](../../schemas/payloads/) · [core_events.rs](../../src/contracts/core_events.rs) |
-| 声明部件、口与工具 | [三、部件自述](03-component-manifest.zh-CN.md) | [component_manifest.json](../../schemas/component_manifest.json) · [component.rs](../../src/contracts/component.rs) |
-| 描述实例与显式接线 | [四、装配说明书](04-assembly-manifest.zh-CN.md) | [assembly_manifest.json](../../schemas/assembly_manifest.json) · [assembly.rs](../../src/contracts/assembly.rs) |
-| 实现可替换的职责 | [五、标准口型](05-standard-interfaces.zh-CN.md) | 当前标准口型目录在 [profile.rs](../../src/contracts/profile.rs)，行为考卷在 [conformance.rs](../../src/conformance.rs) |
+| 读取或发出事件 | [一、事件信封](01-envelope.zh-CN.md) | [envelope.json](../../schemas/envelope.json) · [event.rs](../../crates/lattice-core/src/contracts/event.rs) |
+| 处理核心请求、结果或控制事件 | [二、核心事件类型](02-core-events.zh-CN.md) | [信纸 Schema](../../schemas/payloads/) · [core_events.rs](../../crates/lattice-core/src/contracts/core_events.rs) |
+| 声明部件、口与工具 | [三、部件自述](03-component-manifest.zh-CN.md) | [component_manifest.json](../../schemas/component_manifest.json) · [component.rs](../../crates/lattice-core/src/contracts/component.rs) |
+| 描述实例与显式接线 | [四、装配说明书](04-assembly-manifest.zh-CN.md) | [assembly_manifest.json](../../schemas/assembly_manifest.json) · [assembly.rs](../../crates/lattice-core/src/contracts/assembly.rs) |
+| 实现可替换的职责 | [五、标准口型](05-standard-interfaces.zh-CN.md) | 当前标准口型目录在 [profile.rs](../../crates/lattice-core/src/contracts/profile.rs)，行为考卷在 [conformance.rs](../../crates/lattice-core/src/conformance.rs) |
 | 用其他进程或语言运行部件 | [六、跨进程桥](06-process-bridge.zh-CN.md) | 按行传输的协议见正文；其中的事件使用上面的信封与信纸契约 |
 
 编写外部工具时，先看信封、部件自述、相关口型与跨进程桥，再看[部件示例](../../examples/components/)。示例只证明某条接入路径，不代替完整契约。

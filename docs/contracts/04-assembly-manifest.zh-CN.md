@@ -2,7 +2,7 @@
 
 [契约导航](README.zh-CN.md) · [开发参考](../development/README.zh-CN.md)
 
-交给内核的实例与显式接线描述，是纯数据文档（JSON）。它描述有效装配，不等于某份磁盘配置文件包含全部运行状态。可版本管理、可 diff、可由程序生成与修改——"一份数据、多支笔"：开发者用宿主语言的类型化 API 生成，产品界面或 agent 也可通过受控路径生成。机器可读正本在 `schemas/assembly_manifest.json`；Rust 化身在 `src/contracts/assembly.rs`（`AssemblyManifest`），二者由 `tests/schema_canon.rs` 双向钉住（标准装配整卷实测过正本）。
+交给内核的实例与显式接线描述，是纯数据文档（JSON）。它描述有效装配，不等于某份磁盘配置文件包含全部运行状态。可版本管理、可 diff、可由程序生成与修改——"一份数据、多支笔"：开发者用宿主语言的类型化 API 生成，产品界面或 agent 也可通过受控路径生成。机器可读正本在 `schemas/assembly_manifest.json`；Rust 化身在 `crates/lattice-core/src/contracts/assembly.rs`（`AssemblyManifest`），二者由 `tests/schema_canon.rs` 双向钉住（标准装配整卷实测过正本）。
 
 ## 结构
 

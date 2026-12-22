@@ -72,9 +72,9 @@ jobs:
         run: |
           PYTHONPATH=scripts python3 - <<'PY'
           import os, tomllib
-          from release_plan import Version
+          from release_plan import Version, release_version
           with open('Cargo.toml', 'rb') as handle:
-              version = str(Version.read(tomllib.load(handle)['package']['version']))
+              version = str(Version.read(release_version(tomllib.load(handle))))
           with open(os.environ['GITHUB_OUTPUT'], 'a') as handle:
               handle.write(f'version={version}\n')
           PY

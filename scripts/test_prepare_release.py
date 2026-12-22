@@ -96,8 +96,8 @@ class PreparationTests(unittest.TestCase):
         # test itself runs on a release candidate or a later published version.
         package = {"name": "lattice-ink", "version": "0.1.0", "private": True}
         files = {
-            "Cargo.toml": '[package]\nname = "lattice"\nversion = "0.1.0"\npublish = false\n',
-            "Cargo.lock": 'version = 4\n\n[[package]]\nname = "lattice"\nversion = "0.1.0"\n',
+            "Cargo.toml": '[workspace.package]\nversion = "0.1.0"\n\n[package]\nname = "lattice"\nversion.workspace = true\npublish = false\n\n[dependencies]\nlattice-core = { path = "crates/lattice-core" }\n',
+            "Cargo.lock": 'version = 4\n\n[[package]]\nname = "lattice"\nversion = "0.1.0"\n\n[[package]]\nname = "lattice-core"\nversion = "0.1.0"\n',
             "clients/ink/package.json": json.dumps(package, indent=2) + "\n",
             "clients/ink/package-lock.json": json.dumps({
                 "name": package["name"], "version": "0.1.0", "lockfileVersion": 3,

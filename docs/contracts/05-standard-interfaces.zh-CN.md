@@ -2,13 +2,13 @@
 
 [契约导航](README.zh-CN.md) · [开发参考](../development/README.zh-CN.md)
 
-给一类可替换部件定死"插座形状"：口的名字、方向、事件类型集合。同口型的部件互相可换——换部件只改说明书里的部件名，接线一根不动。权威定义在 `src/contracts/profile.rs`。
+给一类可替换部件定死"插座形状"：口的名字、方向、事件类型集合。同口型的部件互相可换——换部件只改说明书里的部件名，接线一根不动。权威定义在 `crates/lattice-core/src/contracts/profile.rs`。
 
 ## 机制
 
 - 部件在自述的 `implements` 栏声明"我实现了某口型"。
 - **体检**做结构判卷：口型要求的每个口必须存在、方向一致、事件集合完全一致；多出来的口不管。声明不存在的口型、或口对不上，拒绝启动。
-- **符合性考卷**（`src/conformance.rs`）做行为判卷：把候选部件装进真实核心、喂标准考题、看流水判分。机器判卷，不采信任何自我评估——这是"agent 一句话生成新部件"能够放心的根据。
+- **符合性考卷**（`crates/lattice-core/src/conformance.rs`）做行为判卷：把候选部件装进真实核心、喂标准考题、看流水判分。机器判卷，不采信任何自我评估——这是"agent 一句话生成新部件"能够放心的根据。
 
 ## 已定口型
 
@@ -28,7 +28,7 @@
 - **自定义装配迁移**：使用新版随货闸并启用压缩时，须增加 `ctx.decision → ctx.handoff`、`ctx.summary → ctx.handoff` 两条自回接线，以及 `ctx.interrupted → loop.faults`；支持用户停止的装配还应将停止信号送到 `ctx.faults` 与压缩模型的 `control`。实例名按实际装配替换。默认装配已接好；旧的自定义装配不会被内核偷偷补线，遗漏自回接会使请求一直等待。
 - 流水原文通过普通文件工具 `Read` 回查；环境提示提供当前流水路径及分卷定位方式。旧 `ledger-tools` / `recall_event` 不是当前随货工具入口。
 
-实现分别见[上下文闸](../../src/components/context_gate.rs)、[显式压缩入口](../../src/components/context_gate_manual.rs)和[环境提示](../../src/components/environment.rs)；通用行为考卷在 [conformance.rs](../../src/conformance.rs)。
+实现分别见[上下文闸](../../crates/lattice-core/src/components/context_gate.rs)、[显式压缩入口](../../crates/lattice-core/src/components/context_gate_manual.rs)和[环境提示](../../src/components/environment.rs)；通用行为考卷在 [conformance.rs](../../crates/lattice-core/src/conformance.rs)。
 
 ## 模型调用的三分（方言 · 门牌 · 档案）
 

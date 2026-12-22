@@ -8,11 +8,11 @@ These contracts describe the data exchanged between components, not how to confi
 
 | Task | Read | Machine-readable shape / implementation location |
 | --- | --- | --- |
-| Read or emit an event | [1. Event envelope](01-envelope.zh-CN.md) | [envelope.json](../../schemas/envelope.json) · [event.rs](../../src/contracts/event.rs) |
-| Handle a core request, result or control event | [2. Core event types](02-core-events.zh-CN.md) | [Payload schemas](../../schemas/payloads/) · [core_events.rs](../../src/contracts/core_events.rs) |
-| Describe a component, ports and tools | [3. Component manifest](03-component-manifest.zh-CN.md) | [component_manifest.json](../../schemas/component_manifest.json) · [component.rs](../../src/contracts/component.rs) |
-| Describe instances and explicit connections | [4. Assembly manifest](04-assembly-manifest.zh-CN.md) | [assembly_manifest.json](../../schemas/assembly_manifest.json) · [assembly.rs](../../src/contracts/assembly.rs) |
-| Implement a replaceable role | [5. Standard port profiles](05-standard-interfaces.zh-CN.md) | Current standard profile catalog: [profile.rs](../../src/contracts/profile.rs); behavioral checks: [conformance.rs](../../src/conformance.rs) |
+| Read or emit an event | [1. Event envelope](01-envelope.zh-CN.md) | [envelope.json](../../schemas/envelope.json) · [event.rs](../../crates/lattice-core/src/contracts/event.rs) |
+| Handle a core request, result or control event | [2. Core event types](02-core-events.zh-CN.md) | [Payload schemas](../../schemas/payloads/) · [core_events.rs](../../crates/lattice-core/src/contracts/core_events.rs) |
+| Describe a component, ports and tools | [3. Component manifest](03-component-manifest.zh-CN.md) | [component_manifest.json](../../schemas/component_manifest.json) · [component.rs](../../crates/lattice-core/src/contracts/component.rs) |
+| Describe instances and explicit connections | [4. Assembly manifest](04-assembly-manifest.zh-CN.md) | [assembly_manifest.json](../../schemas/assembly_manifest.json) · [assembly.rs](../../crates/lattice-core/src/contracts/assembly.rs) |
+| Implement a replaceable role | [5. Standard port profiles](05-standard-interfaces.zh-CN.md) | Current standard profile catalog: [profile.rs](../../crates/lattice-core/src/contracts/profile.rs); behavioral checks: [conformance.rs](../../crates/lattice-core/src/conformance.rs) |
 | Run a component in another process/language | [6. Process bridge](06-process-bridge.zh-CN.md) | Line-oriented protocol in the note; event contents use the envelope and payload contracts above |
 
 For an external tool, start with the envelope, component manifest, relevant port profile and process bridge; then use the [component examples](../../examples/components/). An example is evidence of one integration, not a replacement for the whole contract.

@@ -2,7 +2,7 @@
 
 [契约导航](README.zh-CN.md) · [开发参考](../development/README.zh-CN.md)
 
-部件是自描述的分发单元。自述文件回答三个问题：我是谁、我和外界怎么交换事件、装上我之后默认怎么接线。机器可读正本在 `schemas/component_manifest.json`；Rust 化身在 `src/contracts/component.rs`（`ComponentManifest`），二者由 `tests/schema_canon.rs` 双向钉住（全部官方部件的自述实测过正本）。
+部件是自描述的分发单元。自述文件回答三个问题：我是谁、我和外界怎么交换事件、装上我之后默认怎么接线。机器可读正本在 `schemas/component_manifest.json`；Rust 化身在 `crates/lattice-core/src/contracts/component.rs`（`ComponentManifest`），二者由 `tests/schema_canon.rs` 双向钉住（全部官方部件的自述实测过正本）。
 
 ## 栏目
 
@@ -42,7 +42,7 @@
 - 热装工具带 `installed` 标记。未被配置为长期待命的工具，在配置了 `profile.contextWindow` 且尚未晋升时暂缓进入清单；没有该配置便不作此暂缓。
 - 最近一次主模型调用的缓存读取量按当前实现算为 0 时，可以晋升这批临时待命工具。没有主调用记录、计数缺失或无效也按 0 处理，所以可能首次整理材料就晋升，不能承诺至少隐藏一轮。晋升写入带原因的 `action=promote` 决策，状态从流水恢复。
 
-实现定位：[声明与转接入口](../../src/contracts/component.rs)、[工具目录](../../src/components/tool_catalog.rs)、[上下文关卡](../../src/components/context_gate.rs)。
+实现定位：[声明与转接入口](../../crates/lattice-core/src/contracts/component.rs)、[工具目录](../../src/components/tool_catalog.rs)、[上下文关卡](../../crates/lattice-core/src/components/context_gate.rs)。
 
 ## 安装流程
 
