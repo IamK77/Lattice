@@ -226,6 +226,8 @@ impl ModelForm {
     pub fn entry(&self) -> Result<(String, serde_json::Value), String> {
         let [id, adapter, model, base_url, api_key, key_env] =
             self.values.each_ref().map(|value| value.trim());
+        // As setup does: an adapter appends its path to this.
+        let base_url = base_url.trim_end_matches('/');
         let mut spec = serde_json::json!({"adapter": adapter, "model": model});
         for (field, value) in [
             ("baseUrl", base_url),
@@ -1654,6 +1656,14 @@ mod tests {
         assert_eq!(spec["model"], "m");
         assert_eq!(spec["baseUrl"], "https://x");
         assert_eq!(spec["apiKey"], "k");
+    }
+
+    #[test]
+    fn a_trailing_slash_does_not_reach_the_request_path() {
+        let (_, spec) = form(["d", "openai", "m", "https://x.invalid/v1//", "k", ""])
+            .entry()
+            .unwrap();
+        assert_eq!(spec["baseUrl"], "https://x.invalid/v1");
     }
 
     /// These messages are the whole of what the form can say when it refuses,

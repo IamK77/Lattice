@@ -36,9 +36,9 @@ release. Published artifacts and their publication dates are recorded in
 ### Fixed
 
 - Adding a model in the model panel now applies the same checks as first-run
-  setup. An incomplete address, a `[redacted]` placeholder, or a key typed
-  where a variable name belongs is refused in the form, instead of being saved
-  as a model that never appears or never answers.
+  setup. An incomplete address, a `[redacted]` placeholder, or an unusable
+  variable name is refused in the form, instead of being saved as a model that
+  never appears or never answers. A trailing slash in the address is dropped.
 
 ## [0.1.0]
 

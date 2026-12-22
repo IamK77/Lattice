@@ -263,8 +263,8 @@ pub fn validate_target(spec: &Value) -> Result<(), String> {
     validate_endpoint(text(spec, "baseUrl"))
 }
 
-/// Adapters append their own path to this address and send the key in a
-/// header, so a query, a fragment or a login in it can only break the request.
+/// Adapters append their own path, which a query or a fragment would swallow.
+/// A login would be shown in the panel and recorded with the host name.
 pub fn validate_endpoint(address: &str) -> Result<(), String> {
     let url = reqwest::Url::parse(address)
         .ok()
@@ -299,7 +299,7 @@ pub fn validate_key_variable(name: &str) -> Result<(), String> {
         || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
     {
         return Err(
-            "a key variable is named with letters, digits and underscores — \
+            "a key variable is named with letters, digits and underscores, not starting with a digit — \
                     this field takes the name, not the key"
                 .into(),
         );

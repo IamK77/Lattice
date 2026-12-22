@@ -572,15 +572,7 @@ pub fn assembly_document(cfg: &PresetConfig) -> Result<Value, String> {
 }
 
 fn validate_model_endpoint(adapter: &str, model: &str, base_url: &str) -> Result<(), String> {
-    if ![
-        "openai",
-        "anthropic",
-        "responses",
-        "interactions",
-        "scripted",
-    ]
-    .contains(&adapter)
-    {
+    if !crate::models::catalog::ADAPTERS.contains(&adapter) {
         return Err(format!("unknown model adapter: {adapter}"));
     }
     if adapter == "responses" && (model.trim().is_empty() || base_url.trim().is_empty()) {

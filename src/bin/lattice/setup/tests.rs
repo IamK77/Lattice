@@ -452,8 +452,9 @@ fn setup_and_the_model_panel_refuse_the_same_values() {
             }
         }
     }
-    // Setup needs the variable to be set already; both need a real name.
-    for name in ["not-a-name", "1ST", "A=B"] {
+    // Setup needs the variable to be set already; both need a usable name.
+    for name in ["not-a-name", "1ST"] {
+        std::env::set_var(name, "synthetic");
         assert!(
             Field::Env.validate(name).is_err() && !panel(5, name),
             "{name}"
