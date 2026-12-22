@@ -437,6 +437,8 @@ fn conformance_exams() {
 fn branches() {
     let _: fn(&Path, u64, &Path, &str) -> io::Result<()> = EventLog::fork;
     let point: fn(&Path) -> io::Result<Option<BranchPoint>> = EventLog::branch_point;
+    let _: fn(&Path) -> io::Result<Vec<PathBuf>> = EventLog::branches;
+    let _: fn(&Path) -> io::Result<()> = EventLog::remove;
     let read = |point: BranchPoint| -> (String, PathBuf, u64) {
         (point.stream, point.path, point.through)
     };

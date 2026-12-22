@@ -678,8 +678,9 @@ impl EventLog {
     ///
     /// Nothing is copied. The branch reads those events from `parent`, which must
     /// therefore not be deleted, and must keep its place relative to the branch: a
-    /// directory that holds both can be moved. `parent` may be open, may go on
-    /// growing, and does not change. Branches can have branches.
+    /// directory that holds both can be moved. `parent` may be open and may go on
+    /// growing. It only gets a note of the branch, so its directory must be
+    /// writable. Branches can have branches.
     ///
     /// Only segmented ledgers can have branches. If this fails, there is nothing
     /// at `path`.
@@ -705,6 +706,36 @@ impl EventLog {
             return Ok(None);
         }
         super::segmented::Ledger::branch_point(path)
+    }
+
+    /// The ledgers that branch directly from the one at `path`.
+    ///
+    /// An error if one of them is no longer where it was: it may have been
+    /// deleted by hand, moved, or lie on a disk that is missing now. The message
+    /// says what to do. Opening a branch that was moved for writing corrects this.
+    ///
+    /// A ledger only knows the branches that it has notes of. A copy of a branch
+    /// that was never opened for writing is not found, and neither are branches
+    /// that are younger than the backup this ledger was restored from. If a copy
+    /// is opened while the original is missing, the copy takes its place, until
+    /// the original is opened again.
+    pub fn branches(path: &std::path::Path) -> std::io::Result<Vec<PathBuf>> {
+        if !path.metadata()?.is_dir() {
+            return Ok(Vec::new());
+        }
+        super::segmented::Ledger::branches(path)
+    }
+
+    /// Delete the segmented ledger at `path` with everything in it, for good.
+    /// Refused while it is open, while another ledger branches from it, and when
+    /// [`EventLog::branches`] cannot tell. `path` must not be a link. Branches
+    /// that it does not know, as described there, can no longer be opened.
+    ///
+    /// If this fails and `path` is gone, the ledger is no longer in use. Some of
+    /// its files may still be in a `.lattice-removed-` directory beside it, or its
+    /// parent may still have its note, which the error then names.
+    pub fn remove(path: &std::path::Path) -> std::io::Result<()> {
+        super::segmented::Ledger::remove(path)
     }
 
     /// Memory only (for tests)

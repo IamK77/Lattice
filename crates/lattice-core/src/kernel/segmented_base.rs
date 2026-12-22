@@ -25,30 +25,41 @@ pub(super) struct Base {
     through: u64,
     /// The prefix hash there, to notice another history in the same place
     digest: String,
+    /// The name of the parent's note about this branch. It stays the same when
+    /// the branch is moved. A copy gets another one when it is opened.
+    pub(super) id: String,
 }
 
 impl Base {
     /// The number of the first event after the branch point.
     pub(super) fn first(&self) -> io::Result<u64> {
-        let first = self.through.checked_add(1).filter(|_| self.through > 0);
+        // The id is also the name of a file.
+        let id = !self.id.is_empty() && self.id.bytes().all(|byte| byte.is_ascii_hexdigit());
+        let first = self
+            .through
+            .checked_add(1)
+            .filter(|_| self.through > 0 && id);
         first.ok_or_else(|| invalid("impossible branch point"))
     }
 
     /// Where that ledger is, seen from the branch at `root`. The steps up are
     /// taken here, or they would add up over many levels to more than a path can
     /// hold.
-    fn place(&self, root: &Path) -> io::Result<PathBuf> {
-        let mut place = root.canonicalize()?;
-        for step in self.path.components() {
-            match step {
-                Component::ParentDir => {
-                    place.pop();
-                }
-                step => place.push(step),
-            }
-        }
-        Ok(place)
+    pub(super) fn place(&self, root: &Path) -> io::Result<PathBuf> {
+        Ok(walk(root.canonicalize()?, &self.path))
     }
+}
+
+pub(super) fn walk(mut place: PathBuf, way: &Path) -> PathBuf {
+    for step in way.components() {
+        match step {
+            Component::ParentDir => {
+                place.pop();
+            }
+            step => place.push(step),
+        }
+    }
+    place
 }
 
 /// Where a branch starts.
@@ -67,13 +78,30 @@ fn hex(hash: [u8; 32]) -> String {
     hash.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
+/// An id for a branch at this place that no other branch has.
+pub(super) fn new_id(place: &Path) -> String {
+    static COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let count = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    let nanos = since.map_or(0, |since| since.as_nanos());
+    let seed = format!("{}:{nanos}:{count}:{}", std::process::id(), place.display());
+    hex(Sha256::digest(seed).into())[..32].into()
+}
+
 /// How to get from a ledger at `from`, which is not there yet, to the one at `to`.
 fn link(from: &Path, to: &Path) -> io::Result<PathBuf> {
+    steps(&future(from)?, &to.canonicalize()?)
+}
+
+/// The full path of a ledger that is not there yet.
+fn future(from: &Path) -> io::Result<PathBuf> {
     let refuse = || invalid(format!("{} cannot be a ledger", from.display()));
     let from = std::path::absolute(from)?;
     let name = from.file_name().ok_or_else(refuse)?;
-    let from = from.parent().ok_or_else(refuse)?.canonicalize()?.join(name);
-    let to = to.canonicalize()?;
+    Ok(from.parent().ok_or_else(refuse)?.canonicalize()?.join(name))
+}
+
+pub(super) fn steps(from: &Path, to: &Path) -> io::Result<PathBuf> {
     let shared = from.components().zip(to.components());
     let shared = shared.take_while(|(a, b)| a == b).count();
     let up = from.components().skip(shared).map(|_| Component::ParentDir);
@@ -205,7 +233,8 @@ impl Ledger {
 
     /// Start a branch: a new ledger at `root` for `stream` that shares the
     /// history of the ledger at `parent` up to `through`. It is there either
-    /// complete or not at all, and nothing in `parent` changes.
+    /// complete or not at all. The ledger that holds the event gets a note that
+    /// it has this branch; its history does not change.
     pub fn fork(
         parent: &Path,
         through: u64,
@@ -265,11 +294,14 @@ impl Ledger {
             shared = shared.base.take().expect("somebody holds every event");
         }
         let shared = shared.cut(through)?;
+        let holder = shared.root.canonicalize()?;
+        let id = new_id(root);
         let link = Base {
             stream: shared.stream().into(),
             path: link(root, &shared.root)?,
             through,
             digest: hex(shared.prefix_hash),
+            id: id.clone(),
         };
         // Built beside its place and then moved there. What a crash leaves
         // behind is never taken for a ledger.
@@ -287,12 +319,27 @@ impl Ledger {
             limit,
             Some((link, Box::new(shared))),
         )?);
-        #[cfg(test)]
-        tests::before_publishing()?;
-        fs::rename(&draft, root)?;
-        sync_directory(home).inspect_err(|_| {
-            // It may not survive a crash, so the caller must not count on it.
-            let _ = fs::remove_dir_all(root);
-        })
+        // Noted first: a note without a branch does no harm, but a branch
+        // without a note would not protect its parent.
+        let _guard = notes::Guard::starting(&holder)?;
+        notes::announce(&holder, &id, &future(root)?)?;
+        let placed = (|| {
+            #[cfg(test)]
+            tests::before_publishing()?;
+            fs::rename(&draft, root)?;
+            sync_directory(home).inspect_err(|_| {
+                // It may not survive a crash, so the caller must not count on it.
+                let _ = fs::remove_dir_all(root);
+            })
+        })();
+        match placed {
+            // If this fails, the note is not lost, and the branch corrects it
+            // when it is opened.
+            Ok(()) => drop(notes::confirm(&holder, &id)),
+            // Unless it is there and could not be taken away again.
+            Err(_) if draft.exists() || !root.exists() => notes::withdraw(&holder, &id),
+            Err(_) => {}
+        }
+        placed
     }
 }

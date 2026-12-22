@@ -9,10 +9,12 @@ mod tests;
 mod base;
 #[path = "segmented_index.rs"]
 mod index;
+#[path = "segmented_notes.rs"]
+mod notes;
 #[path = "segmented_pages.rs"]
 mod pages;
-use base::Base;
 pub use base::BranchPoint;
+use base::{new_id, steps, walk, Base};
 pub(crate) use index::IndexWindow;
 use index::{IndexRecord, IndexSeal};
 
@@ -433,7 +435,17 @@ impl Ledger {
             }
         }
         let base = Self::open_base(root, &catalog, verify)?;
-        Self::open_catalog(root, catalog, Some(guard), base, limit, mode, verify)
+        let mut ledger = Self::open_catalog(root, catalog, Some(guard), base, limit, mode, verify)?;
+        if mode == OpenMode::Append {
+            // Without it the parent might be deleted, but this one can be used.
+            if let Err(error) = ledger.renew_note() {
+                eprintln!(
+                    "warning: {} could not note this branch in its parent: {error}",
+                    root.display()
+                );
+            }
+        }
+        Ok(ledger)
     }
 
     /// Read what the catalog lists. `full` reads every event instead of trusting

@@ -206,6 +206,7 @@ fn branches_of_branches_reach_the_ledger_that_holds_the_event() {
     );
     shows(&open(&place.at("early"), "early", 700), &wanted[..2]);
     assert_eq!(EventLog::branch_point(&place.at("s0")).unwrap(), None);
+    assert!(EventLog::branches(&place.at("s0-not-there")).is_err());
 }
 
 #[test]
@@ -477,4 +478,363 @@ fn a_history_knows_which_events_are_part_of_it() {
         assert!(!reader.holds(stream, seq).unwrap(), "{stream} {seq}");
     }
     assert!(!parent.reader().holds("a", 5).unwrap());
+}
+
+#[test]
+fn a_ledger_with_branches_cannot_be_deleted() {
+    let place = Place::new();
+    let shared = grow(&mut open(&place.at("parent"), "parent", 700), "shared", 5);
+    EventLog::fork(&place.at("parent"), 4, &place.at("a"), "a").unwrap();
+    EventLog::fork(&place.at("a"), 2, &place.at("b"), "b").unwrap();
+    grow(&mut open(&place.at("a"), "a", 700), "own", 1);
+    EventLog::fork(&place.at("a"), 5, &place.at("c"), "c").unwrap();
+    let full = |name: &str| fs::canonicalize(place.at(name)).unwrap();
+    // `b` was asked for from `a`, but shares only what `parent` recorded.
+    assert_eq!(
+        EventLog::branches(&place.at("parent")).unwrap(),
+        [full("a"), full("b")]
+    );
+    assert_eq!(EventLog::branches(&place.at("a")).unwrap(), [full("c")]);
+    let refused = |name: &str| EventLog::remove(&place.at(name)).unwrap_err().to_string();
+    assert!(
+        refused("parent").contains("branches from"),
+        "{}",
+        refused("parent")
+    );
+    assert!(refused("a").contains("c.ledger"), "{}", refused("a"));
+
+    let c = open(&place.at("c"), "c", 700);
+    assert!(
+        refused("c").contains("while it is open"),
+        "{}",
+        refused("c")
+    );
+    drop(c);
+    for (name, left) in [("c", 0), ("b", 1), ("a", 0)] {
+        EventLog::remove(&place.at(name)).unwrap();
+        assert!(!place.at(name).exists());
+        let above = if name == "c" { "a" } else { "parent" };
+        assert_eq!(EventLog::branches(&place.at(above)).unwrap().len(), left);
+    }
+    shows(&open(&place.at("parent"), "parent", 700), &shared);
+    EventLog::remove(&place.at("parent")).unwrap();
+    assert_eq!(fs::read_dir(place.0.path()).unwrap().count(), 0);
+}
+
+/// The names of the ledgers that are found to branch from this one.
+fn branches(place: &Place, name: &str) -> Vec<String> {
+    let found = EventLog::branches(&place.at(name)).unwrap();
+    let stem = |path: &PathBuf| path.file_stem().unwrap().to_string_lossy().into_owned();
+    found.iter().map(stem).collect()
+}
+
+fn parent_with(place: &Place, names: &[&str]) {
+    grow(&mut open(&place.at("parent"), "parent", 700), "shared", 3);
+    for name in names {
+        EventLog::fork(&place.at("parent"), 2, &place.at(name), name).unwrap();
+    }
+}
+
+fn refused(place: &Place, name: &str) -> String {
+    let refused = EventLog::remove(&place.at(name)).unwrap_err().to_string();
+    assert!(place.at(name).exists());
+    refused
+}
+
+/// The parent's notes, without the locks.
+fn notes(place: &Place, name: &str) -> Vec<PathBuf> {
+    let notes = fs::read_dir(place.at(name).join("branches")).unwrap();
+    let notes = notes.map(|note| note.unwrap().path());
+    let mut notes: Vec<_> = notes
+        .filter(|note| !note.ends_with(".lock") && !note.ends_with(".desk"))
+        .collect();
+    notes.sort();
+    notes
+}
+
+#[test]
+fn a_note_that_does_not_lead_to_its_branch_is_an_error() {
+    let place = Place::new();
+    parent_with(&place, &["branch"]);
+    let unclear = |place: &Place| {
+        assert!(EventLog::branches(&place.at("parent")).is_err());
+        let problem = refused(place, "parent");
+        let note = notes(place, "parent").remove(0);
+        assert!(problem.contains(&note.display().to_string()), "{problem}");
+    };
+    // Renamed, on a disk that is missing, or replaced by a stranger.
+    fs::rename(place.at("branch"), place.at("renamed")).unwrap();
+    unclear(&place);
+    grow(&mut open(&place.at("branch"), "stranger", 700), "other", 1);
+    unclear(&place);
+    fs::remove_dir_all(place.at("branch")).unwrap();
+    // Opening it is enough to put that right, and leaves one note.
+    shows_length(&open(&place.at("renamed"), "branch", 700), 2);
+    assert_eq!(branches(&place, "parent"), ["renamed"]);
+    assert_eq!(notes(&place, "parent").len(), 1);
+    // A damaged note may be about another branch, so it stays until a person
+    // deletes it. The branch gets another one.
+    let damaged = notes(&place, "parent").remove(0);
+    fs::write(&damaged, "\"../ren").unwrap();
+    unclear(&place);
+    shows_length(&open(&place.at("renamed"), "branch", 700), 2);
+    assert!(refused(&place, "parent").contains("is damaged"));
+    fs::remove_file(damaged).unwrap();
+    assert!(refused(&place, "parent").contains("branches from"));
+    // Deleted by hand: only a person can know that.
+    fs::remove_dir_all(place.at("renamed")).unwrap();
+    unclear(&place);
+    fs::remove_file(&notes(&place, "parent")[0]).unwrap();
+    EventLog::remove(&place.at("parent")).unwrap();
+}
+
+#[test]
+fn a_parent_that_was_moved_behind_a_link_keeps_its_branches() {
+    let place = Place::new();
+    parent_with(&place, &["branch"]);
+    fs::create_dir(place.0.path().join("volume")).unwrap();
+    fs::rename(place.at("parent"), place.at("volume/parent")).unwrap();
+    std::os::unix::fs::symlink(place.at("volume/parent"), place.at("parent")).unwrap();
+    assert!(refused(&place, "volume/parent").contains("it is not at"));
+    shows_length(&open(&place.at("branch"), "branch", 700), 2);
+    assert_eq!(branches(&place, "volume/parent"), ["branch"]);
+    assert!(refused(&place, "volume/parent").contains("branches from"));
+    assert!(refused(&place, "parent").contains("is a link"));
+}
+
+#[test]
+fn branches_that_look_alike_are_told_apart() {
+    let place = Place::new();
+    parent_with(&place, &["one"]);
+    // The same stream id in two places.
+    fs::create_dir(place.0.path().join("sub")).unwrap();
+    EventLog::fork(&place.at("parent"), 2, &place.at("sub/two"), "one").unwrap();
+    copy(&place, "one", "copy");
+    for name in ["copy", "one", "copy"] {
+        shows_length(&open(&place.at(name), "one", 700), 2);
+        assert_eq!(branches(&place, "parent"), ["copy", "one", "two"]);
+        assert_eq!(notes(&place, "parent").len(), 3);
+    }
+    // From now on, the copy is a branch like any other.
+    fs::rename(place.at("copy"), place.at("moved")).unwrap();
+    shows_length(&open(&place.at("moved"), "one", 700), 2);
+    fs::rename(place.at("moved"), place.at("copy")).unwrap();
+    shows_length(&open(&place.at("copy"), "one", 700), 2);
+    assert_eq!(notes(&place, "parent").len(), 3);
+    for (gone, left) in [
+        ("one", vec!["copy", "two"]),
+        ("sub/two", vec!["copy"]),
+        ("copy", vec![]),
+    ] {
+        assert!(refused(&place, "parent").contains("branches from"));
+        EventLog::remove(&place.at(gone)).unwrap();
+        assert_eq!(branches(&place, "parent"), left);
+    }
+    EventLog::remove(&place.at("parent")).unwrap();
+}
+
+/// A copy has the same id as well.
+fn copy(place: &Place, from: &str, to: &str) {
+    fs::create_dir(place.at(to)).unwrap();
+    for (path, content) in files(&place.at(from)) {
+        fs::write(place.at(to).join(path.file_name().unwrap()), content).unwrap();
+    }
+}
+
+#[test]
+fn copies_opened_at_the_same_time_are_all_noted() {
+    for with_original in [false, true] {
+        for _ in 0..10 {
+            let place = Place::new();
+            parent_with(&place, &["original"]);
+            copy(&place, "original", "x");
+            copy(&place, "original", "y");
+            if !with_original {
+                EventLog::remove(&place.at("original")).unwrap();
+            }
+            let both = std::sync::Barrier::new(3);
+            std::thread::scope(|scope| {
+                for name in ["x", "y"] {
+                    let (both, path) = (&both, place.at(name));
+                    scope.spawn(move || {
+                        both.wait();
+                        shows_length(&open(&path, "original", 700), 2);
+                    });
+                }
+                both.wait();
+                if with_original {
+                    EventLog::remove(&place.at("original")).unwrap();
+                }
+            });
+            assert_eq!(branches(&place, "parent"), ["x", "y"]);
+            EventLog::remove(&place.at("x")).unwrap();
+            assert_eq!(branches(&place, "parent"), ["y"]);
+            EventLog::remove(&place.at("y")).unwrap();
+            EventLog::remove(&place.at("parent")).unwrap();
+        }
+    }
+}
+
+#[test]
+fn a_copy_opened_while_its_parent_is_asked_to_go_is_noted() {
+    for _ in 0..20 {
+        let place = Place::new();
+        parent_with(&place, &["original"]);
+        copy(&place, "original", "copy");
+        let opened = std::sync::atomic::AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                shows_length(&open(&place.at("copy"), "original", 700), 2);
+                opened.store(true, std::sync::atomic::Ordering::SeqCst);
+            });
+            while !opened.load(std::sync::atomic::Ordering::SeqCst) {
+                refused(&place, "parent");
+            }
+        });
+        EventLog::remove(&place.at("original")).unwrap();
+        assert!(refused(&place, "parent").contains("branches from"));
+    }
+}
+
+#[test]
+fn a_branch_is_not_deleted_while_its_parent_is_asked_to_go() {
+    let place = Place::new();
+    parent_with(&place, &["branch"]);
+    let lock = fs::File::open(place.at("parent").join("branches/.lock")).unwrap();
+    lock.lock().unwrap();
+    let problem = EventLog::remove(&place.at("branch")).unwrap_err();
+    assert_eq!(problem.kind(), std::io::ErrorKind::WouldBlock);
+    drop(lock);
+    assert_eq!(branches(&place, "parent"), ["branch"]);
+    EventLog::remove(&place.at("branch")).unwrap();
+    assert!(branches(&place, "parent").is_empty());
+}
+
+#[test]
+fn a_branch_in_the_place_of_its_parent_can_be_deleted() {
+    let place = Place::new();
+    parent_with(&place, &["branch"]);
+    fs::remove_dir_all(place.at("parent")).unwrap();
+    fs::rename(place.at("branch"), place.at("parent")).unwrap();
+    EventLog::remove(&place.at("parent")).unwrap();
+    assert!(!place.at("parent").exists());
+}
+
+#[test]
+fn a_note_that_cannot_be_deleted_is_named() {
+    let place = Place::new();
+    parent_with(&place, &["branch"]);
+    let note = notes(&place, "parent").remove(0);
+    let desk = note.with_file_name(".desk");
+    fs::remove_file(&desk).unwrap();
+    fs::create_dir(&desk).unwrap();
+    let problem = EventLog::remove(&place.at("branch"))
+        .unwrap_err()
+        .to_string();
+    let note = note.canonicalize().unwrap().display().to_string();
+    assert!(problem.contains(&note), "{problem}");
+    assert!(!place.at("branch").exists());
+    assert!(refused(&place, "parent").contains("it is not at"));
+}
+
+#[test]
+fn branches_that_changed_places_keep_their_own_notes() {
+    let place = Place::new();
+    parent_with(&place, &["x", "y"]);
+    fs::rename(place.at("x"), place.at("z")).unwrap();
+    fs::rename(place.at("y"), place.at("x")).unwrap();
+    shows_length(&open(&place.at("z"), "x", 700), 2);
+    shows_length(&open(&place.at("x"), "y", 700), 2);
+    assert_eq!(branches(&place, "parent"), ["x", "z"]);
+    assert_eq!(notes(&place, "parent").len(), 2);
+    EventLog::remove(&place.at("x")).unwrap();
+    assert_eq!(branches(&place, "parent"), ["z"]);
+    // Another spelling of the same name, where the disk does not tell them apart.
+    fs::rename(place.at("z"), place.at("Z")).unwrap();
+    shows_length(&open(&place.at("Z"), "x", 700), 2);
+    assert_eq!(notes(&place, "parent").len(), 1);
+    EventLog::remove(&place.at("Z")).unwrap();
+    EventLog::remove(&place.at("parent")).unwrap();
+}
+
+#[test]
+fn a_crash_while_starting_a_branch_neither_blocks_nor_exposes_its_parent() {
+    let place = Place::new();
+    parent_with(&place, &["branch"]);
+    let note = notes(&place, "parent").remove(0);
+    let name = note.file_name().unwrap().to_string_lossy().into_owned();
+    // The branch is there, but the note was not confirmed yet.
+    fs::rename(&note, note.with_file_name(format!(".pending-{name}"))).unwrap();
+    assert!(refused(&place, "parent").contains("branches from"));
+    shows_length(&open(&place.at("branch"), "branch", 700), 2);
+    assert_eq!(notes(&place, "parent"), std::slice::from_ref(&note));
+    // A copy does not take that note away from it either.
+    fs::rename(&note, note.with_file_name(format!(".pending-{name}"))).unwrap();
+    copy(&place, "branch", "copy");
+    shows_length(&open(&place.at("copy"), "branch", 700), 2);
+    assert_eq!(branches(&place, "parent"), ["branch", "copy"]);
+    EventLog::remove(&place.at("copy")).unwrap();
+    assert!(refused(&place, "parent").contains("branches from"));
+    shows_length(&open(&place.at("branch"), "branch", 700), 2);
+    // The branch never came into its place.
+    fs::rename(&note, note.with_file_name(format!(".pending-{name}"))).unwrap();
+    fs::write(note.with_file_name(".draft-x"), "\"../unfin").unwrap();
+    fs::remove_dir_all(place.at("branch")).unwrap();
+    assert!(branches(&place, "parent").is_empty());
+    CRASH.set(true);
+    let failed = EventLog::fork(&place.at("parent"), 2, &place.at("new"), "new");
+    assert!(failed.is_err());
+    EventLog::remove(&place.at("parent")).unwrap();
+}
+
+#[test]
+fn a_damaged_branch_protects_its_parent_and_neighbours_do_not_matter() {
+    let place = Place::new();
+    parent_with(&place, &["branch"]);
+    fs::write(place.at("branch").join("catalog.json"), "{").unwrap();
+    assert_eq!(branches(&place, "parent"), ["branch"]);
+    assert!(refused(&place, "parent").contains("branches from"));
+    fs::create_dir(place.at("neighbour")).unwrap();
+    fs::write(place.at("neighbour").join("catalog.json"), "[1]").unwrap();
+    grow(&mut open(&place.at("other"), "other", 700), "other", 1);
+    assert!(branches(&place, "other").is_empty());
+    EventLog::remove(&place.at("other")).unwrap();
+}
+
+fn shows_length(log: &EventLog, length: usize) {
+    assert_eq!(log.replay(1).unwrap().len(), length);
+}
+
+#[test]
+fn starting_a_branch_and_deleting_its_parent_never_both_succeed() {
+    let (mut forks, mut removals) = (0, 0);
+    // Until both orders were seen a few times.
+    for round in 0..400 {
+        if forks >= 5 && removals >= 5 {
+            return;
+        }
+        let place = Place::new();
+        parent_with(&place, &[]);
+        let (parent, branch) = (place.at("parent"), place.at("branch"));
+        let both = std::sync::Barrier::new(2);
+        let (forked, removed) = std::thread::scope(|scope| {
+            let forked = scope.spawn(|| {
+                both.wait();
+                EventLog::fork(&parent, 2, &branch, "branch").is_ok()
+            });
+            both.wait();
+            std::thread::sleep(std::time::Duration::from_millis(round % 40 * 5));
+            let removed = EventLog::remove(&parent).is_ok();
+            (forked.join().unwrap(), removed)
+        });
+        assert!(!(forked && removed), "round {round}");
+        assert_eq!(parent.exists(), !removed);
+        assert_eq!(branch.exists(), forked);
+        if forked {
+            shows_length(&open(&branch, "branch", 700), 2);
+        }
+        forks += usize::from(forked);
+        removals += usize::from(removed);
+    }
+    panic!("only saw {forks} forks and {removals} removals");
 }
