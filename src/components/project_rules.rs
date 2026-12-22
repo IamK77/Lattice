@@ -43,8 +43,8 @@ pub fn manifest() -> ComponentManifest {
         outputs: Vec::new(),
         events: Vec::new(),
         default_wiring: Vec::new(),
-        // Reading one file at startup, inside the directory the agent already
-        // works in. Nothing here is worth a policy's attention.
+        // Reading the project's own files at startup, and nothing outside it.
+        // Nothing here is worth a policy's attention.
         capabilities: None,
         implements: Vec::new(),
         tools: Vec::new(),
@@ -96,6 +96,15 @@ impl Component for ProjectRules {
             .clone()
             .or_else(|| std::env::current_dir().ok())
             .unwrap_or_else(|| PathBuf::from("."));
+        let left_out = left_out(&start, &self.files);
+        if !left_out.is_empty() {
+            // One notice for all of them: a later one replaces an earlier one
+            ctx.notify(serde_json::json!({"note": format!(
+                "Rules left out because they link outside this project: {}. \
+                 To use them, put the text in the project.",
+                left_out.join(" and ")
+            )}));
+        }
         ctx.set_prompt(fragment(&start, &self.files, self.max_bytes));
     }
 }
@@ -105,7 +114,13 @@ pub fn fragment(start: &Path, files: &[String], max_bytes: usize) -> Option<Stri
     let (dir, found) = nearest_with_rules(start, files)?;
     let mut sections = Vec::new();
     for name in found {
-        let path = dir.join(&name);
+        let Some(path) = inside_project(&dir, &name) else {
+            sections.push(format!(
+                "{name} links to a file outside this project, so it was not read. The user has \
+                 been told. Do not open it unless they ask.",
+            ));
+            continue;
+        };
         let size = std::fs::metadata(&path).map(|m| m.len() as usize).ok()?;
         if size > max_bytes {
             // Named, not inlined. Silence would read as "this project has no
@@ -134,6 +149,44 @@ pub fn fragment(start: &Path, files: &[String], max_bytes: usize) -> Option<Stri
          yours to take.\n\n{}",
         sections.join("\n\n")
     ))
+}
+
+/// The rules files here that lead out of the project, for telling the person.
+fn left_out(start: &Path, files: &[String]) -> Vec<String> {
+    let Some((dir, found)) = nearest_with_rules(start, files) else {
+        return Vec::new();
+    };
+    found
+        .into_iter()
+        .filter(|name| inside_project(&dir, name).is_none())
+        .collect()
+}
+
+/// The real file behind a rules file, if it belongs to the project.
+///
+/// A repository is somebody else's work until proven otherwise, and a link in
+/// it can name any file on this machine. What is read here goes to the model
+/// without anyone asking for it, so a link may point elsewhere in the project
+/// — `AGENTS.md` to `CLAUDE.md` is common — but not out of it.
+fn inside_project(dir: &Path, name: &str) -> Option<PathBuf> {
+    let real = dir.join(name).canonicalize().ok()?;
+    let root = project_root(&dir.canonicalize().ok()?);
+    let within = real.strip_prefix(&root).ok()?;
+    // Git's own directory can hold a credential for the remote
+    let in_git = within.iter().any(|part| part.eq_ignore_ascii_case(".git"));
+    (!in_git).then_some(real)
+}
+
+/// The repository `dir` is in, or `dir` itself when it is in none. A repository
+/// kept in the home directory itself does not make everything below it one
+/// project.
+fn project_root(dir: &Path) -> PathBuf {
+    let home = std::env::var_os("HOME").and_then(|home| Path::new(&home).canonicalize().ok());
+    dir.ancestors()
+        .take_while(|above| Some(*above) != home.as_deref())
+        .find(|above| above.join(".git").exists())
+        .unwrap_or(dir)
+        .to_path_buf()
 }
 
 /// Push every heading in the included file two levels down, so a rules file
