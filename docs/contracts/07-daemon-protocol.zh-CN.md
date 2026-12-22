@@ -122,7 +122,7 @@
 发出 `interrupt` 后先会看到 `core.control.interrupted`。这一轮有没有结束，仍以 `core.control.turn_completed` 为准，因为各处的反应不同：
 
 - 正在调用模型：调用被取消，这一轮以 `cancelled` 的回复结束。
-- 停在操作授权（`operation.authorization_requested`）上：那次调用被取消，模型可能接着做别的。
+- 停在操作授权（`operation.authorization_requested`）上，或者正在操作浏览器、桌面、等着确认删除专家：那次调用被取消，模型可能接着做别的。
 - 正在跑 shell 命令：命令不会停，跑完后结果照常交给模型。
 - 停在信任问题（`trust.authorization_requested`）上：**不要打断，用拒绝来结束。** 现在打断后这个问题收不掉，之后的回答也不起作用，这条流会一直停在这里，直到服务重启。
 
@@ -166,7 +166,7 @@ Rust 侧最简单的对应写法是 `src/session.rs` 的 `render_line`。
 
 ## 专家管理
 
-`manage_experts` 的 `request` 由客户端自定，1 到 128 字节。结果是一条 `experts.ui.result` 事件，带同一个 `request`。`status` 是 `ok` 时内容在 `result`；其他情况是没做成，原因在 `error.message`。
+`manage_experts` 的 `request` 由客户端自定，1 到 128 字节。结果是一条 `experts.ui.result` 事件，带同一个 `request`。`status` 是 `ok` 时内容在 `result`；其他情况是没有全部做成，原因在 `error.message`，重试前先 `inspect` 看看改到了哪一步。
 
 | `operation` | `arguments` |
 |---|---|
