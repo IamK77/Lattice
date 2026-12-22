@@ -1,5 +1,5 @@
-//! A long conversation with a Claude model, in the product as it starts with
-//! nothing but a model chosen: the standard assembly and the default thinking.
+//! A long conversation with a Claude model in the standard assembly, as it
+//! starts with nothing but a model chosen.
 //!
 //! The endpoint is the documentation played locally, see [`claude_api`]. It is
 //! not evidence of what the real one does beyond what is written there.
@@ -37,6 +37,26 @@ fn a_long_conversation_is_summarized_and_goes_on() {
     if own_home::ran_in_own_home() {
         return;
     }
+    // Nothing is said about thinking, so it is the default.
+    let api = check(Some(json!("high")));
+    let asked = &api.seen("condense")[0].body;
+    assert_eq!(asked["thinking"], json!({"type": "disabled"}));
+}
+
+/// The setting for an endpoint that takes no word about thinking at all. The
+/// model thinks anyway, about the summary too.
+#[test]
+fn and_so_it_is_with_no_thinking_setting_sent() {
+    if own_home::ran_in_own_home() {
+        return;
+    }
+    std::env::set_var("LATTICE_THINKING", "");
+    let api = check(None);
+    let asked = &api.seen("condense")[0].body;
+    assert!(asked.get("thinking").is_none() && asked.get("output_config").is_none());
+}
+
+fn check(thinking: Option<Value>) -> Api {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("notes.txt"), "the notes").unwrap();
     let read = |id| calls(id, "Read").with(json!({"path": "notes.txt"}));
@@ -66,7 +86,7 @@ fn a_long_conversation_is_summarized_and_goes_on() {
         std::env::set_var(name, value);
     }
     let cfg = PresetConfig::from_env();
-    assert_eq!(cfg.thinking, Some(json!("high")), "the default");
+    assert_eq!(cfg.thinking, thinking);
     assert_eq!(cfg.context_window, 1_000_000);
     let (registry, mut factories, assembly) = standard(&cfg).unwrap();
     let options = KernelOptions::default();
@@ -102,4 +122,5 @@ fn a_long_conversation_is_summarized_and_goes_on() {
             );
         }
     }
+    api
 }
