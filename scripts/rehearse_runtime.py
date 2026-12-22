@@ -39,6 +39,13 @@ def select(link, target):
         raise ValueError("Executable pointer did not select the requested binary.")
 
 
+def check_startup(lines, socket):
+    """The last line is a hint for people; its wording differs between versions."""
+    if (len(lines) != 3 or lines[:2] != ["lattice daemon · scripted @ ", f"socket: {socket}"]
+            or not (lines[2] or "").startswith("connect a client")):
+        raise ValueError(f"Unexpected daemon startup: {lines!r}")
+
+
 def turn(binary, root, label, previous):
     socket = root / "daemon.sock"
     env = {
@@ -63,11 +70,8 @@ def turn(binary, root, label, previous):
         reader = threading.Thread(target=read_lines, daemon=True)
         reader.start()
         try:
-            startup = [lines.get(timeout=30) for _ in range(3)]
-            if startup != ["lattice daemon · scripted @ ", f"socket: {socket}",
-                           "connect a client (clients/ink, or any language); Ctrl-C to stop"]:
-                raise ValueError(f"Unexpected daemon startup: {startup!r}")
-            command = ["node", str(ROOT / "clients/ink/scripts/release-smoke.js"), str(socket),
+            check_startup([lines.get(timeout=30) for _ in range(3)], socket)
+            command = ["node", str(ROOT / "scripts/daemon-client/release-smoke.mjs"), str(socket),
                        "release-rehearsal", f"rehearsal {label} {uuid.uuid4()}"]
             if previous:
                 command.append(previous)

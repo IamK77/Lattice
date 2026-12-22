@@ -14,25 +14,23 @@ an input; it is not an independent audit of that input.
 - Rust compatibility: a separate job checks the minimum toolchain declared in
   `Cargo.toml` ([policy](versioning.md));
   the main Rust jobs also exercise the current stable toolchain.
-- Frontend: `npm ci --ignore-scripts` from the committed lockfile, Node tests,
-  and a real daemon/client smoke using a scripted model, not paid credentials.
+- Daemon clients (the `frontend` check): Node tests and a real daemon/client
+  smoke using a scripted model, not paid credentials. The client uses only
+  Node's built-in modules; the repository has no npm package.
 - Rust dependencies: cargo-deny checks the locked graph's known advisories,
   accepted licenses, and registry/Git sources. Unknown sources are rejected.
   `unsound = "all"` and `unmaintained = "all"` explicitly include indirect
   dependencies; enabling all Cargo features does not widen these advisory scopes.
-- Frontend production dependencies: npm audit rejects high/critical findings.
-  Lower severities remain visible in its output; this is not a zero-risk claim.
 - Workflow YAML: actionlint checks syntax. Its optional external shellcheck and
   pyflakes integrations are disabled; this does not replace script tests.
 
-`Cargo.lock` and `clients/ink/package-lock.json` are reviewed source inputs.
-Never replace a failing locked install with an unlocked fallback. Do not commit
-credentials or private registry URLs into either lockfile.
+`Cargo.lock` is a reviewed source input. Never replace a failing locked build
+with an unlocked fallback. Do not commit credentials or private registry URLs
+into it.
 
 ## Dependency updates
 
-Dependabot proposes monthly grouped updates for Cargo, npm, and Actions, targeting
-`main`. Security updates also open against `main`. These proposals still need
+Dependabot proposes monthly grouped updates for Cargo and Actions, targeting `main`. Security updates also open against `main`. These proposals still need
 review and successful checks; they are not authorization to merge or release.
 Its `dependabot/` branches are a narrow routing exception: only same-repository
 PRs authored by `dependabot[bot]` may use that route. A lookalike branch name is

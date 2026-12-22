@@ -6,9 +6,6 @@ fn package_metadata_and_notices_agree_on_the_license() {
     let cargo = include_str!("../Cargo.toml");
     assert!(cargo.contains("license = \"Apache-2.0\""));
     assert!(cargo.contains("publish = false"));
-    let package: Value = serde_json::from_str(include_str!("../clients/ink/package.json")).unwrap();
-    assert_eq!(package["license"], "Apache-2.0");
-    assert_eq!(package["private"], true);
     let license = include_str!("../LICENSE");
     assert!(license.contains("Version 2.0, January 2004"));
     assert!(license.contains("END OF TERMS AND CONDITIONS"));

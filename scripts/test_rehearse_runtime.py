@@ -2,7 +2,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from rehearse_runtime import select, snapshot
+from rehearse_runtime import check_startup, select, snapshot
 
 
 class RehearsalStateTests(unittest.TestCase):
@@ -34,6 +34,19 @@ class RehearsalStateTests(unittest.TestCase):
             self.assertNotEqual(snapshot(root), before)
             path.unlink()
             self.assertNotIn("history", snapshot(root))
+
+
+class StartupTests(unittest.TestCase):
+    def test_both_rehearsed_versions_are_recognized_and_failures_are_not(self):
+        banner = ["lattice daemon · scripted @ ", "socket: /tmp/s"]
+        for hint in ["connect a client (as 0.1.0 worded it); Ctrl-C to stop",
+                     "connect a client that speaks the daemon protocol; Ctrl-C to stop"]:
+            check_startup([*banner, hint], "/tmp/s")
+        for lines in [[*banner, None], [*banner, "stopped"], banner,
+                      ["lattice daemon · other @ ", *banner[1:], "connect a client"],
+                      [banner[0], "socket: /tmp/other", "connect a client"]]:
+            with self.subTest(lines=lines), self.assertRaisesRegex(ValueError, "Unexpected daemon startup"):
+                check_startup(lines, "/tmp/s")
 
 
 if __name__ == "__main__":

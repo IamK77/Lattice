@@ -13,6 +13,5 @@ Choose the task you want to complete, from obtaining a program to everyday use.
 | Understand skill formats and current host-compatibility gaps | [Skill compatibility](skill-compatibility.md) |
 | Find the cause of a problem | [Troubleshooting](troubleshooting.md) |
 | Set up the optional desktop tools | [Desktop setup](desktop.md) |
-| Use the JavaScript/Ink client | [Ink guide](../../clients/ink/README.md) |
 
 To write tools, change an assembly or work on a frontend, follow the [development references](../development/README.md).

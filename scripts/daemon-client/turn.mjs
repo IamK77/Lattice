@@ -13,7 +13,7 @@
 // reported as a timeout, never as success. One input per run on an idle
 // stream, as the smoke does, avoids it. This does not verify real provider
 // behavior.
-import { decode } from '../src/protocol.js';
+import { decode } from './protocol.mjs';
 
 const INPUT = 'core.input.user_message';
 const REPLY = 'core.output.reply';

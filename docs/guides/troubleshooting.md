@@ -10,7 +10,7 @@ Use `command -v lattice` and `lattice --version` to identify the running program
 
 If a package cannot start, record the system version, processor architecture and complete error, then compare the [tested platform table](installation.md). For missing libraries or symbols, consult the package's `SYSTEM-DEPENDENCIES.txt`. Older systems may require a tested environment from the table or a source build. If the system blocks a downloaded package, verify its source using the installation guide, then investigate the specific error.
 
-Linux source builds require OpenSSL development headers and `pkg-config`; install the development packages. See [Optional tools](getting-started.md#optional-tools) for browser, desktop, language-server and Ink setup.
+Linux source builds require OpenSSL development headers and `pkg-config`; install the development packages. See [Optional tools](getting-started.md#optional-tools) for browser, desktop and language-server setup.
 
 ## No usable model or unexpected provider
 
@@ -72,7 +72,7 @@ Check the programs needed by the tool:
 - **Code navigation:** install the language server identified by the tool's message.
 - **Browser:** check that Chrome/Chromium is installed.
 - **Desktop:** check the external driver and macOS permissions using [desktop setup](desktop.md).
-- **Ink client:** check that the background service is running and both ends use the same connection path; see the [client guide](../../clients/ink/README.md).
+- **Background service clients:** check that `lattice serve` is running and that both ends use the same `LATTICE_SOCKET`.
 
 If you customized the runtime, also check the full assembly and installed extensions. `assembly.json` normally records added extensions; see [assembly configuration (Chinese)](../development/assembly-configuration.zh-CN.md) for the full configuration. Inspect exports before sharing because they may contain keys and prompts.
 

@@ -28,13 +28,18 @@ release. Published artifacts and their publication dates are recorded in
 - On macOS, a `Watch` with `recursive: false` on a directory names the directory,
   not the file that was added or removed in it.
 
+### Removed
+
+- The Ink client in `clients/ink`. Use the built-in terminal interface instead.
+  `lattice serve` and the messages it exchanges with clients are unchanged; to
+  write your own client, see the
+  [daemon protocol (Chinese)](docs/contracts/07-daemon-protocol.zh-CN.md) and
+  the small client in `scripts/daemon-client/`.
+
 ### Fixed
 
 - On macOS, `Watch` no longer hangs on a directory tree that contains a named
   pipe.
-
-### Fixed
-
 - Adding a model in the model panel now applies the same checks as first-run
   setup. An incomplete address, a `[redacted]` placeholder, or an unusable
   variable name is refused in the form, instead of being saved as a model that

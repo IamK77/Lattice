@@ -1,11 +1,11 @@
 // Run only against a private scripted daemon after its startup handshake.
-// Usage: node release-smoke.js SOCKET STREAM UNIQUE_TEXT [PREVIOUS_INPUT_ID]
-import { Connection } from '../src/connection.js';
-import { ReleaseProbe } from './release-probe.js';
+// Usage: node release-smoke.mjs SOCKET STREAM UNIQUE_TEXT [PREVIOUS_INPUT_ID]
+import { Connection } from './connection.mjs';
+import { ReleaseProbe } from './release-probe.mjs';
 
 const args = process.argv.slice(2);
 if (args.length < 3 || args.length > 4 || args.some(arg => !arg)) {
-  console.error('usage: node release-smoke.js SOCKET STREAM UNIQUE_TEXT [PREVIOUS_INPUT_ID]');
+  console.error('usage: node release-smoke.mjs SOCKET STREAM UNIQUE_TEXT [PREVIOUS_INPUT_ID]');
   process.exit(2);
 }
 const [socket, stream, text, previous] = args;

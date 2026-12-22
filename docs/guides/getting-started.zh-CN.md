@@ -96,7 +96,6 @@ Lattice 启动时会从当前目录向上查找这些文件，读取最近一个
 - **浏览器：** 安装 Chrome/Chromium。`LATTICE_BROWSER` 可以指定浏览器程序的位置。
 - **代码导航：** 安装所用语言的语言服务，让 Lattice 查找定义和引用。缺少时，工具会提示需要什么。
 - **桌面操作：** 在 macOS 上按[桌面配置](desktop.zh-CN.md)安装驱动并开启系统权限。
-- **其他客户端：** 试试 [JavaScript/Ink](../../clients/ink/README.zh-CN.md)。
 
 ## 数据与权限
 

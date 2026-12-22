@@ -5,10 +5,10 @@
 //! top-level contract documents (docs/contracts/ is the human-readable half).
 //! This suite pins the canon from both directions: everything the Rust types
 //! serialize must validate against it, and shapes the canon rejects must be
-//! genuinely out of contract (so the schemas keep their teeth). The Ink
+//! genuinely out of contract (so the schemas keep their teeth). The daemon's
 //! golden wire file is validated too: the envelopes embedded in it must both
-//! satisfy the canon and round-trip through the Rust types unchanged, so the
-//! hand-aligned JS client, the Rust types and the canon cannot drift apart
+//! satisfy the canon and round-trip through the Rust types unchanged, so
+//! clients in other languages, the Rust types and the canon cannot drift apart
 //! silently.
 
 #[path = "common/own_home.rs"]
@@ -145,7 +145,7 @@ fn envelope_canon_rejects_out_of_contract_shapes() {
 fn golden_wire_envelopes_satisfy_the_canon_and_round_trip() {
     let canon = envelope_validator();
     let golden = std::fs::read_to_string(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("clients/ink/test/golden/wire.jsonl"),
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/daemon-wire.jsonl"),
     )
     .expect("golden wire file exists");
 
@@ -177,7 +177,7 @@ fn golden_wire_envelopes_satisfy_the_canon_and_round_trip() {
         assert_valid(&canon, envelope, "a golden wire envelope");
         // Round-trip through the Rust type: parsing then re-serializing must
         // reproduce the pinned JSON exactly, or serde and the canon disagree
-        // about some field the JS client is pinned to.
+        // about some field other clients are pinned to.
         let typed: EventEnvelope =
             serde_json::from_value(envelope.clone()).expect("golden envelope parses via serde");
         assert_eq!(
@@ -492,9 +492,6 @@ fn public_entry_documents_have_resolvable_local_links() {
         "docs/guides/desktop.md",
         "docs/guides/desktop.zh-CN.md",
         "docs/development/desktop-development.zh-CN.md",
-        "clients/ink/README.md",
-        "clients/ink/README.zh-CN.md",
-        "clients/ink/development.zh-CN.md",
         "docs/development/README.md",
         "docs/development/README.zh-CN.md",
         "docs/contracts/README.md",
@@ -505,6 +502,7 @@ fn public_entry_documents_have_resolvable_local_links() {
         "docs/contracts/04-assembly-manifest.zh-CN.md",
         "docs/contracts/05-standard-interfaces.zh-CN.md",
         "docs/contracts/06-process-bridge.zh-CN.md",
+        "docs/contracts/07-daemon-protocol.zh-CN.md",
         "docs/records/design-expert-snapshot-prototype.zh-CN.md",
         "docs/development/design-expert-execution.zh-CN.md",
         "docs/records/expert-management-prototype.zh-CN.md",

@@ -105,7 +105,7 @@ fn private_daemon_keeps_host_metadata_name_filter_redaction_and_graceful_stop() 
     );
     assert_eq!(
         line_rx.recv_timeout(Duration::from_secs(30)).unwrap(),
-        "connect a client (clients/ink, or any language); Ctrl-C to stop"
+        "connect a client that speaks the daemon protocol; Ctrl-C to stop"
     );
     let mut client = Client::connect(&socket);
     let valid = ["valid-Name_7".to_string(), "a".repeat(128)];

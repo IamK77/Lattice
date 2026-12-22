@@ -9,16 +9,15 @@
 - Linux：格式、无警告的 Clippy、Rust 测试套件与 heartbeat 示例。
 - macOS ARM64：程序入口、版本、社区资料及契约检查，以及关闭默认功能后的库构建。不表示每个外部集成都测过 macOS。
 - Rust 兼容性：单独检查 `Cargo.toml` 声明的最低工具链（[规则](versioning.zh-CN.md)），主要 Rust 检查另外运行当前稳定版。
-- 前端：从已提交的锁文件执行 `npm ci --ignore-scripts`，运行 Node 测试，并以脚本模型做真实客户端与后台进程的跨语言冒烟，不使用付费模型凭证。
+- 后台服务的客户端（检查名 `frontend`）：运行 Node 测试，并以脚本模型做真实客户端与后台进程的跨语言冒烟，不使用付费模型凭证。客户端只用 Node 自带模块，仓库里没有 npm 包。
 - Rust 依赖：cargo-deny 检查锁定依赖图的已知通告、可接受许可证及来源，拒绝未知注册源和 Git 源。明确设置 `unsound = "all"`、`unmaintained = "all"`，覆盖间接依赖；启用全部 Cargo 功能并不会扩大这两类通告的检查范围。
-- 前端生产依赖：npm audit 拒绝高危和严重问题，较低级别仍会显示在输出里；不承诺零风险。
 - 工作流：actionlint 检查语法，关闭其可选外部 shellcheck、pyflakes 联动；它不代替脚本测试。
 
-`Cargo.lock` 与 `clients/ink/package-lock.json` 都是需要审阅的源码输入。锁定安装失败时，不得悄悄改用非锁定安装。不要把凭证或私有注册源写进锁文件。
+`Cargo.lock` 是需要审阅的源码输入。锁定构建失败时，不得悄悄改用非锁定构建。不要把凭证或私有注册源写进锁文件。
 
 ## 依赖更新
 
-Dependabot 每月为 Cargo、npm 和 Actions 提交分组更新，目标都是 `main`，安全更新也开到 `main`。这些只是提案，仍需审阅和检查通过，不构成合并或发布授权。`dependabot/` 分支是一个有限例外：只有同仓库、由 `dependabot[bot]` 创建的 PR 能使用；仅有相似分支名不够。
+Dependabot 每月为 Cargo 和 Actions 提交分组更新，目标都是 `main`，安全更新也开到 `main`。这些只是提案，仍需审阅和检查通过，不构成合并或发布授权。`dependabot/` 分支是一个有限例外：只有同仓库、由 `dependabot[bot]` 创建的 PR 能使用；仅有相似分支名不够。
 
 更新 Action 时，完整提交号与版本注释一起核对；同时审阅新增权限、安装脚本、来源、许可证、测试与发布逻辑，而不只看版本数字。Dependabot 不会更新 Shell 命令里任意下载链接或工具版本；actionlint、cargo-deny 及后续打包工具仍需明确维护。
 

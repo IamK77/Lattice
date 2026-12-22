@@ -83,12 +83,8 @@ jobs:
         with:
           toolchain: stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - name: Locked frontend install, tests, and production dependency audit
-        working-directory: clients/ink
-        run: |
-          npm ci --ignore-scripts
-          npm test
-          npm audit --omit=dev --audit-level=high
+      - name: Daemon client tests
+        run: node --test scripts/daemon-client/*.test.mjs
       - name: Cross-language smoke without model credentials
         shell: bash
         run: |
@@ -98,9 +94,9 @@ jobs:
           LATTICE_SCRIPTED=1 LATTICE_SOCKET="$socket" ./target/debug/lattice serve &
           daemon_pid=$!
           trap 'kill "$daemon_pid" 2>/dev/null || true; wait "$daemon_pid" 2>/dev/null || true' EXIT
-          node clients/ink/scripts/xlang-smoke.js "$socket"
+          node scripts/daemon-client/smoke.mjs "$socket"
           # Force the #149 ordering: registration settles before the input
-          node clients/ink/scripts/xlang-smoke.js --send-after-idle "$socket"
+          node scripts/daemon-client/smoke.mjs --send-after-idle "$socket"
       - name: Isolated scripted restart and backup rehearsal
         run: python3 scripts/rehearse_runtime.py "$PWD/target/debug/lattice" "$PWD/target/debug/lattice"
 
