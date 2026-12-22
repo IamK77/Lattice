@@ -14,7 +14,7 @@ use std::path::Path;
 
 use serde_json::{json, Value};
 
-use crate::conformance::{examine_bridge, examine_tool_provider, BridgeExamOptions};
+use crate::conformance::{examine_bridge, examine_tool_provider, ExamOptions};
 use crate::contracts::assembly::{parse_endpoint, AssemblyManifest, Wire};
 use crate::contracts::component::{ComponentManifest, EffectSurface, PortDecl, RuntimeKind};
 use crate::contracts::core_events as ce;
@@ -535,8 +535,8 @@ pub fn fetch_and_install(
             "it claims the tool-provider profile but declares no tools".to_string(),
         ));
     }
-    let options = BridgeExamOptions {
-        env_deny: kernel.child_env_deny().to_vec(),
+    let options = ExamOptions {
+        child_env_deny: kernel.child_env_deny().to_vec(),
         ..Default::default()
     };
     // The exams for a role run the component before anyone is asked. One that
@@ -551,7 +551,7 @@ pub fn fetch_and_install(
         }
     }
     if let Some(probe) = &probe {
-        let problems = examine_tool_provider(&manifest, None, probe);
+        let problems = examine_tool_provider(&manifest, None, probe, &options);
         if !problems.is_empty() {
             let _ = std::fs::remove_dir_all(&home);
             return Ok(BuildOutcome::Rejected(format!(
@@ -561,7 +561,7 @@ pub fn fetch_and_install(
         }
     }
     if manifest.implements.iter().any(|p| p == "frontend") {
-        let problems = crate::conformance::examine_frontend(&manifest, None);
+        let problems = crate::conformance::examine_frontend(&manifest, None, &options);
         if !problems.is_empty() {
             let _ = std::fs::remove_dir_all(&home);
             return Ok(BuildOutcome::Rejected(format!(
@@ -740,15 +740,15 @@ pub fn build_and_install(
 
     // The machine grades it: probe with the tool's own name
     let probe = args["tool_name"].as_str().unwrap_or("");
-    let options = BridgeExamOptions {
-        env_deny: kernel.child_env_deny().to_vec(),
+    let options = ExamOptions {
+        child_env_deny: kernel.child_env_deny().to_vec(),
         ..Default::default()
     };
     let problems = examine_bridge(&manifest, &options);
     if !problems.is_empty() {
         return Ok(breaks_protocol(&problems));
     }
-    let problems = examine_tool_provider(&manifest, None, probe);
+    let problems = examine_tool_provider(&manifest, None, probe, &options);
     if !problems.is_empty() {
         return Ok(BuildOutcome::Rejected(format!(
             "conformance exam failed: {}",

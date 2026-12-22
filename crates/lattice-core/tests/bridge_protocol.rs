@@ -8,7 +8,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use lattice_core::conformance::{examine_bridge, examine_tool_provider, BridgeExamOptions};
+use lattice_core::conformance::{examine_bridge, examine_tool_provider, ExamOptions};
 use lattice_core::{core_events as ce, *};
 use serde_json::{json, Value};
 
@@ -176,7 +176,7 @@ fn components_written_for_version_1_still_pass() {
             "{file}"
         );
         assert_eq!(
-            examine_tool_provider(&manifest, None, name),
+            examine_tool_provider(&manifest, None, name, &Default::default()),
             Vec::<String>::new(),
             "{file}"
         );
@@ -319,9 +319,9 @@ fn the_exam_knows_its_limits() {
          if 'deliver' in m: done()\nrun(on)"
     );
     let manifest = tool(script(directory.path(), "config", &source), "exam");
-    let options = BridgeExamOptions {
+    let options = ExamOptions {
         config: Some(json!({"a": 1})),
-        env_deny: vec!["PATH".into()],
+        child_env_deny: vec!["PATH".into()],
         ..Default::default()
     };
     assert_eq!(examine_bridge(&manifest, &options), Vec::<String>::new());
@@ -348,7 +348,7 @@ fn a_type_of_ones_own_is_examined_when_there_is_a_sample_of_it() {
         examine_bridge(&manifest, &Default::default()),
         Vec::<String>::new()
     );
-    let sample = |payload| BridgeExamOptions {
+    let sample = |payload| ExamOptions {
         samples: vec![EventDraft::new("theirs.happened", &[], payload)],
         ..Default::default()
     };
@@ -773,4 +773,53 @@ fn a_component_that_closes_its_input_may_finish_but_gets_nothing_more() {
     kernel.run_until_quiescent().unwrap();
     assert!(crashed(&kernel));
     kernel.shutdown();
+}
+
+/// Every exam for a role withholds what it is told to, and hands on the config.
+#[test]
+fn an_exam_for_a_role_keeps_to_its_options() {
+    use lattice_core::conformance as exams;
+    let directory = tempfile::tempdir().unwrap();
+    let record = directory.path().join("record");
+    // Any variable that is always there will do.
+    let body = r#"
+import json, os, sys
+for line in sys.stdin:
+    message = json.loads(line)
+    if "hello" in message:
+        with open(sys.argv[1], "a") as record:
+            record.write(json.dumps(["PATH" in os.environ, message["hello"]["config"]]) + "\n")
+    if "deliver" in message:
+        print('{"processed": true}', flush=True)
+"#;
+    let entry = script(directory.path(), "noting", body);
+    let candidate = |role: &str| {
+        let profile = core_profiles()
+            .into_iter()
+            .find(|profile| profile.name == role);
+        let profile = profile.unwrap();
+        ComponentManifest {
+            name: "candidate".into(),
+            version: "0".into(),
+            runtime: RuntimeKind::Process,
+            entry: format!("{entry} {}", record.display()),
+            inputs: profile.inputs,
+            outputs: profile.outputs,
+            implements: vec![role.into()],
+            ..Default::default()
+        }
+    };
+    let options = ExamOptions {
+        child_env_deny: vec!["PATH".into()],
+        config: Some(json!({"a": 1})),
+        ..Default::default()
+    };
+    // They fail, because it does nothing. What counts is how it was started.
+    exams::examine_model_adapter(&candidate("model-adapter"), None, &options);
+    exams::examine_context_manager(&candidate("context-manager"), None, &options);
+    exams::examine_tool_provider(&candidate("tool-provider"), None, "any", &options);
+    exams::examine_policy(&candidate("policy"), None, &options);
+    exams::examine_frontend(&candidate("frontend"), None, &options);
+    let started = lines(&std::fs::read_to_string(&record).unwrap());
+    assert_eq!(started, vec![json!([false, {"a": 1}]); 5]);
 }

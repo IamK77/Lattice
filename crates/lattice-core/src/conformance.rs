@@ -14,7 +14,7 @@ use crate::contracts::component::{ComponentManifest, PortDecl, RuntimeKind};
 use crate::contracts::core_events as ce;
 use crate::contracts::event::EventDraft;
 use crate::contracts::profile::{check_claim, core_profiles};
-use crate::kernel::host::{Factory, Kernel, KernelOptions, KERNEL_SOURCE};
+use crate::kernel::host::{Factory, Kernel, KernelError, KernelOptions, KERNEL_SOURCE};
 
 /// A FAULT the kernel recorded, as opposed to its ordinary bookkeeping.
 ///
@@ -62,11 +62,49 @@ fn empty_material_fingerprint() -> String {
     format!("sha256:{:x}", Sha256::new().finalize())
 }
 
+/// What an exam has to know besides the manifest. A component that runs inside
+/// this process is built by the exam's `factory`; one in a process of its own
+/// needs none. Fields are added over time, so
+/// build it with `..Default::default()`.
+#[derive(Clone, Debug, Default)]
+pub struct ExamOptions {
+    /// Environment variables that a component in a process of its own must not
+    /// see, such as those that hold model keys. An exam runs the component, so
+    /// name here what [`KernelOptions::child_env_deny`] withholds later.
+    pub child_env_deny: Vec<String>,
+    /// The instance's config, if the component does not work without one
+    pub config: Option<Value>,
+    /// Events for [`examine_bridge`] to deliver, for types that are not the
+    /// core's own. The first one of a type is used.
+    pub samples: Vec<EventDraft>,
+}
+
+/// Start the kernel of an exam for a role. All of them do it here, so that none
+/// forgets what the candidate must not see.
+fn start_exam(
+    mut assembly: AssemblyManifest,
+    registry: &HashMap<String, ComponentManifest>,
+    factories: &mut HashMap<String, Factory>,
+    options: &ExamOptions,
+) -> Result<Kernel, KernelError> {
+    let candidate = assembly.instances.get_mut("candidate");
+    candidate.expect("every exam has one").config = options.config.clone();
+    let kernel = KernelOptions {
+        child_env_deny: options.child_env_deny.clone(),
+        ..Default::default()
+    };
+    Kernel::start(&assembly, registry, factories, kernel)
+}
+
 /// Exam for the "model-adapter" profile: fed one valid request, the candidate
 /// must complete it — exactly one schema-valid `model_call_completed` on the
 /// `result` port, no kernel errors. An error completion passes: the exam
 /// grades contract shape, not intelligence.
-pub fn examine_model_adapter(manifest: &ComponentManifest, factory: Factory) -> Vec<String> {
+pub fn examine_model_adapter(
+    manifest: &ComponentManifest,
+    factory: Option<Factory>,
+    options: &ExamOptions,
+) -> Vec<String> {
     let profile = core_profiles()
         .into_iter()
         .find(|p| p.name == "model-adapter")
@@ -86,7 +124,9 @@ pub fn examine_model_adapter(manifest: &ComponentManifest, factory: Factory) -> 
     .into();
     let mut factories: HashMap<String, Factory> = HashMap::new();
     factories.insert("exam-driver".to_string(), Box::new(|_| Box::new(Noop)));
-    factories.insert(manifest.name.clone(), factory);
+    if let Some(factory) = factory {
+        factories.insert(manifest.name.clone(), factory);
+    }
 
     let assembly = AssemblyManifest {
         instances: [
@@ -111,12 +151,7 @@ pub fn examine_model_adapter(manifest: &ComponentManifest, factory: Factory) -> 
         wires: vec![Wire::new("driver.out", "candidate.request")],
     };
 
-    let mut kernel = match Kernel::start(
-        &assembly,
-        &registry,
-        &mut factories,
-        KernelOptions::default(),
-    ) {
+    let mut kernel = match start_exam(assembly, &registry, &mut factories, options) {
         Ok(kernel) => kernel,
         Err(err) => return vec![format!("exam assembly failed to start: {err}")],
     };
@@ -199,20 +234,6 @@ fn reasoning_shape_problems(payload: &Value) -> Vec<String> {
     problems
 }
 
-/// What [`examine_bridge`] has to know besides the manifest. Fields are added
-/// over time, so build it with `..Default::default()`.
-#[derive(Clone, Debug, Default)]
-pub struct BridgeExamOptions {
-    /// Events to deliver, for types that are not the core's own. The first one
-    /// of a type is used.
-    pub samples: Vec<EventDraft>,
-    /// The instance's config, if the component does not start without one
-    pub config: Option<Value>,
-    /// Environment variables the component must not see; see
-    /// [`KernelOptions::child_env_deny`]
-    pub env_deny: Vec<String>,
-}
-
 /// Run a component in a process of its own through the bridge protocol exam
 /// (docs/contracts/06). It has nothing to do with the component's role, so it
 /// comes before the exam for that role.
@@ -231,7 +252,7 @@ pub struct BridgeExamOptions {
 ///
 /// Returns the problems found; an empty list means it passed. A component that
 /// stops answering takes up to its declared deadline, or ten seconds.
-pub fn examine_bridge(manifest: &ComponentManifest, options: &BridgeExamOptions) -> Vec<String> {
+pub fn examine_bridge(manifest: &ComponentManifest, options: &ExamOptions) -> Vec<String> {
     crate::kernel::host::examine_bridge(manifest, options)
 }
 
@@ -244,6 +265,7 @@ pub fn examine_tool_provider(
     manifest: &ComponentManifest,
     factory: Option<Factory>,
     probe_tool: &str,
+    options: &ExamOptions,
 ) -> Vec<String> {
     let profile = core_profiles()
         .into_iter()
@@ -291,12 +313,7 @@ pub fn examine_tool_provider(
         wires: vec![Wire::new("driver.out", "candidate.execute")],
     };
 
-    let mut kernel = match Kernel::start(
-        &assembly,
-        &registry,
-        &mut factories,
-        KernelOptions::default(),
-    ) {
+    let mut kernel = match start_exam(assembly, &registry, &mut factories, options) {
         Ok(kernel) => kernel,
         Err(err) => return vec![format!("exam assembly failed to start: {err}")],
     };
@@ -346,7 +363,11 @@ pub fn examine_tool_provider(
 /// the two paths. Either it is forwarded (one re-emission, same call, caused
 /// by the request), or it is answered (one error completion, plus a reasoned
 /// decision event) — never both, never neither.
-pub fn examine_policy(manifest: &ComponentManifest, factory: Option<Factory>) -> Vec<String> {
+pub fn examine_policy(
+    manifest: &ComponentManifest,
+    factory: Option<Factory>,
+    options: &ExamOptions,
+) -> Vec<String> {
     let profile = core_profiles()
         .into_iter()
         .find(|p| p.name == "policy")
@@ -392,12 +413,7 @@ pub fn examine_policy(manifest: &ComponentManifest, factory: Option<Factory>) ->
         wires: vec![Wire::new("driver.out", "candidate.review")],
     };
 
-    let mut kernel = match Kernel::start(
-        &assembly,
-        &registry,
-        &mut factories,
-        KernelOptions::default(),
-    ) {
+    let mut kernel = match start_exam(assembly, &registry, &mut factories, options) {
         Ok(kernel) => kernel,
         Err(err) => return vec![format!("exam assembly failed to start: {err}")],
     };
@@ -473,7 +489,11 @@ pub fn examine_policy(manifest: &ComponentManifest, factory: Option<Factory>) ->
 /// a fingerprint that verifies against the parts it ACTUALLY forwards, and
 /// any digest part must name its original and carry note text. Grades the
 /// contract shape, not the trimming stance (config-agnostic, like policy).
-pub fn examine_context_manager(manifest: &ComponentManifest, factory: Factory) -> Vec<String> {
+pub fn examine_context_manager(
+    manifest: &ComponentManifest,
+    factory: Option<Factory>,
+    options: &ExamOptions,
+) -> Vec<String> {
     let profile = core_profiles()
         .into_iter()
         .find(|p| p.name == "context-manager")
@@ -493,7 +513,9 @@ pub fn examine_context_manager(manifest: &ComponentManifest, factory: Factory) -
     .into();
     let mut factories: HashMap<String, Factory> = HashMap::new();
     factories.insert("exam-driver".to_string(), Box::new(|_| Box::new(Noop)));
-    factories.insert(manifest.name.clone(), factory);
+    if let Some(factory) = factory {
+        factories.insert(manifest.name.clone(), factory);
+    }
 
     let assembly = AssemblyManifest {
         instances: [
@@ -518,12 +540,7 @@ pub fn examine_context_manager(manifest: &ComponentManifest, factory: Factory) -
         wires: vec![Wire::new("driver.out", "candidate.ask")],
     };
 
-    let mut kernel = match Kernel::start(
-        &assembly,
-        &registry,
-        &mut factories,
-        KernelOptions::default(),
-    ) {
+    let mut kernel = match start_exam(assembly, &registry, &mut factories, options) {
         Ok(kernel) => kernel,
         Err(err) => return vec![format!("exam assembly failed to start: {err}")],
     };
@@ -601,7 +618,11 @@ pub fn examine_context_manager(manifest: &ComponentManifest, factory: Factory) -
 /// half (user messages, authorization answers) is graded structurally by
 /// the claim check; no exam can press keys. `factory` is None for
 /// process-hosted candidates.
-pub fn examine_frontend(manifest: &ComponentManifest, factory: Option<Factory>) -> Vec<String> {
+pub fn examine_frontend(
+    manifest: &ComponentManifest,
+    factory: Option<Factory>,
+    options: &ExamOptions,
+) -> Vec<String> {
     let profile = core_profiles()
         .into_iter()
         .find(|p| p.name == "frontend")
@@ -661,12 +682,7 @@ pub fn examine_frontend(manifest: &ComponentManifest, factory: Option<Factory>) 
         wires: vec![Wire::new("driver.out", "candidate.display")],
     };
 
-    let mut kernel = match Kernel::start(
-        &assembly,
-        &registry,
-        &mut factories,
-        KernelOptions::default(),
-    ) {
+    let mut kernel = match start_exam(assembly, &registry, &mut factories, options) {
         Ok(kernel) => kernel,
         Err(err) => return vec![format!("exam assembly failed to start: {err}")],
     };

@@ -17,7 +17,10 @@ fn responses_model_passes_the_exam_without_network() {
     use lattice::components::responses_model;
     let problems = examine_model_adapter(
         &responses_model::manifest(),
-        Box::new(|config| Box::new(responses_model::ResponsesModel::from_config(config))),
+        Some(Box::new(|config| {
+            Box::new(responses_model::ResponsesModel::from_config(config))
+        })),
+        &Default::default(),
     );
     assert_eq!(problems, Vec::<String>::new());
 }
@@ -26,7 +29,10 @@ fn responses_model_passes_the_exam_without_network() {
 fn scripted_model_passes_the_model_adapter_exam() {
     let problems = examine_model_adapter(
         &scripted_model::manifest(),
-        Box::new(|config| Box::new(scripted_model::ScriptedModel::from_config(config))),
+        Some(Box::new(|config| {
+            Box::new(scripted_model::ScriptedModel::from_config(config))
+        })),
+        &Default::default(),
     );
     assert_eq!(problems, Vec::<String>::new());
 }
@@ -38,11 +44,12 @@ fn anthropic_model_passes_the_exam_without_network() {
     // exam grades contract shape, not intelligence). CI stays offline.
     let problems = examine_model_adapter(
         &anthropic_model::manifest(),
-        Box::new(|_| {
+        Some(Box::new(|_| {
             Box::new(anthropic_model::AnthropicModel::from_config(Some(
                 &serde_json::json!({"apiKeyEnv": "LATTICE_EXAM_KEY_THAT_DOES_NOT_EXIST"}),
             )))
-        }),
+        })),
+        &Default::default(),
     );
     assert_eq!(problems, Vec::<String>::new());
 }
@@ -53,11 +60,12 @@ fn openai_model_passes_the_exam_without_network() {
     // point: the model-adapter profile is interchangeable, machine-verified.
     let problems = examine_model_adapter(
         &openai_model::manifest(),
-        Box::new(|_| {
+        Some(Box::new(|_| {
             Box::new(openai_model::OpenAiModel::from_config(Some(
                 &serde_json::json!({"apiKeyEnv": "LATTICE_EXAM_KEY_THAT_DOES_NOT_EXIST"}),
             )))
-        }),
+        })),
+        &Default::default(),
     );
     assert_eq!(problems, Vec::<String>::new());
 }
@@ -72,7 +80,11 @@ impl Component for Mute {
 fn a_silent_candidate_fails_the_exam() {
     let mut manifest = scripted_model::manifest();
     manifest.name = "mute-model".to_string();
-    let problems = examine_model_adapter(&manifest, Box::new(|_| Box::new(Mute)));
+    let problems = examine_model_adapter(
+        &manifest,
+        Some(Box::new(|_| Box::new(Mute))),
+        &Default::default(),
+    );
     assert!(problems
         .iter()
         .any(|p| p.contains("exactly one model_call_completed")));
@@ -100,7 +112,11 @@ impl Component for EmptyThinker {
 fn reasoning_that_carries_nothing_fails_the_exam() {
     let mut manifest = scripted_model::manifest();
     manifest.name = "empty-thinker".to_string();
-    let problems = examine_model_adapter(&manifest, Box::new(|_| Box::new(EmptyThinker)));
+    let problems = examine_model_adapter(
+        &manifest,
+        Some(Box::new(|_| Box::new(EmptyThinker))),
+        &Default::default(),
+    );
     assert!(
         problems.iter().any(|p| p.contains("carries nothing")),
         "expected the empty sealed part to be caught, saw {problems:?}"
@@ -111,7 +127,10 @@ fn reasoning_that_carries_nothing_fails_the_exam() {
 fn context_gate_passes_the_context_manager_exam() {
     let problems = examine_context_manager(
         &context_gate::manifest(),
-        Box::new(|config| Box::new(context_gate::ContextGate::from_config(config))),
+        Some(Box::new(|config| {
+            Box::new(context_gate::ContextGate::from_config(config))
+        })),
+        &Default::default(),
     );
     assert_eq!(problems, Vec::<String>::new());
 }
@@ -124,6 +143,7 @@ fn search_tools_passes_the_tool_provider_exam() {
             Box::new(search_tools::SearchTools::from_config(config))
         })),
         "Find",
+        &Default::default(),
     );
     assert_eq!(problems, Vec::<String>::new());
 }
@@ -136,6 +156,7 @@ fn fs_tools_passes_the_tool_provider_exam() {
             Box::new(fs_tools::FsReader::from_config(config))
         })),
         "Ls",
+        &Default::default(),
     );
     assert_eq!(problems, Vec::<String>::new());
 }
@@ -148,6 +169,7 @@ fn file_writer_and_skill_installer_pass_the_tool_provider_exam() {
             Box::new(fs_tools::FsWriter::from_config(config))
         })),
         "Write",
+        &Default::default(),
     );
     assert_eq!(problems, Vec::<String>::new());
     let problems = examine_tool_provider(
@@ -156,6 +178,7 @@ fn file_writer_and_skill_installer_pass_the_tool_provider_exam() {
             Box::new(skill_library::SkillInstaller::from_config(config))
         })),
         "InstallSkill",
+        &Default::default(),
     );
     assert_eq!(problems, Vec::<String>::new());
 }
@@ -168,6 +191,7 @@ fn shell_tools_passes_the_tool_provider_exam() {
             Box::new(shell_tools::ShellTools::from_config(config))
         })),
         "Run",
+        &Default::default(),
     );
     assert_eq!(problems, Vec::<String>::new());
 }
@@ -179,6 +203,7 @@ fn trust_policy_passes_the_policy_exam() {
         Some(Box::new(|config| {
             Box::new(trust_policy::TrustPolicy::from_config(config))
         })),
+        &Default::default(),
     );
     assert_eq!(problems, Vec::<String>::new());
 }
@@ -191,6 +216,7 @@ fn fs_watch_passes_the_tool_provider_exam() {
             Box::new(fs_watch::FsWatch::from_config(config))
         })),
         "Watch",
+        &Default::default(),
     );
     assert_eq!(problems, Vec::<String>::new());
 }
@@ -203,6 +229,7 @@ fn skill_library_passes_the_tool_provider_exam() {
             Box::new(skill_library::SkillConsumer::from_config(config))
         })),
         "LoadSkill",
+        &Default::default(),
     );
     assert_eq!(problems, Vec::<String>::new());
 }
@@ -215,6 +242,7 @@ fn net_tools_passes_the_tool_provider_exam() {
             Box::new(net_tools::NetTools::from_config(config))
         })),
         "Fetch",
+        &Default::default(),
     );
     assert_eq!(problems, Vec::<String>::new());
 }
@@ -226,6 +254,7 @@ fn silent_ui_passes_the_frontend_exam() {
         Some(Box::new(|_| {
             Box::new(silent_ui::SilentUi::new(std::sync::Arc::default()))
         })),
+        &Default::default(),
     );
     assert_eq!(problems, Vec::<String>::new());
 }
@@ -242,7 +271,11 @@ impl Component for Fainting {
 fn a_crashing_frontend_fails_the_exam() {
     let mut manifest = silent_ui::manifest();
     manifest.name = "fainting-ui".to_string();
-    let problems = examine_frontend(&manifest, Some(Box::new(|_| Box::new(Fainting))));
+    let problems = examine_frontend(
+        &manifest,
+        Some(Box::new(|_| Box::new(Fainting))),
+        &Default::default(),
+    );
     assert!(
         !problems.is_empty(),
         "a frontend that dies on display must fail"
@@ -254,7 +287,7 @@ fn a_frontend_missing_the_display_port_fails_structurally() {
     let mut manifest = silent_ui::manifest();
     manifest.name = "portless-ui".to_string();
     manifest.inputs.clear();
-    let problems = examine_frontend(&manifest, None);
+    let problems = examine_frontend(&manifest, None, &Default::default());
     assert!(
         problems.iter().any(|p| p.contains("display")),
         "{problems:?}"
@@ -266,7 +299,7 @@ fn an_authorize_claim_without_the_answer_port_fails_structurally() {
     let mut manifest = silent_ui::manifest();
     manifest.name = "mute-ui".to_string();
     manifest.outputs.retain(|p| p.name != "answer");
-    let problems = examine_frontend(&manifest, None);
+    let problems = examine_frontend(&manifest, None, &Default::default());
     assert!(
         problems.iter().any(|p| p.contains("answer")),
         "{problems:?}"
@@ -281,6 +314,7 @@ fn timer_tools_passes_the_tool_provider_exam() {
             Box::new(timer_tools::TimerTools::from_config(config))
         })),
         "Schedule",
+        &Default::default(),
     );
     assert_eq!(problems, Vec::<String>::new());
 }
