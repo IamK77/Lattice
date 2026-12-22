@@ -9,6 +9,8 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::{json, Value};
 
+#[path = "context/branches.rs"]
+mod branches;
 #[path = "context/handoff.rs"]
 mod handoff;
 #[path = "context/manual.rs"]
@@ -540,7 +542,11 @@ fn condensing_kernel_with(
         ],
     };
     let options = KernelOptions {
-        stream: log.map(|_| "st_condense".to_string()),
+        // A branch already has a stream id of its own.
+        stream: log.map(|path| {
+            let own = lattice::EventLog::stream_of(path);
+            own.unwrap_or_else(|| "st_condense".to_string())
+        }),
         log_file: log.map(std::path::Path::to_path_buf),
         ..KernelOptions::default()
     };
