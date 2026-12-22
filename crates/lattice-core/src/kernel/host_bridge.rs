@@ -73,8 +73,8 @@ pub(super) struct BridgeSeat {
     pub(super) stream: String,
     /// Start the process on the first delivery rather than at build
     pub(super) lazy: bool,
-    /// Environment variables this child must not inherit
-    pub(super) env_deny: Vec<String>,
+    /// Environment variables this child must not inherit, as of when it starts
+    pub(super) env_deny: Arc<Mutex<Vec<String>>>,
     /// See [`EventLog::closed`]
     pub(super) ledger_closed: Arc<AtomicBool>,
     /// Gets every line the component sends, as it is. Only the exam listens.
@@ -89,7 +89,7 @@ impl BridgeSeat {
         instance: &str,
         manifest: &ComponentManifest,
         config: Option<Value>,
-        env_deny: &[String],
+        env_deny: &Arc<Mutex<Vec<String>>>,
         log: &EventLog,
         foreign: &ForeignReaders,
     ) -> Self {
@@ -107,7 +107,7 @@ impl BridgeSeat {
             config,
             stream: log.stream().to_string(),
             lazy: lazy.unwrap_or(false),
-            env_deny: env_deny.to_vec(),
+            env_deny: env_deny.clone(),
             ledger_closed: log.closed(),
             overheard: None,
             history: reads.then(|| history::History::new(log.reader(), foreign.clone())),
@@ -323,7 +323,12 @@ fn materialise(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .process_group(0); // its own group: grandchildren die with it
-    for name in &seat.env_deny {
+    for name in seat
+        .env_deny
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+    {
         command.env_remove(name);
     }
     let mut child = command.spawn()?;

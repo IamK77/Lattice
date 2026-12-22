@@ -398,6 +398,9 @@ pub(crate) fn merge(document: &Value, here: &str) -> (Vec<Entry>, Vec<String>) {
     let mut merged: Vec<Entry> = Vec::new();
     for (id, spec) in models {
         let field = |key: &str| spec.get(key).and_then(Value::as_str);
+        // Before anything below can skip the entry: a mistake elsewhere in it
+        // does not make the key any less a key
+        note_key_env(field("apiKeyEnv").unwrap_or_default());
         // adapter and model are the two things nothing can stand in for
         let (Some(adapter), Some(model)) = (field("adapter"), field("model")) else {
             said.push(format!(

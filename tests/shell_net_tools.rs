@@ -449,6 +449,7 @@ fn a_command_does_not_receive_the_keys_lattice_uses() {
     let models = json!({"models": {
         "named": entry("apiKeyEnv", "NAMED_IN_CATALOG"),
         "written": entry("apiKey", "synthetic-written-in-catalog"),
+        "skipped": {"apiKeyEnv": "NAMED_IN_SKIPPED_ENTRY"},
     }});
     std::fs::write(&catalog, models.to_string()).unwrap();
     for (name, value) in [
@@ -459,6 +460,7 @@ fn a_command_does_not_receive_the_keys_lattice_uses() {
         ("CHOSEN_AT_LAUNCH", "synthetic-launch"),
         ("CHOSEN_FOR_SEARCH", "synthetic-search"),
         ("NAMED_IN_CATALOG", "synthetic-named"),
+        ("NAMED_IN_SKIPPED_ENTRY", "synthetic-skipped"),
         ("ANTHROPIC_API_KEY", "synthetic-well-known"),
         ("ADDED_LATER", "synthetic-later"),
         ("GITHUB_TOKEN", "not-one-of-lattice-s"),
@@ -472,7 +474,14 @@ fn a_command_does_not_receive_the_keys_lattice_uses() {
     assert!(std::env::vars().any(|(_, value)| value == "synthetic-written-in-catalog"));
 
     let seen = environment_of_a_command();
-    for key in ["launch", "search", "named", "well-known", "written"] {
+    for key in [
+        "launch",
+        "search",
+        "named",
+        "skipped",
+        "well-known",
+        "written",
+    ] {
         assert!(!seen.contains(&format!("synthetic-{key}")), "{key}: {seen}");
     }
     assert!(seen.contains("synthetic-later"), "no model uses it yet");

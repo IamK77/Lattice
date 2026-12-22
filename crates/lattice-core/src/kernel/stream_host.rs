@@ -69,6 +69,17 @@ impl StreamHost {
         self
     }
 
+    /// Add to what [`StreamHost::withholding`] named, for streams opened from
+    /// now on.
+    #[doc(hidden)]
+    pub fn withhold(&mut self, names: Vec<String>) {
+        for name in names {
+            if !self.child_env_deny.contains(&name) {
+                self.child_env_deny.push(name);
+            }
+        }
+    }
+
     /// Strings no stream's ledger may record (see `KernelOptions::redact`).
     #[doc(hidden)]
     pub fn redacting(mut self, secrets: Vec<String>) -> Self {

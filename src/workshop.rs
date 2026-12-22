@@ -536,7 +536,7 @@ pub fn fetch_and_install(
         ));
     }
     let options = ExamOptions {
-        child_env_deny: kernel.child_env_deny().to_vec(),
+        child_env_deny: kernel.child_env_deny(),
         ..Default::default()
     };
     // The exams for a role run the component before anyone is asked. One that
@@ -741,7 +741,7 @@ pub fn build_and_install(
     // The machine grades it: probe with the tool's own name
     let probe = args["tool_name"].as_str().unwrap_or("");
     let options = ExamOptions {
-        child_env_deny: kernel.child_env_deny().to_vec(),
+        child_env_deny: kernel.child_env_deny(),
         ..Default::default()
     };
     let problems = examine_bridge(&manifest, &options);
@@ -930,6 +930,9 @@ impl Workshop {
     pub fn run(&self, kernel: &mut Kernel) -> Result<(), crate::kernel::host::KernelError> {
         const ROUNDS: usize = 8;
         for _ in 0..ROUNDS {
+            // A model may have been added since: its key is not for a component
+            // that is installed, or started for the first time, from here on
+            kernel.withhold(crate::models::known_key_envs());
             kernel.run_until_quiescent()?;
             if kernel.is_stopping() {
                 return Ok(());
