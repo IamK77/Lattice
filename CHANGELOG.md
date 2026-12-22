@@ -11,6 +11,7 @@ release. Published artifacts and their publication dates are recorded in
 
 - Before a component is installed, Lattice runs it to test it. These test runs could see the environment variables that hold your model keys; now they are withheld, as they already were after installation. `lattice prompt` withholds them from installed components too. Lattice withholds the variables named in your model catalog and in the assembly, the one for web search included, the one the model in use needs, and `DEEPSEEK_API_KEY` and `ANTHROPIC_API_KEY`, as they are when a session starts. Other variables, including other keys, stay visible to components. If you installed, or tried to install, components that you do not trust with 0.1.0, replace the keys that were set at the time.
 - Commands started by `Run`, and language servers, no longer receive the keys Lattice uses for models and web search, nor `ANTHROPIC_API_KEY` and `DEEPSEEK_API_KEY` in any case. If a project needs one, name its variable at launch: `LATTICE_PASS_KEYS=ANTHROPIC_API_KEY lattice`.
+- `Write` and `Edit`, which work without asking, no longer change Lattice's own settings: `~/.lattice`, and the files selected with `LATTICE_MODELS`, `LATTICE_PREFERENCES`, `LATTICE_OVERLAY` and `LATTICE_ASSEMBLY`. Edit them yourself, or let Lattice use `Run`, which asks first.
 
 ### Added
 
