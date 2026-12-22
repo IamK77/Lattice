@@ -201,6 +201,28 @@ class PreparationTests(unittest.TestCase):
         self.assertTrue(self.api.prs[0]["body"].endswith("Maintainer review notes."))
         self.assertEqual(len(commits_since(self.root, refreshed, None)), 3)
 
+    def test_curated_notes_stand_alone_and_the_pr_lists_what_they_replace(self):
+        self.publish_first()
+        notes = "- A command, described for users."
+        changelog = self.root / "CHANGELOG.md"
+        released = subprocess.check_output(["git", "-C", str(self.root), "show", "HEAD:CHANGELOG.md"], text=True)
+        changelog.write_text(released.replace("## [Unreleased]\n", f"## [Unreleased]\n\n### Added\n\n{notes}\n"))
+        git(self.root, "commit", "-qam", "docs: describe the command")
+        for subject in ["feat(cli): add `it` <!-- lattice-release:end -->", "chore: tidy", "fix: correct it"]:
+            git(self.root, "commit", "--allow-empty", "-qm", subject)
+        prepare(self.root, self.api)
+        head = git(self.root, "rev-parse", BRANCH)
+        self.assertEqual(verify_candidate(self.root, head)["version"], "0.2.0")
+        written = git(self.root, "show", f"{head}:CHANGELOG.md")
+        section = written.split("## [0.2.0]")[1].split("## [0.1.0]")[0]
+        self.assertEqual(section.strip(), f"### Added\n\n{notes}")
+        body = self.api.prs[-1]["body"]
+        self.assertIn("- `feat(cli): add 'it' (!-- lattice-release:end --)` (", body)
+        self.assertIn("- `fix: correct it` (", body)
+        self.assertNotIn("chore: tidy", body)
+        prepare(self.root, self.api)
+        self.assertEqual(self.api.prs[-1]["body"], body)
+
     def test_partial_creation_is_recovered_even_if_development_advances(self):
         self.api.fail_create_pr = True
         with self.assertRaisesRegex(RuntimeError, "Injected API"):
