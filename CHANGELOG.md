@@ -11,7 +11,7 @@ release. Published artifacts and their publication dates are recorded in
 
 - `Run` waits for its command, however long it takes. Before, a command that ran longer than a second moved to the background by itself. While it waits, an interrupt stops the command, and so does closing the conversation. To let a command go on without the agent waiting for it, press Ctrl+B in the terminal interface; when several run, choose one from the list. Inside tmux, whose own prefix is Ctrl+B, press it twice. The agent can still start a command in the background itself.
 - While `Run` waits for a command, what the program does between two steps waits as well: changing the model, installing or removing a component, and starting or cancelling an expert. An expert asked for next to a command starts only when that command has ended or moved to the background. A client that attaches to `lattice serve`, or asks it for older history, gets its answer then too.
-- `yieldAfterMs` in the configuration of the shell component is accepted and ignored. A complete assembly of your own (`LATTICE_ASSEMBLY`) needs the wire `ui.answer` to `shell.answer` to move commands to the background; Ctrl+B says so when it is missing. A shell that such an assembly runs in a process of its own also needs the wire `ui.interrupt` to `shell.control` and today's component declaration; without them an interrupt does not stop its commands. Exporting the assembly again gives you both wires.
+- `yieldAfterMs` in the configuration of the shell component is accepted and ignored. A complete assembly of your own (`LATTICE_ASSEMBLY`) needs the wire `ui.answer` to `shell.answer` to move commands to the background; Ctrl+B says so when it is missing. A shell that such an assembly runs in a process of its own also needs the wire `ui.interrupt` to `shell.control` and today's component declaration; without them an interrupt does not stop its commands. For an assembly with both wires, export the standard one again without `LATTICE_ASSEMBLY` set, and carry your changes over.
 - Stopping `lattice serve` cancels the turns that are running instead of waiting for them to end.
 - The terminal interface says `Compacting` on the activity line while the context is being compacted, by itself or with `/compact`, and Esc stops either. The context panel starts with how full the window is and, once automatic compaction has stopped, with the reason. When a compaction fails, is cancelled or is skipped, one line above the input says so in plain words.
 
@@ -21,6 +21,7 @@ release. Published artifacts and their publication dates are recorded in
 
 ### Fixed
 
+- Esc does what the bottom line says while a turn runs, too: scrolled up, it goes to the bottom first, and pressing it again interrupts. Before, it interrupted at once. Ctrl+C still does.
 - A message that is not sent because the context could not be compacted ends as `Stopped`, with the reason. Before, it ended as `Interrupted`, as if you had pressed Esc. The event behind it, `core.control.interrupted`, says why in a new field, `cause`.
 - The notice that automatic compaction is paused stays in the status bar of a narrow terminal. Before, a long model name could push it out.
 
