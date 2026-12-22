@@ -21,12 +21,13 @@ use serde_json::{json, Value};
 use lattice::components::shell_tools::{self, COMMAND_STARTED, MOVE_CHANNEL};
 use lattice::components::{minimal_loop, scripted_model, silent_ui};
 use lattice::core_events as ce;
+use lattice::daemon::{ClientMessage, Daemon};
 use lattice::preset::{self, PresetConfig};
 use lattice::view::commands::Commands;
 use lattice::{
     AssemblyManifest, Component, ComponentInstance, ComponentManifest, Ctx, EventDraft,
     EventEnvelope, EventLog, Factory, Kernel, KernelOptions, PortDecl, RenderEvent, RuntimeKind,
-    Session, StreamTemplate, Wire,
+    Session, StreamHost, StreamTemplate, Wire,
 };
 
 /// Bounds a wait for something that is not coming. What is awaited has already
@@ -589,6 +590,42 @@ fn a_command_cut_off_by_a_crash_is_neither_shown_nor_run_again() {
     assert_eq!(endings[0].payload["by"], "restart");
     assert_eq!(of_type(&events, COMMAND_STARTED).len(), 1);
     assert_eq!(std::fs::read_to_string(&runs).unwrap(), "run\n");
+}
+
+/// The daemon's streams take their commands from a queue that is not read
+/// while a turn runs, so a stop has to go past it.
+#[test]
+fn stopping_the_daemon_does_not_wait_for_a_command() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut work = Work::new(directory.path(), "work");
+    let command = work.command.clone();
+    let socket = directory.path().join("daemon.sock");
+    let daemon = Daemon::serve(&socket, move || {
+        StreamHost::new([("chat".to_string(), chat(&command))].into())
+    })
+    .unwrap();
+    let mut client = std::os::unix::net::UnixStream::connect(&socket).unwrap();
+    for message in [
+        ClientMessage::Attach {
+            stream: "main".into(),
+            template: None,
+            derive_from: None,
+            capabilities: vec![],
+        },
+        ClientMessage::SendText {
+            stream: "main".into(),
+            text: "go".into(),
+        },
+    ] {
+        writeln!(client, "{}", serde_json::to_string(&message).unwrap()).unwrap();
+    }
+    work.up();
+    let stopped = std::thread::spawn(move || daemon.stop());
+    let ended = work.said.recv_timeout(PATIENCE);
+    // Let a command that nobody stopped finish, so that the daemon can too.
+    work.release();
+    stopped.join().unwrap();
+    assert_eq!(ended, Err(mpsc::RecvTimeoutError::Disconnected));
 }
 
 /// A conversation whose model runs `command` once.

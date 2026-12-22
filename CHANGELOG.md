@@ -31,6 +31,8 @@ release. Published artifacts and their publication dates are recorded in
   ignored. An assembly of your own needs two more wires: `ui.interrupt` to
   `shell.control`, or an interrupt does not reach a command, and `ui.answer` to
   `shell.answer`, or a command cannot be moved to the background.
+- Stopping `lattice serve` cancels the turns that are running instead of waiting
+  for them to end.
 - `Watch` keeps going when it cannot read part of a directory tree and lists the
   paths it does not cover as `unwatched`. Before, the whole watch failed.
 - On macOS, a `Watch` with `recursive: false` on a directory names the directory,
