@@ -373,6 +373,38 @@ pub struct UserFiles {
     pub catalog: Option<std::path::PathBuf>,
 }
 
+/// A provider's error on one line, for a place with room for a sentence.
+///
+/// An HTTP failure is recorded as `API error 400: ` and the whole response
+/// body. When that body is JSON and says `error.message`, this is that sentence;
+/// anything else is shown as recorded, because guessing which part of an unknown
+/// body is the reason could hide the reason.
+pub fn error_text(message: &str) -> String {
+    const LIMIT: usize = 2_000;
+    let body = message
+        .strip_prefix("API error ")
+        .and_then(|rest| rest.split_once(": "))
+        .filter(|(status, _)| status.parse::<u16>().is_ok())
+        .and_then(|(_, body)| serde_json::from_str::<Value>(body).ok());
+    let sentence = body
+        .as_ref()
+        .and_then(|body| body["error"]["message"].as_str())
+        .filter(|sentence| !sentence.trim().is_empty())
+        .unwrap_or(message);
+    // JSON can spell a control character that the recorded text did not have.
+    let visible: String = sentence
+        .chars()
+        .filter(|c| c.is_whitespace() || !c.is_control())
+        .collect();
+    let line = visible.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut chars = line.chars();
+    let mut out: String = chars.by_ref().take(LIMIT).collect();
+    if chars.next().is_some() {
+        out.push('…');
+    }
+    out
+}
+
 /// An app, a ledger replay, or a per-stream selector can feed the same draw.
 pub trait View {
     /// The title bar text (model, endpoint, …)
@@ -1120,6 +1152,53 @@ fn readable(v: &Value) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// Only a body that plainly says `error.message` is replaced by it.
+    #[test]
+    fn a_provider_error_is_its_sentence_or_what_was_recorded() {
+        for (recorded, shown) in [
+            (
+                r#"API error 400: {"error": {"message": "not now", "type": "x"}}"#,
+                "not now",
+            ),
+            // One line, and nothing a terminal would act on.
+            (
+                "API error 503: {\"error\":{\"message\":\"two\\nlines \\u001b[31mred\\u0007\"}}",
+                "two lines [31mred",
+            ),
+            ("plain\n  text\u{7}", "plain text"),
+            // Everything else stays, whatever it looks like.
+            (
+                "API error 502: <html>bad</html>",
+                "API error 502: <html>bad</html>",
+            ),
+            (
+                r#"API error 400: {"error": {"message": "cut"#,
+                r#"API error 400: {"error": {"message": "cut"#,
+            ),
+            (
+                r#"API error 400: {"error": "no"}"#,
+                r#"API error 400: {"error": "no"}"#,
+            ),
+            (
+                r#"API error 400: {"error": {"message": " "}}"#,
+                r#"API error 400: {"error": {"message": " "}}"#,
+            ),
+            (
+                r#"could not read {"error": {"message": "inner"}}"#,
+                r#"could not read {"error": {"message": "inner"}}"#,
+            ),
+            (
+                r#"API error odd: {"error": {"message": "inner"}}"#,
+                r#"API error odd: {"error": {"message": "inner"}}"#,
+            ),
+        ] {
+            assert_eq!(error_text(recorded), shown);
+        }
+        let long = error_text(&"界".repeat(5_000));
+        assert_eq!(long.chars().count(), 2_001);
+        assert!(long.ends_with('…'));
+    }
 
     /// A minimal envelope; `ingest` only reads `type` and `payload`.
     fn ev(event_type: &str, payload: Value) -> EventEnvelope {
