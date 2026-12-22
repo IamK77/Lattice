@@ -500,8 +500,9 @@ pub struct Kernel {
     /// The whole of shutdown (see [`KernelOptions::shutdown_timeout`])
     shutdown_timeout: Duration,
     /// Variables never handed to a component subprocess (see
-    /// [`KernelOptions::child_env_deny`])
-    child_env_deny: Vec<String>,
+    /// [`KernelOptions::child_env_deny`]). Shared with the seats, because a
+    /// lazy child starts long after its seat was made.
+    child_env_deny: Arc<Mutex<Vec<String>>>,
     /// The process group of each running process-form component, published by
     /// its bridge as soon as the child exists.
     ///
@@ -797,20 +798,14 @@ impl Kernel {
             }
         }
         let tools: ToolDecls = Arc::new(Mutex::new(decls));
+        let child_env_deny = Arc::new(Mutex::new(options.child_env_deny.clone()));
 
         for (name, instance) in &assembly.instances {
             let manifest = &registry[&instance.component];
             if manifest.runtime == RuntimeKind::Process {
                 let config = instance.config.clone();
                 let (mail_tx, bridge) = spawn_process_bridge(
-                    BridgeSeat::new(
-                        name,
-                        manifest,
-                        config,
-                        &options.child_env_deny,
-                        &log,
-                        &foreign,
-                    ),
+                    BridgeSeat::new(name, manifest, config, &child_env_deny, &log, &foreign),
                     tx.clone(),
                     wake_tx.clone(),
                     child_groups.clone(),
@@ -894,7 +889,7 @@ impl Kernel {
             stall_timeout: options.stall_timeout,
             grace_period: options.grace_period,
             shutdown_timeout: options.shutdown_timeout,
-            child_env_deny: options.child_env_deny.clone(),
+            child_env_deny,
             child_groups: child_groups.clone(),
             notice_handler: None,
             prompts,
@@ -1176,8 +1171,23 @@ impl Kernel {
 
     /// See [`KernelOptions::child_env_deny`].
     #[doc(hidden)]
-    pub fn child_env_deny(&self) -> &[String] {
-        &self.child_env_deny
+    pub fn child_env_deny(&self) -> Vec<String> {
+        let names = self.child_env_deny.lock();
+        names.unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// Add to [`KernelOptions::child_env_deny`], for children started from now
+    /// on. One that already runs has its own copy of the environment, made when
+    /// it started.
+    #[doc(hidden)]
+    pub fn withhold(&self, names: Vec<String>) {
+        let held = self.child_env_deny.lock();
+        let mut held = held.unwrap_or_else(|e| e.into_inner());
+        for name in names {
+            if !held.contains(&name) {
+                held.push(name);
+            }
+        }
     }
 
     /// The components still running, by instance. Unlike the assembly, this

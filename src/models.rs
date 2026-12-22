@@ -25,7 +25,9 @@
 //! same rule the web-search component already follows.
 
 use crate::kernel::log::REDACTED;
+use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::{Mutex, MutexGuard};
 
 use serde_json::Value;
 
@@ -288,8 +290,9 @@ pub fn load_reported() -> (Vec<Entry>, Vec<String>) {
     }
 }
 
-/// Every environment variable this installation might hold a model key in:
-/// the catalog's, the well-known ones, plus whatever the running config named.
+/// Every environment variable this installation might hold a key in: the
+/// catalog's, the well-known ones, whatever the running config named, and
+/// every one noted besides (see [`note_key_env`]).
 ///
 /// Used to keep those variables away from component subprocesses. A process
 /// -form component is somebody else's code running next door, and it inherits
@@ -298,17 +301,58 @@ pub fn load_reported() -> (Vec<Entry>, Vec<String>) {
 /// values: the list says which variables to withhold, and nothing here ever
 /// reads one.
 pub fn key_env_names(running: &str) -> Vec<String> {
-    let (catalog, _) = load_reported();
-    let mut names: Vec<String> = catalog
-        .iter()
-        .map(|entry| entry.key_env.clone())
-        .chain(WELL_KNOWN_KEY_ENVS.iter().map(|name| name.to_string()))
-        .chain(std::iter::once(running.to_string()))
-        .filter(|name| !name.is_empty())
-        .collect();
+    let _ = load_reported(); // notes the variable of every entry
+    note_key_env(running);
+    let mut names = withheld_from_components();
     names.sort();
     names.dedup();
     names
+}
+
+/// Every variable this process has taken a key from, or may yet, and whether
+/// components are kept from it as well as commands.
+static KNOWN_KEY_ENVS: Mutex<BTreeMap<String, bool>> = Mutex::new(BTreeMap::new());
+
+/// Note that `name` holds a key Lattice uses, before the key is used or staged.
+/// Loading the catalog does this for its entries, and building an assembly for
+/// what its components name.
+pub fn note_key_env(name: &str) {
+    if !name.is_empty() {
+        known_key_envs().insert(name.to_string(), true);
+    }
+}
+
+/// Note a variable that a component in its own process is configured to read
+/// its key from. Withholding it from components would keep it from that one.
+pub fn note_component_key_env(name: &str) {
+    if !name.is_empty() {
+        known_key_envs().entry(name.to_string()).or_insert(false);
+    }
+}
+
+/// What the programs a tool starts must not receive: the well-known variables
+/// and every one noted so far, a model added since the start included.
+///
+/// Unlike [`key_env_names`] this reads no file. A tool asks each time it starts
+/// a program, on its own thread, where loading the catalog would also stage
+/// keys and so change the environment under everyone else.
+pub fn withheld_from_commands() -> Vec<String> {
+    let well_known = WELL_KNOWN_KEY_ENVS.iter().map(|name| name.to_string());
+    well_known.chain(known_key_envs().keys().cloned()).collect()
+}
+
+/// The same for components in their own process.
+pub fn withheld_from_components() -> Vec<String> {
+    let known = known_key_envs();
+    let noted = known.iter().filter(|(_, components)| **components);
+    let well_known = WELL_KNOWN_KEY_ENVS.iter().map(|name| name.to_string());
+    well_known
+        .chain(noted.map(|(name, _)| name.clone()))
+        .collect()
+}
+
+fn known_key_envs() -> MutexGuard<'static, BTreeMap<String, bool>> {
+    KNOWN_KEY_ENVS.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// The VALUES of every key this installation might use, for keeping them off
@@ -375,6 +419,9 @@ pub(crate) fn merge(document: &Value, here: &str) -> (Vec<Entry>, Vec<String>) {
     let mut merged: Vec<Entry> = Vec::new();
     for (id, spec) in models {
         let field = |key: &str| spec.get(key).and_then(Value::as_str);
+        // Before anything below can skip the entry: a mistake elsewhere in it
+        // does not make the key any less a key
+        note_key_env(field("apiKeyEnv").unwrap_or_default());
         // adapter and model are the two things nothing can stand in for
         let (Some(adapter), Some(model)) = (field("adapter"), field("model")) else {
             said.push(format!(
@@ -442,6 +489,7 @@ pub(crate) fn merge(document: &Value, here: &str) -> (Vec<Entry>, Vec<String>) {
                 // distinct catalog names into the same credential slot.
                 let encoded: String = id.bytes().map(|byte| format!("{byte:02X}")).collect();
                 let name = format!("LATTICE_KEY_V2_{encoded}");
+                note_key_env(&name);
                 std::env::set_var(&name, literal);
                 Some(name)
             }
@@ -487,6 +535,7 @@ pub(crate) fn merge(document: &Value, here: &str) -> (Vec<Entry>, Vec<String>) {
                  nothing that did — every call to it will fail for want of a key"
             ));
         }
+        note_key_env(&entry.key_env);
         match existing {
             Some(at) => merged[at] = entry,
             None => merged.push(entry),

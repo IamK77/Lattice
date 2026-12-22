@@ -4,14 +4,34 @@ import json
 from pathlib import Path
 
 from github_release import GitHub, latest_published
-from release_git import BRANCHES, RECORD, candidate, file_at, git, is_ancestor, sha, verify_candidate
+from release_git import (
+    BRANCHES, RECORD, candidate, commits_left_out, file_at, git, is_ancestor, sha, verify_candidate,
+)
 from release_plan import Version
 
 START = "<!-- lattice-release:start -->"
 END = "<!-- lattice-release:end -->"
 
 
-def description(repository, record):
+def review_list(commits):
+    if not commits:
+        return ""
+    # Code spans keep a subject from mentioning people or closing issues, and
+    # none may look like one of the markers around the generated text.
+    plain = str.maketrans({"`": "'", "<": "(", ">": ")"})
+    lines = "\n".join(f"- `{subject.translate(plain)}` ({sha}){', **breaking**' if breaking else ''}"
+                      for subject, sha, breaking in commits)
+    return f"""
+### Commits to check against the change notes
+
+The notes were written by hand, so these commits were not added to them. Check
+that each one a user would notice is covered.
+
+{lines}
+"""
+
+
+def description(repository, record, omitted=()):
     branch = BRANCHES[record["source_branch"]]
     return f"""{START}
 ## Release candidate v{record['version']}
@@ -21,7 +41,7 @@ compatibility notes, and all checks before merging. Merging this PR into `main`
 is the publication approval; do not enable automatic merge on this release PR.
 
 [Change notes](https://github.com/{repository}/blob/{branch}/CHANGELOG.md)
-
+{review_list(omitted)}
 GitHub may require a maintainer to approve CI runs created by its repository
 bot. That is permission to run checks, not permission to publish. Publication
 after merge does not require a second release button.
@@ -91,7 +111,7 @@ def prepare(root, api, source_branch="main"):
         print("No user-facing changes or explicit version override require a release; any open candidate was withdrawn.")
         return None
     record = json.loads(files[RECORD])
-    body = description(api.repository, record)
+    body = description(api.repository, record, commits_left_out(root, source, previous))
     if pr:
         body = replace_description(pr.get("body") or "", body)
     # Verify before mutation. Missing objects can be fetched read-only; no token

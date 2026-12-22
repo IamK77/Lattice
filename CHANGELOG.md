@@ -9,74 +9,65 @@ release. Published artifacts and their publication dates are recorded in
 
 ### Changed
 
-- Building from source now requires Rust 1.98 or newer. The minimum follows the
-  latest stable Rust release minus two minor versions.
-- Rust API: a failed ledger write is now an error instead of a panic.
-  `run_until_quiescent` returns `KernelError::Ledger`, and `EventLog::append`
-  returns `AuditViolation::LedgerWrite`; close that kernel and open the ledger
-  again. `KernelError` and `AuditViolation` are non-exhaustive, so a `match` on
-  them needs a `_` arm, and `RenderEvent` has a new variant, `LedgerFailed`.
-- Rust API: the kernel, the ledger, the context gate, the agent loop and the
-  model adapters now live in the `lattice-core` crate. Paths under `lattice::`
-  still work. `EventLog::register_types`, `EventLog::collect_where`,
-  `LogReader::collect_where`, `Redactor::apply_text` and
-  `StreamHost::open_derived_with` are gone; declare event types when opening a
-  ledger, and use `scan_back`, `Redactor::apply` and `StreamHost::open_derived`
-  or `open_observing`.
-- `Run` waits for its command, however long it takes. Before, a command that ran
-  longer than a second moved to the background by itself. While it waits, an
-  interrupt stops the command, and so does closing the conversation. To let a
-  command go on without the agent waiting for it, press Ctrl+B in the terminal
-  interface; when several run, choose one from the list. Inside tmux, whose own
-  prefix is Ctrl+B, press it twice. The agent can still start a command in the
-  background itself.
-- While `Run` waits for a command, what the program does between two steps waits
-  as well: changing the model, installing or removing a component, and starting
-  or cancelling an expert. An expert asked for next to a command starts only
-  when that command has ended or moved to the background. A client that attaches
-  to `lattice serve`, or asks it for older history, gets its answer then too.
-- `yieldAfterMs` in the configuration of the shell component is accepted and
-  ignored. A complete assembly of your own (`LATTICE_ASSEMBLY`) needs the wire
-  `ui.answer` to `shell.answer` to move commands to the background; Ctrl+B says
-  so when it is missing. A shell that such an assembly runs in a process of its
-  own also needs the wire `ui.interrupt` to `shell.control` and today's component
-  declaration; without them an interrupt does not stop its commands. Exporting
-  the assembly again gives you both wires.
-- Stopping `lattice serve` cancels the turns that are running instead of waiting
-  for them to end.
-- The terminal interface says `Compacting` on the activity line while the context
-  is being compacted, by itself or with `/compact`, and Esc stops either. The
-  context panel starts with how full the window is and, once automatic compaction
-  has stopped, with the reason. When a compaction fails, is cancelled or is
-  skipped, one line above the input says so in plain words.
-- Rust API: `view::activity::Outcome` has a new variant, `Stopped`.
-- `Watch` keeps going when it cannot read part of a directory tree and lists the
-  paths it does not cover as `unwatched`. Before, the whole watch failed.
-- On macOS, a `Watch` with `recursive: false` on a directory names the directory,
-  not the file that was added or removed in it.
+- `Run` waits for its command, however long it takes. Before, a command that ran longer than a second moved to the background by itself. While it waits, an interrupt stops the command, and so does closing the conversation. To let a command go on without the agent waiting for it, press Ctrl+B in the terminal interface; when several run, choose one from the list. Inside tmux, whose own prefix is Ctrl+B, press it twice. The agent can still start a command in the background itself.
+- While `Run` waits for a command, what the program does between two steps waits as well: changing the model, installing or removing a component, and starting or cancelling an expert. An expert asked for next to a command starts only when that command has ended or moved to the background. A client that attaches to `lattice serve`, or asks it for older history, gets its answer then too.
+- `yieldAfterMs` in the configuration of the shell component is accepted and ignored. A complete assembly of your own (`LATTICE_ASSEMBLY`) needs the wire `ui.answer` to `shell.answer` to move commands to the background; Ctrl+B says so when it is missing. A shell that such an assembly runs in a process of its own also needs the wire `ui.interrupt` to `shell.control` and today's component declaration; without them an interrupt does not stop its commands. Exporting the assembly again gives you both wires.
+- Stopping `lattice serve` cancels the turns that are running instead of waiting for them to end.
+- The terminal interface says `Compacting` on the activity line while the context is being compacted, by itself or with `/compact`, and Esc stops either. The context panel starts with how full the window is and, once automatic compaction has stopped, with the reason. When a compaction fails, is cancelled or is skipped, one line above the input says so in plain words.
 
-### Removed
+### Changed in the Rust API
 
-- The Ink client in `clients/ink`. Use the built-in terminal interface instead.
-  `lattice serve` and the messages it exchanges with clients are unchanged; to
-  write your own client, see the
-  [daemon protocol (Chinese)](docs/contracts/07-daemon-protocol.zh-CN.md) and
-  the small client in `scripts/daemon-client/`.
+- `view::activity::Outcome` has a new variant, `Stopped`.
 
 ### Fixed
 
-- On macOS, `Watch` no longer hangs on a directory tree that contains a named
-  pipe.
-- Adding a model in the model panel now applies the same checks as first-run
-  setup. An incomplete address, a `[redacted]` placeholder, or an unusable
-  variable name is refused in the form, instead of being saved as a model that
-  never appears or never answers. A trailing slash in the address is dropped.
-- A message that is not sent because the context could not be compacted ends as
-  `Stopped`, with the reason. Before, it ended as `Interrupted`, as if you had
-  pressed Esc. The event behind it, `core.control.interrupted`, says why in a new
-  field, `cause`.
-- The notice that automatic compaction is paused stays in the status bar of a
-  narrow terminal. Before, a long model name could push it out.
+- A message that is not sent because the context could not be compacted ends as `Stopped`, with the reason. Before, it ended as `Interrupted`, as if you had pressed Esc. The event behind it, `core.control.interrupted`, says why in a new field, `cause`.
+- The notice that automatic compaction is paused stays in the status bar of a narrow terminal. Before, a long model name could push it out.
+
+## [0.2.0]
+
+### Security
+
+- Before a component is installed, Lattice runs it to test it. These test runs could see the environment variables that hold your model keys; now they are withheld, as they already were after installation. `lattice prompt` withholds them from installed components too. Lattice withholds the variables named in your model catalog and in the assembly, the one for web search included, the one the model in use needs, and `DEEPSEEK_API_KEY` and `ANTHROPIC_API_KEY`; a model added later counts for components that start after that. A component still receives a variable that its own configuration names, unless Lattice uses the same one. Other variables, including other keys, stay visible to components. If you installed, or tried to install, components that you do not trust with 0.1.0, replace the keys that were set at the time.
+- Commands started by `Run`, and language servers, no longer receive the keys Lattice uses for models and web search, nor `ANTHROPIC_API_KEY` and `DEEPSEEK_API_KEY` in any case. If a project needs one, name its variable at launch: `LATTICE_PASS_KEYS=ANTHROPIC_API_KEY lattice`.
+- `Write` and `Edit`, which work without asking, no longer change Lattice's own settings: `~/.lattice`, and the files selected with `LATTICE_MODELS`, `LATTICE_PREFERENCES`, `LATTICE_OVERLAY` and `LATTICE_ASSEMBLY`. Edit them yourself, or let Lattice use `Run`, which asks first.
+- A `CLAUDE.md` or `AGENTS.md` that is a link is read only when it leads to a file in the same repository, or in the same directory outside a repository. If yours links to a file kept elsewhere, put the text in the project instead. Lattice says at startup when it left one out.
+- `Fetch`, which works without asking, reaches public addresses only, also after a redirect. For this machine or a private network, such as a local development server, Lattice uses `Run`, which asks first. A custom assembly can allow private addresses with `"allowPrivate": true` on its `net-tools` instance.
+
+### Added
+
+- Google Gemini through its Interactions API, with streaming, tools, images and thinking levels. Setup now uses it by default for Google Gemini; the OpenAI-compatible route is still there. The adapter is called `interactions`.
+- `lattice-core`, a Rust crate with the kernel, the ledger, the context gate, the agent loop and the model adapters, for programs that want an agent without the terminal interface. What it exports outside its `unstable` module only grows within one minor version. It is not on crates.io; use it from Git: `lattice-core = { git = "https://github.com/IamK77/Lattice", tag = "v0.2.0" }`.
+- `StreamDriver` in `lattice-core` runs a stream on a thread of its own. A program can run several streams at once, interrupt a turn, wait for it to end, and learn whether the model answered, was interrupted, or failed.
+- An assembly can choose how a turn ends, with the `finish` options of the loop, which are off by default: end it when a certain tool succeeds (`tools`), offer only those tools, or none, after a number of tool rounds (`maxToolRounds`), and remind a model once if it only talks (`require`). See [core events (Chinese)](docs/contracts/02-core-events.zh-CN.md).
+- Components in other languages can name the version of the bridge protocol they speak (`bridge`) and the optional parts they use (`bridgeFeatures`). The lines of the protocol have JSON schemas in `schemas/bridge/` and samples in `tests/fixtures/bridge/v1/`, and the Rust function `lattice_core::conformance::examine_bridge` checks a component against them.
+- `history.read`, an optional part of that protocol: a component can ask for earlier events of its conversation. `examples/components/recall.py` is a tool that searches a conversation with it.
+
+### Changed
+
+- Installing a component first checks that it keeps to the bridge protocol, and refuses one that does not. For this a new tool is called with empty arguments three or four times, one of them cancelled, before it is installed. In 0.1.0 it was called once.
+- `Watch` keeps going when it cannot read part of a directory tree and lists the paths it does not cover as `unwatched`. Before, the whole watch failed.
+- On macOS, a `Watch` with `recursive: false` on a directory names the directory, not the file that was added or removed in it.
+- Building from source now requires Rust 1.98 or newer. The minimum follows the latest stable Rust release minus two minor versions.
+
+### Changed in the Rust API
+
+- The core lives in the `lattice-core` crate. Paths under `lattice::` still work. `EventLog::register_types`, `EventLog::collect_where`, `LogReader::collect_where`, `Redactor::apply_text` and `StreamHost::open_derived_with` are gone. Declare event types when opening a ledger. Instead of `collect_where`, use `scan_back`, which goes from the newest event to the oldest: collect inside the closure and return `Ok(None)` to go on. The other two are covered by `Redactor::apply` and by `StreamHost::open_derived` or `open_observing`.
+- A failed ledger write is an error instead of a panic. `run_until_quiescent` returns `KernelError::Ledger`, and `EventLog::append` returns `AuditViolation::LedgerWrite`; close that kernel and open the ledger again. Other kernels in the process go on. `KernelError` and `AuditViolation` are non-exhaustive, so a `match` on them needs a `_` arm, and `RenderEvent` has a new variant, `LedgerFailed`.
+- `ComponentManifest` has the new fields `bridge` and `bridge_features`, and implements `Default`. End the ones you build with `..Default::default()`, and later fields will not break them.
+- The functions in `conformance` that examine a role take a `&ExamOptions` as their last argument. It names the environment variables to withhold and the config of the component; `&Default::default()` is what they did before. `examine_model_adapter` and `examine_context_manager` take an `Option<Factory>`, like the others.
+- `models::add` and `models::add_to` refuse entries that could not be used, such as one without a complete `baseUrl`, without a key, or with both `apiKey` and `apiKeyEnv`. They used to save them. Entries that are already in the file are not checked again.
+
+### Removed
+
+- The Ink client in `clients/ink`. Use the built-in terminal interface instead. `lattice serve` and the messages it exchanges with clients are unchanged; to write your own client, see the [daemon protocol (Chinese)](docs/contracts/07-daemon-protocol.zh-CN.md) and the small client in `scripts/daemon-client/`.
+
+### Fixed
+
+- Newer Claude models refuse their earlier thinking once the context before it has changed, for example after old tool results are shortened or the prompt is updated. Lattice now sends such a request again without the outdated thinking, instead of failing with "bound to a different conversation". Known limit: with a thinking level set, which is the default, most of these models still refuse the request that writes a summary, so a conversation can still stop when it becomes long enough to need one.
+- A full disk or another failed write no longer leaves the terminal frozen. The session says why it stopped and exits. In `lattice serve` only that conversation ends; restart the service to open it again.
+- On macOS, `Watch` no longer hangs on a directory tree that contains a named pipe.
+- Adding a model in the model panel now applies the same checks as first-run setup. An incomplete address, a `[redacted]` placeholder, or an unusable variable name is refused in the form, instead of being saved as a model that never appears or never answers. A trailing slash in the address is dropped.
 
 ## [0.1.0]
 

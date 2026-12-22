@@ -74,6 +74,16 @@ fn start(script: Value, displayed: Arc<Mutex<Vec<String>>>) -> Kernel {
 }
 
 fn start_with(script: Value, displayed: Arc<Mutex<Vec<String>>>, options: KernelOptions) -> Kernel {
+    let sink: Factory = Box::new(|_| Box::new(workshop_sink::WorkshopSink));
+    start_with_sink(script, displayed, options, sink)
+}
+
+fn start_with_sink(
+    script: Value,
+    displayed: Arc<Mutex<Vec<String>>>,
+    options: KernelOptions,
+    sink: Factory,
+) -> Kernel {
     let registry: HashMap<String, ComponentManifest> = [
         (silent_ui::NAME.to_string(), silent_ui::manifest()),
         (minimal_loop::NAME.to_string(), minimal_loop::manifest()),
@@ -94,10 +104,7 @@ fn start_with(script: Value, displayed: Arc<Mutex<Vec<String>>>, options: Kernel
         scripted_model::NAME.to_string(),
         Box::new(|c| Box::new(scripted_model::ScriptedModel::from_config(c))),
     );
-    factories.insert(
-        workshop_sink::NAME.to_string(),
-        Box::new(|_| Box::new(workshop_sink::WorkshopSink)),
-    );
+    factories.insert(workshop_sink::NAME.to_string(), sink);
     let assembly = AssemblyManifest {
         instances: [
             (
@@ -902,4 +909,62 @@ fn showing_the_prompt_withholds_the_model_key_as_well() {
     assert!(shown.status.success(), "{said}");
     let started = std::fs::read_to_string(&record);
     assert_eq!(started.expect("it was started"), "clean\n", "{said}");
+}
+
+/// Someone can add a model while a turn runs, and the same turn can install a
+/// component. Neither its exam nor the component gets the new key.
+#[test]
+fn a_component_does_not_get_the_key_of_a_model_added_in_the_same_turn() {
+    use lattice::{Component, Ctx, EventEnvelope};
+    /// Stands in for the person: it adds the model when the request arrives.
+    struct AddsAModel;
+    impl Component for AddsAModel {
+        fn handle(&mut self, _port: &str, _event: &EventEnvelope, _ctx: &mut Ctx) {
+            lattice::models::note_key_env("LATTICE_TEST_KEY_OF_NEW_MODEL");
+            std::env::set_var("LATTICE_TEST_KEY_OF_NEW_MODEL", "synthetic");
+            std::env::set_var("LATTICE_TEST_SETTING_OF_USER", "ordinary");
+        }
+    }
+    let package = tempfile::tempdir().unwrap();
+    write_package(package.path());
+    let seen = package.path().join("seen");
+    let report =
+        format!("import json, os, sys\nopen({seen:?}, 'a').write(' '.join(os.environ) + '\\n')\n");
+    let script = GREETER_PY.replace("import json, sys\n", &report);
+    assert_ne!(script, GREETER_PY);
+    std::fs::write(package.path().join("greeter.py"), script).unwrap();
+
+    let home = tempfile::tempdir().unwrap();
+    let displayed: Arc<Mutex<Vec<String>>> = Arc::default();
+    let script = json!({"script": [
+        {"status": "ok", "toolCalls": [
+            {"id": "t1", "tool": "InstallComponentFrom", "arguments": {
+                "source": package.path().display().to_string(), "reason": "a test",
+            }}]},
+        {"status": "ok", "text": "done"},
+    ]});
+    let sink: Factory = Box::new(|_| Box::new(AddsAModel));
+    let mut kernel = start_with_sink(script, displayed, KernelOptions::default(), sink);
+    kernel.injector("ui").emit(
+        "user",
+        EventDraft::new(ce::USER_MESSAGE, &[], json!({"text": "install it"})),
+    );
+    let workshop = lattice::workshop::Workshop {
+        workshop_dir: home.path().join("workshop"),
+        components_dir: home.path().join("components"),
+        loop_instance: "loop".to_string(),
+        overlay: None,
+    };
+    workshop.run(&mut kernel).unwrap();
+    assert!(kernel.assembly().instances.contains_key("greeter"));
+    kernel.shutdown();
+    std::env::remove_var("LATTICE_TEST_KEY_OF_NEW_MODEL");
+    std::env::remove_var("LATTICE_TEST_SETTING_OF_USER");
+
+    let seen = std::fs::read_to_string(seen).unwrap();
+    assert!(seen.lines().count() > 1, "the exam ran it, then the kernel");
+    for start in seen.lines() {
+        assert!(start.contains("LATTICE_TEST_SETTING_OF_USER"), "{start}");
+        assert!(!start.contains("LATTICE_TEST_KEY_OF_NEW_MODEL"), "{start}");
+    }
 }

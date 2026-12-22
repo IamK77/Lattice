@@ -61,14 +61,8 @@ fn sit(manifest: &ComponentManifest, options: &ExamOptions, broken: bool) -> Vec
     let (overheard, lines) = mpsc::channel();
     let config = options.config.clone();
     let foreign = Arc::default();
-    let mut seat = BridgeSeat::new(
-        "candidate",
-        manifest,
-        config,
-        &options.child_env_deny,
-        &log,
-        &foreign,
-    );
+    let env_deny = Arc::new(Mutex::new(options.child_env_deny.clone()));
+    let mut seat = BridgeSeat::new("candidate", manifest, config, &env_deny, &log, &foreign);
     seat.overheard = Some(overheard);
     if let Some(history) = &mut seat.history {
         history.broken = broken;

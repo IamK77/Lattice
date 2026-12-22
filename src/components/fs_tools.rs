@@ -32,6 +32,10 @@ use crate::kernel::host::{Component, Ctx};
 pub const READER: &str = "fs-reader";
 pub const WRITER: &str = "fs-writer";
 
+const OWN_SETTINGS: &str = "this is one of Lattice's own settings files, which `Write` and \
+    `Edit` leave alone. Tell the user what you want to change and why: they can edit the file, \
+    or approve a command that does.";
+
 /// The tool declarations, effect surfaces included so a policy can judge
 /// them. `None` means unconfined, and then the surface says `*` — the
 /// declaration has to widen with the reach, or the gate is judging a fiction.
@@ -329,6 +333,11 @@ impl FileAccess {
             Ok(resolved) => resolved,
             Err(why) => return err("tool.path_refused", &why),
         };
+        match super::own_settings::holds(&resolved) {
+            Ok(false) => {}
+            Ok(true) => return err("tool.path_refused", OWN_SETTINGS),
+            Err(why) => return err("tool.path_refused", &why),
+        }
         match tool {
             "Write" => {
                 let content = args["content"].as_str().unwrap_or("");
