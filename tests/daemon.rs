@@ -1563,6 +1563,68 @@ fn stopping_the_daemon_winds_its_streams_down_while_a_client_is_attached() {
     );
 }
 
+/// Every stream hears of the stop before the daemon waits for any of them: here
+/// each one winds down only once the other has been cancelled as well.
+#[test]
+fn stopping_the_daemon_tells_every_stream_before_waiting_for_one() {
+    use std::sync::Condvar;
+    #[derive(Default)]
+    struct Meeting {
+        cancelled: Mutex<usize>,
+        arrived: Condvar,
+    }
+    struct Meets(Arc<Meeting>, std::sync::mpsc::Sender<bool>);
+    impl lattice::Component for Meets {
+        fn handle(&mut self, port: &str, _: &lattice::EventEnvelope, ctx: &mut lattice::Ctx) {
+            if port != "request" {
+                return;
+            }
+            ctx.notify(json!({"parked": true}));
+            while !ctx.cancelled() {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let mut cancelled = self.0.cancelled.lock().unwrap();
+            *cancelled += 1;
+            self.0.arrived.notify_all();
+            // Below the kernel's own patience with a component that lingers.
+            let bound = Duration::from_secs(3);
+            let alone = |cancelled: &mut usize| *cancelled < 2;
+            let met = self.0.arrived.wait_timeout_while(cancelled, bound, alone);
+            self.1.send(!met.unwrap().1.timed_out()).unwrap();
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("both.sock");
+    let (told, met) = std::sync::mpsc::channel();
+    let daemon = Daemon::serve(&socket, move || {
+        let meeting = Arc::new(Meeting::default());
+        let mut template = blocking_template();
+        template.factories.insert(
+            "blocking-model".to_string(),
+            Box::new(move |_| Box::new(Meets(Arc::clone(&meeting), told.clone()))),
+        );
+        StreamHost::new([("blocking".to_string(), template)].into())
+    })
+    .unwrap();
+    let mut client = Client::connect(&socket);
+    for stream in ["one", "two"] {
+        client.send(&ClientMessage::Attach {
+            stream: stream.into(),
+            template: Some("blocking".into()),
+            derive_from: None,
+            capabilities: vec![],
+        });
+        client.read_until(|m| matches!(m, ServerMessage::Attached { .. }));
+        client.send(&ClientMessage::SendText {
+            stream: stream.into(),
+            text: "hold".into(),
+        });
+        client.read_until(is_parked_notice);
+    }
+    daemon.stop();
+    assert_eq!([met.recv(), met.recv()], [Ok(true), Ok(true)]);
+}
+
 /// A sidechannel says where it came from.
 ///
 /// `origin` is the one thing tying a derived stream to the conversation it

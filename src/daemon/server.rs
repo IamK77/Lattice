@@ -571,14 +571,17 @@ fn core_loop(
             }
         }
     }
+    // All of them first: a stream's thread does not read commands while a turn
+    // is running, and no stream should run on while another winds down.
+    for driver in drivers.values() {
+        driver.bindings.close_all();
+        driver.stop.request("the daemon is stopping".into(), None);
+    }
     // Dropping a driver's command sender is what tells its thread to leave
     // its loop and shut its kernel down; joining is what makes "stopped"
     // mean it has finished rather than that it was told to.
     for (_, mut driver) in drivers.drain() {
         let thread = driver.thread.take();
-        driver.bindings.close_all();
-        // Its thread does not read commands while a turn is running.
-        driver.stop.request("the daemon is stopping".into(), None);
         let _ = driver.cmd.send(DriverCmd::Stop);
         drop(driver);
         if let Some(thread) = thread {
