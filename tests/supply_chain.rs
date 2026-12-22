@@ -236,42 +236,25 @@ fn msrv_job_uses_the_declared_rust_version() {
 }
 
 #[test]
-fn frontend_lock_is_complete_and_matches_the_private_package() {
-    let package: Value = serde_json::from_str(include_str!("../clients/ink/package.json")).unwrap();
-    let lock: Value =
-        serde_json::from_str(include_str!("../clients/ink/package-lock.json")).unwrap();
-    assert_eq!(lock["lockfileVersion"], 3);
-    assert_eq!(lock["version"], package["version"]);
-    let packages = lock["packages"].as_object().unwrap();
-    for field in [
-        "name",
-        "version",
-        "license",
-        "dependencies",
-        "devDependencies",
-        "engines",
+fn the_frontend_check_runs_the_daemon_client_without_a_package_manager() {
+    let ci: Value = serde_saphyr::from_str(include_str!("../.github/workflows/ci.yml")).unwrap();
+    // Branch protection requires this check by name.
+    let commands: Vec<&str> = ci["jobs"]["frontend"]["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|step| step["run"].as_str())
+        .collect();
+    let commands = commands.join("\n");
+    for expected in [
+        "node --test scripts/daemon-client/",
+        "node scripts/daemon-client/smoke.mjs \"$socket\"",
+        "node scripts/daemon-client/smoke.mjs --send-after-idle \"$socket\"",
+        "scripts/rehearse_runtime.py",
     ] {
-        assert_eq!(
-            packages[""][field], package[field],
-            "lock metadata: {field}"
-        );
+        assert!(commands.contains(expected), "missing: {expected}");
     }
-    for (name, entry) in packages {
-        if name.is_empty() {
-            continue;
-        }
-        assert!(entry["resolved"]
-            .as_str()
-            .unwrap()
-            .starts_with("https://registry.npmjs.org/"));
-        assert!(entry["integrity"].as_str().unwrap().starts_with("sha512-"));
-    }
-    assert!(!include_str!("../clients/ink/.gitignore")
-        .lines()
-        .any(|line| line == "package-lock.json"));
-    let ci = include_str!("../.github/workflows/ci.yml");
-    assert!(ci.contains("npm ci --ignore-scripts"));
-    assert!(!ci.contains("npm ci ||"));
+    assert!(!commands.contains("npm"));
 }
 
 #[test]
@@ -279,7 +262,7 @@ fn dependency_updates_target_main_with_bounded_monthly_groups() {
     let config: Value = serde_saphyr::from_str(include_str!("../.github/dependabot.yml")).unwrap();
     assert_eq!(config["version"], 2);
     let updates = config["updates"].as_array().unwrap();
-    assert_eq!(updates.len(), 3);
+    assert_eq!(updates.len(), 2);
     for update in updates {
         assert_eq!(update["target-branch"], "main");
         assert_eq!(update["schedule"]["interval"], "monthly");

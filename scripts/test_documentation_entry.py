@@ -18,7 +18,6 @@ PAIRS = [
     ("docs/guides/getting-started.md", "docs/guides/getting-started.zh-CN.md"),
     ("docs/guides/model-configuration.md", "docs/guides/model-configuration.zh-CN.md"),
     ("docs/guides/desktop.md", "docs/guides/desktop.zh-CN.md"),
-    ("clients/ink/README.md", "clients/ink/README.zh-CN.md"),
     ("docs/guides/troubleshooting.md", "docs/guides/troubleshooting.zh-CN.md"),
 ]
 DOCUMENTS = sorted(
@@ -31,13 +30,14 @@ DOCUMENTS = sorted(
 # entry examples; contribution procedures can contain illustrative placeholders.
 EXAMPLE_DOCUMENTS = [name for pair in PAIRS for name in pair] + [
     "docs/development/setup-development.md", "docs/development/desktop-development.zh-CN.md",
-    "clients/ink/development.zh-CN.md", "docs/guides/installation.md",
+    "docs/guides/installation.md",
     "docs/guides/installation.zh-CN.md", "SUPPORT.md", "CONTRIBUTING.md",
     "docs/development/README.md", "docs/development/README.zh-CN.md",
     "docs/contracts/README.md", "docs/contracts/README.zh-CN.md",
     "docs/contracts/01-envelope.zh-CN.md", "docs/contracts/02-core-events.zh-CN.md",
     "docs/contracts/03-component-manifest.zh-CN.md", "docs/contracts/04-assembly-manifest.zh-CN.md",
     "docs/contracts/05-standard-interfaces.zh-CN.md", "docs/contracts/06-process-bridge.zh-CN.md",
+    "docs/contracts/07-daemon-protocol.zh-CN.md",
     "docs/records/design-expert-snapshot-prototype.zh-CN.md", "docs/development/design-expert-execution.zh-CN.md",
     "docs/records/expert-management-prototype.zh-CN.md", "docs/maintenance/release-publication.md",
     "docs/maintenance/release-publication.zh-CN.md",
@@ -116,7 +116,6 @@ class DocumentationEntryTests(unittest.TestCase):
             ("docs/guides/model-configuration.zh-CN.md", {"凭证与终端限制"}),
             ("docs/guides/getting-started.md", {"3-start-in-your-project", "manual-configuration-optional", "data-and-permissions"}),
             ("docs/guides/getting-started.zh-CN.md", {"3-在自己的项目里启动", "手动配置可选", "数据与权限"}),
-            ("clients/ink/README.md", {"run", "历史分页", "操作授权", "the-protocol-in-one-screen", "layout", "tests"}),
             ("docs/guides/desktop.zh-CN.md", {"安装与系统许可", "使用方式", "保护与边界", "验证"}),
         ]:
             with self.subTest(document=name):

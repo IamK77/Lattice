@@ -2,7 +2,7 @@
 
 [English](README.md) · [开发参考](../development/README.zh-CN.md) · [用户文档](../README.zh-CN.md)
 
-这里规定部件之间交换的数据，不是普通模型账号的配置教程。六份详细契约目前使用中文；外部部件可以用任意语言实现。
+这里规定部件之间、后台服务和客户端之间交换的数据，不是普通模型账号的配置教程。七份详细契约目前使用中文；外部部件和客户端可以用任意语言实现。
 
 ## 按要实现的边界选择
 
@@ -14,6 +14,7 @@
 | 描述实例与显式接线 | [四、装配说明书](04-assembly-manifest.zh-CN.md) | [assembly_manifest.json](../../schemas/assembly_manifest.json) · [assembly.rs](../../crates/lattice-core/src/contracts/assembly.rs) |
 | 实现可替换的职责 | [五、标准口型](05-standard-interfaces.zh-CN.md) | 当前标准口型目录在 [profile.rs](../../crates/lattice-core/src/contracts/profile.rs)，行为考卷在 [conformance.rs](../../crates/lattice-core/src/conformance.rs) |
 | 用其他进程或语言运行部件 | [六、跨进程桥](06-process-bridge.zh-CN.md) | 按行传输的协议见正文；其中的事件使用上面的信封与信纸契约 |
+| 为 `lattice serve` 写客户端 | [七、后台服务协议](07-daemon-protocol.zh-CN.md) | [消息样例](../../tests/fixtures/daemon-wire.jsonl) · [protocol.rs](../../src/daemon/protocol.rs) · [最小客户端](../../scripts/daemon-client/) |
 
 编写外部工具时，先看信封、部件自述、相关口型与跨进程桥，再看[部件示例](../../examples/components/)。示例只证明某条接入路径，不代替完整契约。
 
@@ -28,6 +29,6 @@
 
 ## 产品配置是另一层
 
-聊天产品先准备基线、填入运行时位置并合并安装增补，再把普通装配交给内核。[产品装配配置](../development/assembly-configuration.zh-CN.md)、[product_assembly.json](../../schemas/product_assembly.json)和 [assembly_overlay.json](../../schemas/assembly_overlay.json)描述这一层，不向六份契约增加内核业务名词。
+聊天产品先准备基线、填入运行时位置并合并安装增补，再把普通装配交给内核。[产品装配配置](../development/assembly-configuration.zh-CN.md)、[product_assembly.json](../../schemas/product_assembly.json)和 [assembly_overlay.json](../../schemas/assembly_overlay.json)描述这一层，不向部件契约增加内核业务名词。
 
 模型账号和项目约定请走[配置入口](../README.zh-CN.md#配置与定制)，不需要把本页当成使用前提。

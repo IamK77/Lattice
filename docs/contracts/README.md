@@ -2,7 +2,7 @@
 
 [简体中文](README.zh-CN.md) · [Development references](../development/README.md) · [User documentation](../README.md)
 
-These contracts describe the data exchanged between components, not how to configure an ordinary model account. The six detailed notes are currently in Chinese. External components may use any implementation language.
+These contracts describe the data exchanged between components, and between the background service and its clients, not how to configure an ordinary model account. The seven detailed notes are currently in Chinese. External components and clients may use any implementation language.
 
 ## Choose the boundary you are implementing
 
@@ -14,6 +14,7 @@ These contracts describe the data exchanged between components, not how to confi
 | Describe instances and explicit connections | [4. Assembly manifest](04-assembly-manifest.zh-CN.md) | [assembly_manifest.json](../../schemas/assembly_manifest.json) · [assembly.rs](../../crates/lattice-core/src/contracts/assembly.rs) |
 | Implement a replaceable role | [5. Standard port profiles](05-standard-interfaces.zh-CN.md) | Current standard profile catalog: [profile.rs](../../crates/lattice-core/src/contracts/profile.rs); behavioral checks: [conformance.rs](../../crates/lattice-core/src/conformance.rs) |
 | Run a component in another process/language | [6. Process bridge](06-process-bridge.zh-CN.md) | Line-oriented protocol in the note; event contents use the envelope and payload contracts above |
+| Write a client for `lattice serve` | [7. Daemon protocol](07-daemon-protocol.zh-CN.md) | [Message samples](../../tests/fixtures/daemon-wire.jsonl) · [protocol.rs](../../src/daemon/protocol.rs) · [minimal client](../../scripts/daemon-client/) |
 
 For an external tool, start with the envelope, component manifest, relevant port profile and process bridge; then use the [component examples](../../examples/components/). An example is evidence of one integration, not a replacement for the whole contract.
 
@@ -28,6 +29,6 @@ The component note labels bundled tool-visibility and installation behavior sepa
 
 ## Product configuration is a separate layer
 
-The chat product prepares a baseline, fills runtime positions and applies installation additions before passing an ordinary assembly to the kernel. [Product assembly configuration (Chinese)](../development/assembly-configuration.zh-CN.md), [product_assembly.json](../../schemas/product_assembly.json) and [assembly_overlay.json](../../schemas/assembly_overlay.json) describe that layer; they do not add kernel business concepts to the six contracts.
+The chat product prepares a baseline, fills runtime positions and applies installation additions before passing an ordinary assembly to the kernel. [Product assembly configuration (Chinese)](../development/assembly-configuration.zh-CN.md), [product_assembly.json](../../schemas/product_assembly.json) and [assembly_overlay.json](../../schemas/assembly_overlay.json) describe that layer; they do not add kernel business concepts to the component contracts.
 
 Model accounts and project instructions belong to the [configuration route](../README.md#configure-and-customize), not this reading prerequisite.

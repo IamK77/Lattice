@@ -23,6 +23,14 @@ release. Published artifacts and their publication dates are recorded in
   `StreamHost::open_derived_with` are gone; declare event types when opening a
   ledger, and use `scan_back`, `Redactor::apply` and `StreamHost::open_derived`
   or `open_observing`.
+
+### Removed
+
+- The Ink client in `clients/ink`. Use the built-in terminal interface instead.
+  `lattice serve` and the messages it exchanges with clients are unchanged; to
+  write your own client, see the
+  [daemon protocol (Chinese)](docs/contracts/07-daemon-protocol.zh-CN.md) and
+  the small client in `scripts/daemon-client/`.
 - `Watch` keeps going when it cannot read part of a directory tree and lists the
   paths it does not cover as `unwatched`. Before, the whole watch failed.
 - On macOS, a `Watch` with `recursive: false` on a directory names the directory,

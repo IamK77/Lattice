@@ -1,6 +1,5 @@
 """Pure release planning and narrowly scoped manifest/changelog updates."""
 from dataclasses import dataclass
-import json
 import re
 import tomllib
 
@@ -145,17 +144,10 @@ def local_packages(manifest):
 def prepare_files(files, version, commits):
     Version.read(version)
     manifest = tomllib.loads(files["Cargo.toml"])
-    package = json.loads(files["clients/ink/package.json"])
-    lock = json.loads(files["clients/ink/package-lock.json"])
-    if not package.get("private") or manifest["package"].get("publish") is not False:
+    if manifest["package"].get("publish") is not False:
         raise ValueError("Registry publication is outside this release workflow.")
-    package["version"] = version
-    lock["version"] = version
-    lock["packages"][""]["version"] = version
     return {
         "Cargo.toml": cargo_manifest(files["Cargo.toml"], version),
         "Cargo.lock": cargo_lock(files["Cargo.lock"], local_packages(manifest), version),
-        "clients/ink/package.json": json.dumps(package, indent=2, ensure_ascii=False) + "\n",
-        "clients/ink/package-lock.json": json.dumps(lock, indent=2, ensure_ascii=False) + "\n",
         "CHANGELOG.md": changelog(files["CHANGELOG.md"], version, commits),
     }

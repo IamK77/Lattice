@@ -5,9 +5,8 @@
 //! is running). This module owns that model:
 //!
 //! - [`Entry`] and [`ToolCard`] — the transcript items, a richer counterpart to
-//!   the minimal cross-language [`crate::render_line`] (which the Ink client
-//!   mirrors byte-for-byte). Where `render_line` folds an event to one line,
-//!   this keeps a tool call as a live card that flips from running to done, and
+//!   the minimal [`crate::render_line`]. Where `render_line` folds an event to
+//!   one line, this keeps a tool call as a live card that flips from running to done, and
 //!   marks a turn a timer or background job woke.
 //! - [`ingest`] — the PURE fold from a ledger event into the transcript. It
 //!   lives here, in the library, so it is unit-tested once and reused by any

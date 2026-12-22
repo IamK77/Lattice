@@ -23,7 +23,6 @@
 - [项目约定](guides/getting-started.zh-CN.md#5-加入项目约定)：用项目规则指导 agent。
 - [可选工具](guides/getting-started.zh-CN.md#可选工具)：浏览器和代码导航的使用前提。
 - [桌面配置](guides/desktop.zh-CN.md)：可选的 macOS 驱动和权限。
-- [JavaScript/Ink 客户端](../clients/ink/README.zh-CN.md)：另一种客户端的启动和操作。
 
 想编写自己的工具或改变 Lattice 的运行方式，请看下面的“开发与维护”。
 
@@ -38,7 +37,8 @@
 | 组装运行时或迁移自定义装配 | [装配配置](development/assembly-configuration.zh-CN.md) · [能力迁移（英文）](development/capability-split-migration.md) |
 | 实现部件接口 | [契约导航](contracts/README.zh-CN.md) · [JSON Schema](../schemas/) |
 | 修改首次配置前端 | [引导实现与验证（英文）](development/setup-development.md) |
-| 实现或测试可选集成 | [Ink 协议与测试](../clients/ink/development.zh-CN.md) · [桌面后端与测试](development/desktop-development.zh-CN.md) |
+| 为后台服务写客户端 | [后台服务协议](contracts/07-daemon-protocol.zh-CN.md) |
+| 实现或测试可选集成 | [桌面后端与测试](development/desktop-development.zh-CN.md) |
 | 贡献一项小范围改动 | [参与贡献（英文）](../CONTRIBUTING.md) · [分支与 PR 流程](maintenance/workflow.zh-CN.md) |
 | 维护依赖、准备或执行发布 | [维护者说明（英文）](../MAINTAINERS.md) · [维护者手册](maintenance/maintainer-handbook.zh-CN.md) |
 
@@ -52,6 +52,6 @@ cargo run --locked --example heartbeat
 
 这个示例用预设回复展示部件间的事件传递。连接真实模型请看[第一次对话](guides/getting-started.zh-CN.md)，开发检查见[引导开发说明（英文）](development/setup-development.md#developer-checks-without-a-provider)。
 
-按目录浏览：[使用与配置](guides/README.zh-CN.md)、[开发参考](development/README.zh-CN.md)、[契约](contracts/README.zh-CN.md)、[维护流程](maintenance/README.zh-CN.md)、[历史记录](records/README.zh-CN.md)。Ink 文档仍放在客户端代码旁边。
+按目录浏览：[使用与配置](guides/README.zh-CN.md)、[开发参考](development/README.zh-CN.md)、[契约](contracts/README.zh-CN.md)、[维护流程](maintenance/README.zh-CN.md)、[历史记录](records/README.zh-CN.md)。
 
 深层设计文档主要使用中文，英文入口标明了语言。文件名使用英文，中文文档以 `.zh-CN.md` 区分。
