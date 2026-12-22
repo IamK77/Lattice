@@ -9,7 +9,7 @@ use std::time::Duration;
 use serde_json::{json, Value};
 use tokio_util::sync::CancellationToken;
 
-use super::{Component, Ctx, Delivery, Message};
+use super::{Component, Ctx, Delivery, ForeignReaders, Message};
 use crate::contracts::bridge as protocol;
 use crate::contracts::component::ComponentManifest;
 use crate::contracts::event::{EventDraft, EventEnvelope};
@@ -21,6 +21,10 @@ mod tests;
 
 #[path = "host_bridge_exam.rs"]
 mod exam;
+#[path = "host_bridge_history.rs"]
+mod history;
+#[path = "host_bridge_input.rs"]
+mod input;
 pub(crate) use exam::examine_bridge;
 
 /// Kill a child's whole process GROUP, so whatever it spawned goes with
@@ -75,6 +79,8 @@ pub(super) struct BridgeSeat {
     pub(super) ledger_closed: Arc<AtomicBool>,
     /// Gets every line the component sends, as it is. Only the exam listens.
     overheard: Option<mpsc::Sender<Value>>,
+    /// What `read` lines are answered from, if the component may send any
+    history: Option<history::History>,
 }
 
 #[cfg(unix)]
@@ -85,7 +91,10 @@ impl BridgeSeat {
         config: Option<Value>,
         env_deny: &[String],
         log: &EventLog,
+        foreign: &ForeignReaders,
     ) -> Self {
+        let features = protocol::shared_features(manifest);
+        let reads = features.iter().any(|name| name == protocol::HISTORY_READ);
         // `lazy` is an ASSEMBLY decision, not the component's: the same
         // component is worth starting eagerly in one deployment and deferring
         // in another, and only the assembly knows which.
@@ -94,13 +103,14 @@ impl BridgeSeat {
             instance: instance.to_string(),
             entry: manifest.entry.clone(),
             version: manifest.bridge.unwrap_or(protocol::DEFAULT_VERSION),
-            features: protocol::shared_features(manifest),
+            features,
             config,
             stream: log.stream().to_string(),
             lazy: lazy.unwrap_or(false),
             env_deny: env_deny.to_vec(),
             ledger_closed: log.closed(),
             overheard: None,
+            history: reads.then(|| history::History::new(log.reader(), foreign.clone())),
         }
     }
 
@@ -122,7 +132,8 @@ impl BridgeSeat {
 /// the contract, the schema, the samples in tests/fixtures/bridge/, and the
 /// exam. Kernel → child: `hello` (version, instance, stream, config, features),
 /// `deliver` (port + full envelope), `cancel`, `stop`. Child → kernel: `emit`
-/// (a draft), `notice`, `processed` (one per delivery).
+/// (a draft), `notice`, `processed` (one per delivery). With the feature
+/// `history.read` also `read`, answered by `readResult`.
 ///
 /// The bridge thread plays the same role as an in-process component thread;
 /// the stdout reader forwards spontaneous emissions any time, so edge adapters
@@ -185,20 +196,11 @@ pub(super) fn spawn_process_bridge(
                 }
             }
             let child = live.as_mut().expect("materialised above");
-            if child.say(&deliver_line(&port, &event)).is_err() {
-                let _ = central.send(Message::Crashed {
-                    instance: instance.clone(),
-                    event_id: event.id.clone(),
-                });
-                if let Some(child) = live {
-                    child.reap(&instance, &groups);
-                }
-                return;
-            }
+            child.input.deliver(deliver_line(&port, &event));
             let mut cancel_sent = false;
             loop {
                 if token.is_cancelled() && !cancel_sent {
-                    let _ = child.say(&json!({"cancel": {}}));
+                    child.input.control(json!({"cancel": {}}));
                     cancel_sent = true;
                 }
                 // The kernel kills a child it has declared unresponsive, and
@@ -212,8 +214,8 @@ pub(super) fn spawn_process_bridge(
                         });
                         break;
                     }
-                    Err(mpsc::RecvTimeoutError::Timeout) => continue,
-                    Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    Err(mpsc::RecvTimeoutError::Timeout) if !child.input.lost_a_delivery() => {}
+                    Err(_) => {
                         let _ = central.send(Message::Crashed {
                             instance: instance.clone(),
                             event_id: event.id.clone(),
@@ -244,8 +246,7 @@ fn deliver_line(port: &str, event: &EventEnvelope) -> Value {
 /// and what is needed to end it.
 #[cfg(unix)]
 struct BridgeChild {
-    /// Taken only to stop
-    stdin: Option<std::process::ChildStdin>,
+    input: input::Input,
     processed: mpsc::Receiver<()>,
     reader: JoinHandle<()>,
     child: std::process::Child,
@@ -254,12 +255,6 @@ struct BridgeChild {
 
 #[cfg(unix)]
 impl BridgeChild {
-    fn say(&mut self, line: &Value) -> std::io::Result<()> {
-        use std::io::Write;
-        let stdin = self.stdin.as_mut().ok_or(std::io::ErrorKind::BrokenPipe)?;
-        writeln!(stdin, "{line}")
-    }
-
     /// A closed pipe is not proof of process exit. Terminate our still-owned
     /// group, retire its registration, then reap and finish the reader.
     fn reap(mut self, instance: &str, groups: &Mutex<HashMap<String, i32>>) {
@@ -274,14 +269,15 @@ impl BridgeChild {
         // No kernel signal can now be waiting outside the registration lock
         // with our pid. Waiting must not hold the shared lock.
         let _ = self.child.wait();
+        self.input.abandon();
         let _ = self.reader.join();
     }
 
     /// Stop protocol first, signals second, with the existing grace periods.
-    fn stop(mut self, instance: &str, groups: &Mutex<HashMap<String, i32>>) {
-        let _ = self.say(&json!({"stop": {}}));
+    fn stop(self, instance: &str, groups: &Mutex<HashMap<String, i32>>) {
+        self.input.control(json!({"stop": {}}));
         // A component may also stop at the end of its input.
-        self.stdin = None;
+        self.input.close();
         std::thread::sleep(Duration::from_millis(300));
         unsafe {
             libc::kill(-self.pid, libc::SIGTERM);
@@ -336,6 +332,7 @@ fn materialise(
     let stdout = child.stdout.take().expect("stdout was piped");
 
     send_bridge_hello(&mut child, &mut stdin, &seat.hello())?;
+    let input = input::Input::new(stdin);
 
     // The reader forwards child lines as they come: spontaneous emissions
     // flow any time (edge adapters), `processed` markers go to the bridge
@@ -344,6 +341,8 @@ fn materialise(
     let reader_central = central.clone();
     let reader_wake = wake.clone();
     let overheard = seat.overheard.clone();
+    let reader_input = input.clone();
+    let history = seat.history.clone();
     let reader = std::thread::spawn(move || {
         for line in BufReader::new(stdout).lines() {
             let Ok(line) = line else { break };
@@ -380,6 +379,11 @@ fn materialise(
                 // be waiting outside run_until_quiescent. Speech is not
                 // restricted to an outstanding delivery in process form.
                 let _ = reader_wake.send(());
+            } else if let (Some(read), Some(history)) = (msg.get("read"), &history) {
+                // The ledger is not searched for a component that is gone.
+                if reader_input.is_open() {
+                    reader_input.answer(history.answer(read));
+                }
             } else if let Some(payload) = msg.get("notice") {
                 let _ = reader_central.send(Message::Notice {
                     source: reader_instance.clone(),
@@ -393,7 +397,7 @@ fn materialise(
     });
 
     Ok(BridgeChild {
-        stdin: Some(stdin),
+        input,
         processed,
         reader,
         child,

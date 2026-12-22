@@ -1,0 +1,5 @@
+{"read":{"req":1,"op":"get","id":"ev_2_0a1b2c3d"}}
+{"read":{"req":2,"op":"get","id":"ev_9_00000000"}}
+{"read":{"req":3,"op":"page","types":["core.tool.exec_started"],"limit":10}}
+{"read":{"req":4,"op":"page","before":2,"types":["core.tool.exec_started"]}}
+{"read":{"req":5,"op":"page","stream":"not mine"}}

@@ -11,7 +11,10 @@ use super::component::ComponentManifest;
 /// The version of a component whose manifest does not name one
 pub const DEFAULT_VERSION: u32 = 1;
 pub const VERSIONS: &[u32] = &[1];
-pub const FEATURES: &[&str] = &[];
+pub const FEATURES: &[&str] = &[HISTORY_READ];
+/// The component may ask for events of its stream, and of the streams it may
+/// observe, with `read` lines.
+pub const HISTORY_READ: &str = "history.read";
 
 /// Why this core cannot talk to the component, if it cannot.
 pub fn unsupported(manifest: &ComponentManifest) -> Option<String> {

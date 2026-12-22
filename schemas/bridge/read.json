@@ -1,0 +1,83 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Bridge line, component to core: a question about recorded events",
+  "description": "Part of the feature `history.read`; ignored unless `hello` listed it. Allowed at any time. Each one gets one `readResult` with the same `req`, in the order they were asked; other lines can come in between. Fields that are not listed here come from a later version and have to be ignored.",
+  "type": "object",
+  "required": [
+    "read"
+  ],
+  "properties": {
+    "read": {
+      "type": "object",
+      "required": [
+        "req",
+        "op"
+      ],
+      "properties": {
+        "req": {
+          "description": "Comes back in the answer. Any JSON value; a counter will do."
+        },
+        "op": {
+          "enum": [
+            "get",
+            "page"
+          ],
+          "description": "get: the event with this `id`. page: the newest events before `before`."
+        },
+        "stream": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "A stream this component may observe. Absent or null means its own."
+        },
+        "id": {
+          "type": "string",
+          "description": "For get"
+        },
+        "before": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1,
+          "description": "For page: only events with a smaller `seq`. Absent or null means from the end of the stream. To go on, give the `seq` of the first event of the last page."
+        },
+        "types": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "description": "For page: only events of these types. Absent, null or empty means any."
+        },
+        "limit": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1,
+          "description": "For page: at most so many events. Absent or null means 50; the core gives at most 500, and at most about 1 MiB."
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "get"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "id"
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

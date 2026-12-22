@@ -227,6 +227,18 @@ impl LogReader {
         event_limit: usize,
         byte_limit: u64,
     ) -> io::Result<Vec<Arc<EventEnvelope>>> {
+        self.page_of_types_before(before, &[], event_limit, byte_limit)
+    }
+
+    /// The same page, but only with events of these types; none means any.
+    /// Bodies of other types are not read.
+    pub(crate) fn page_of_types_before(
+        &self,
+        before: u64,
+        types: &[&str],
+        event_limit: usize,
+        byte_limit: u64,
+    ) -> io::Result<Vec<Arc<EventEnvelope>>> {
         let through = before
             .checked_sub(1)
             .ok_or_else(|| io::Error::other("invalid page boundary"))?;
@@ -234,17 +246,28 @@ impl LogReader {
             return Err(io::Error::other("page boundary or limits are invalid"));
         }
         let (start, end) = self.range_bounds(1, through)?;
-        let history = self
-            .history
-            .read()
-            .map_err(|_| io::Error::other("log history lock poisoned"))?;
+        let lock = || {
+            let history = self.history.read();
+            history.map_err(|_| io::Error::other("log history lock poisoned"))
+        };
+        let mut history = lock()?;
         let mut cursor = HeaderCursor::new(start, end, true);
         let mut result = Vec::new();
         let mut bytes = 0u64;
+        let mut looked = 0;
         while result.len() < event_limit {
+            looked += 1;
+            // A type that is rare must not keep new events from being recorded.
+            if looked % 64 == 0 {
+                drop(history);
+                history = lock()?;
+            }
             let Some((header, size)) = cursor.next(&history)? else {
                 break;
             };
+            if !types.is_empty() && !types.contains(&header.event_type.as_str()) {
+                continue;
+            }
             if !result.is_empty() && size > byte_limit.saturating_sub(bytes) {
                 break;
             }

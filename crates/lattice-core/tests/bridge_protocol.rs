@@ -14,7 +14,15 @@ use serde_json::{json, Value};
 
 const FROM_CORE: &str = include_str!("../../../tests/fixtures/bridge/v1/core.jsonl");
 const FROM_COMPONENT: &str = include_str!("../../../tests/fixtures/bridge/v1/component.jsonl");
-const SCHEMAS: [(&str, &str); 7] = [
+const QUESTIONS: &str =
+    include_str!("../../../tests/fixtures/bridge/v1/history.read.component.jsonl");
+const ANSWERS: &str = include_str!("../../../tests/fixtures/bridge/v1/history.read.core.jsonl");
+const SCHEMAS: [(&str, &str); 9] = [
+    ("read", include_str!("../../../schemas/bridge/read.json")),
+    (
+        "readResult",
+        include_str!("../../../schemas/bridge/readResult.json"),
+    ),
     ("hello", include_str!("../../../schemas/bridge/hello.json")),
     (
         "deliver",
@@ -61,8 +69,13 @@ fn script(directory: &Path, name: &str, body: &str) -> String {
     format!("python3 {}", path.display())
 }
 
-/// The candidate, and a driver that can send it tool calls and interruptions.
 fn start(candidate: ComponentManifest, config: Value) -> Kernel {
+    start_observing(candidate, config, ForeignReaders::default())
+}
+
+/// The candidate, and a driver that can send it messages, tool calls, and
+/// interruptions.
+fn start_observing(candidate: ComponentManifest, config: Value, foreign: ForeignReaders) -> Kernel {
     let driver = ComponentManifest {
         name: "driver".into(),
         version: "0".into(),
@@ -70,6 +83,7 @@ fn start(candidate: ComponentManifest, config: Value) -> Kernel {
         outputs: vec![
             PortDecl::new("out", &[ce::TOOL_EXEC_STARTED]),
             PortDecl::new("stop", &[ce::INTERRUPTED]),
+            PortDecl::new("user", &[ce::USER_MESSAGE]),
         ],
         ..Default::default()
     };
@@ -99,7 +113,7 @@ fn start(candidate: ComponentManifest, config: Value) -> Kernel {
         stream: Some("fixture".into()),
         ..Default::default()
     };
-    Kernel::start(&assembly, &registry, &mut factories, options).unwrap()
+    Kernel::start_with_foreign(&assembly, &registry, &mut factories, options, foreign).unwrap()
 }
 
 fn call(kernel: &Kernel, call: &str, tool: &str, arguments: Value) {
@@ -239,6 +253,17 @@ fn the_exam_names_what_a_component_gets_wrong() {
             "if 'deliver' in m: emit(m['deliver']['event'], payload={'status': 'fine'}); done()",
             "is not valid",
         ),
+        (
+            "asks_undeclared",
+            "if 'deliver' in m: say({'read': {'req': 1, 'op': 'page'}}); done()",
+            "without declaring",
+        ),
+        // Asks without end, and never looks at an answer.
+        (
+            "asks_forever",
+            "if 'deliver' in m:\n        done()\n        while True: say({'read': {'req': 1, 'op': 'page'}})",
+            "no `processed`",
+        ),
         ("one_for_two", "global seen\n    if 'deliver' in m:\n        seen += 1\n        if seen == 1: done(); done()", "more than one `processed`"),
         ("bare_cause", "if 'deliver' in m: say({'emit': {'port': 'outcome', 'type': 'core.tool.exec_completed', 'causes': m['deliver']['event']['id'], 'payload': {'status': 'ok'}}}); done()", "does not fit its schema"),
     ];
@@ -249,6 +274,9 @@ fn the_exam_names_what_a_component_gets_wrong() {
             let source = format!("{FRAME}def on(m):\n    {body}\nrun(on)\n");
             let mut manifest = tool(script(directory.path(), name, &source), "exam");
             manifest.handle_timeout_ms = Some(5_000);
+            if name == "asks_forever" {
+                manifest.bridge_features = vec!["history.read".into()];
+            }
             scope.spawn(move || {
                 let problems = examine_bridge(&manifest, &Default::default());
                 if expected.is_empty() {
@@ -489,12 +517,16 @@ fn the_core_understands_what_the_samples_show() {
 
 #[test]
 fn every_kind_of_line_has_a_schema_and_a_sample_that_fits_it() {
-    let samples = [lines(FROM_CORE), lines(FROM_COMPONENT)].concat();
+    let samples = [FROM_CORE, FROM_COMPONENT, QUESTIONS, ANSWERS]
+        .map(lines)
+        .concat();
     let shown: BTreeSet<&str> = samples.iter().map(kind).collect();
     assert_eq!(shown, SCHEMAS.iter().map(|(name, _)| *name).collect());
     for sample in &samples {
         assert!(fits(sample), "{sample}");
     }
+    let absent = json!({"req": 1, "op": "page", "before": null, "types": null, "limit": null, "stream": null});
+    assert!(fits(&json!({"read": absent})));
     // Some languages write an empty list as null.
     assert!(fits(
         &json!({"emit": {"port": "outcome", "type": "t", "payload": {}, "causes": null}})
@@ -507,7 +539,238 @@ fn every_kind_of_line_has_a_schema_and_a_sample_that_fits_it() {
         json!({"emit": {"port": "outcome", "type": "t", "payload": {}, "causes": "ev_1"}}),
         json!({"processed": false}),
         json!({"notice": "text"}),
+        json!({"read": {"req": 1}}),
+        json!({"read": {"req": 1, "op": "get"}}),
+        json!({"read": {"req": 1, "op": "erase"}}),
+        json!({"read": {"req": 1, "op": "page", "limit": 0}}),
+        json!({"readResult": {"req": 1}}),
+        json!({"readResult": {"req": 1, "event": null, "events": []}}),
     ] {
         assert!(!fits(&wrong), "{wrong}");
     }
+}
+
+/// Asks the questions in a file once it is greeted or once it has a delivery,
+/// and writes down every line it gets. It goes on only when it has as many
+/// answers as it wants.
+const ASKER: &str = r#"
+import json, signal, sys
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+questions, when, wanted = sys.argv[1], sys.argv[3], int(sys.argv[4])
+record = open(sys.argv[2], "w")
+def lines():
+    for line in sys.stdin:
+        record.write(line)
+        record.flush()
+        yield json.loads(line)
+incoming = lines()
+for message in incoming:
+    if "stop" in message:
+        break
+    if when in message:
+        id = message.get("deliver", {}).get("event", {}).get("id", "")
+        print(open(questions).read().replace("ev_2_0a1b2c3d", id), end="", flush=True)
+        while wanted:
+            wanted -= "readResult" in next(incoming)
+    if "deliver" in message:
+        print('{"processed": true}', flush=True)
+"#;
+
+/// What a component is sent when it asks these questions, and the one event it
+/// was given.
+fn asked(
+    questions: &str,
+    when: &str,
+    wanted: usize,
+    features: &[&str],
+    foreign: ForeignReaders,
+) -> (Vec<Value>, EventEnvelope) {
+    let directory = tempfile::tempdir().unwrap();
+    let path = |name| directory.path().join(name).display().to_string();
+    let (from, to) = (path("questions"), path("record"));
+    std::fs::write(&from, questions).unwrap();
+    let entry = script(directory.path(), "asker", ASKER);
+    let mut manifest = tool(format!("{entry} {from} {to} {when} {wanted}"), "echo");
+    manifest.bridge_features = features.iter().map(|name| name.to_string()).collect();
+    manifest.handle_timeout_ms = Some(10_000);
+    let mut kernel = start_observing(manifest, Value::Null, foreign);
+    call(&kernel, "c1", "echo", json!({"text": "hello"}));
+    kernel.run_until_quiescent().unwrap();
+    let log = kernel.log().replay(1).unwrap();
+    kernel.shutdown();
+    let call = log.iter().find(|e| e.event_type == ce::TOOL_EXEC_STARTED);
+    let got = lines(&std::fs::read_to_string(to).unwrap());
+    (got, call.unwrap().clone())
+}
+
+const HISTORY: [&str; 1] = ["history.read"];
+
+fn answers(got: &[Value]) -> Vec<&Value> {
+    got.iter()
+        .filter(|line| kind(line) == "readResult")
+        .collect()
+}
+
+#[test]
+fn history_is_read_as_the_samples_show() {
+    let samples = lines(ANSWERS);
+    let (got, call) = asked(
+        QUESTIONS,
+        "deliver",
+        samples.len(),
+        &HISTORY,
+        Default::default(),
+    );
+    assert_eq!(got[0]["hello"]["features"], json!(HISTORY));
+    let answers = answers(&got);
+    assert_eq!(answers.len(), samples.len());
+    for (answer, sample) in answers.into_iter().zip(samples) {
+        assert!(fits(answer), "{answer}");
+        let answer = answer.to_string().replace(&call.id, "ev_2_0a1b2c3d");
+        let answer = answer.replace(&call.time, "2026-12-21T08:00:02Z");
+        assert_eq!(serde_json::from_str::<Value>(&answer).unwrap(), sample);
+    }
+}
+
+#[test]
+fn a_component_that_did_not_declare_the_feature_gets_no_answer() {
+    let (got, _) = asked(QUESTIONS, "deliver", 0, &[], Default::default());
+    let kinds: Vec<&str> = got.iter().map(kind).collect();
+    assert_eq!(kinds, ["hello", "deliver", "stop"]);
+    assert_eq!(got[0]["hello"]["features"], json!([]));
+}
+
+#[test]
+fn reading_works_before_the_first_delivery_and_from_an_observed_stream() {
+    let mut other = start(tool("true".into(), "echo"), Value::Null);
+    call(&other, "theirs", "echo", json!({}));
+    other.run_until_quiescent().unwrap();
+    let foreign = Arc::new([("other".to_string(), other.log().reader())].into());
+    let questions = [
+        json!({"req": "a", "op": "page", "stream": "other", "types": [ce::TOOL_EXEC_STARTED]}),
+        json!({"req": "b", "op": "page", "limit": 1, "before": 99}),
+        json!({"req": "c", "op": "page", "limit": -1}),
+        json!({"req": "d", "op": "page", "types": "all"}),
+        json!({"req": "e", "op": "erase"}),
+    ];
+    let text = questions
+        .map(|read| format!("{}\n", json!({"read": read})))
+        .concat();
+    let (got, _) = asked(&text, "hello", 5, &HISTORY, foreign);
+    let answers = answers(&got);
+    let theirs = &answers[0]["readResult"]["events"];
+    assert_eq!(theirs[0]["payload"]["call"], "theirs");
+    let newest = &answers[1]["readResult"]["events"];
+    assert_eq!(newest.as_array().unwrap().len(), 1);
+    for (answer, req) in answers[2..].iter().zip(["c", "d", "e"]) {
+        assert_eq!(answer["readResult"]["error"]["code"], "history.bad_request");
+        assert_eq!(answer["readResult"]["req"], req);
+    }
+    other.shutdown();
+}
+
+fn recall() -> ComponentManifest {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/components/recall.py");
+    let mut manifest = tool(format!("python3 {}", path.display()), "Recall");
+    manifest.bridge_features = vec!["history.read".into()];
+    manifest
+}
+
+#[test]
+fn the_example_that_reads_history_passes_with_and_without_the_feature() {
+    let mut manifest = recall();
+    assert_eq!(
+        examine_bridge(&manifest, &Default::default()),
+        Vec::<String>::new()
+    );
+    manifest.bridge_features.clear();
+    assert_eq!(
+        examine_bridge(&manifest, &Default::default()),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn the_example_finds_what_was_said() {
+    let mut kernel = start(recall(), Value::Null);
+    // More than one page, with the match far back.
+    for number in 0..120 {
+        let text = match number {
+            3 => "The key is under the Blue stone".to_string(),
+            _ => format!("Message {number}"),
+        };
+        let said = EventDraft::new(ce::USER_MESSAGE, &[], json!({"text": text}));
+        kernel.injector("driver").emit("user", said);
+    }
+    call(&kernel, "c1", "Recall", json!({"query": "blue"}));
+    kernel.run_until_quiescent().unwrap();
+    let log = kernel.log().replay(1).unwrap();
+    kernel.shutdown();
+    let answer = log.iter().find(|e| e.event_type == ce::TOOL_EXEC_COMPLETED);
+    let found = &answer.unwrap().payload["result"];
+    assert_eq!(found.as_array().unwrap().len(), 1, "{found}");
+    assert_eq!(found[0]["text"], "The key is under the Blue stone");
+}
+
+#[test]
+fn the_exam_notices_a_component_that_reads_badly() {
+    let directory = tempfile::tempdir().unwrap();
+    for (name, op, expected) in [
+        ("nonsense", "everything", "its `read` line does not fit"),
+        // Believes that every answer has events in it.
+        (
+            "trusting",
+            "page",
+            "when its history cannot be read, it closed its output",
+        ),
+    ] {
+        let source = format!(
+            "{FRAME}def on(m):\n    if 'deliver' in m: say({{'read': {{'req': 1, 'op': '{op}'}}}})\n    \
+             if 'readResult' in m: {}; done()\nrun(on)",
+            if name == "trusting" { "m['readResult']['events']" } else { "pass" },
+        );
+        let mut manifest = tool(script(directory.path(), name, &source), "exam");
+        manifest.bridge_features = vec!["history.read".into()];
+        let problems = examine_bridge(&manifest, &Default::default());
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(problems[0].contains(expected), "{problems:?}");
+    }
+}
+
+/// Closes its input once it has a delivery, and answers that one a little later.
+const CLOSER: &str = r#"
+import json, os, sys, time
+for line in sys.stdin:
+    message = json.loads(line)
+    if "deliver" in message:
+        os.close(0)
+        time.sleep(0.3)
+        event = message["deliver"]["event"]
+        print(json.dumps({"emit": {"port": "outcome", "type": "core.tool.exec_completed",
+              "causes": [event["id"]], "payload": {"call": event["payload"]["call"], "status": "ok"}}}))
+        print('{"processed": true}', flush=True)
+        time.sleep(600)
+"#;
+
+#[test]
+fn a_component_that_closes_its_input_may_finish_but_gets_nothing_more() {
+    let directory = tempfile::tempdir().unwrap();
+    // It has no deadline, so only the lost delivery can tell.
+    let manifest = tool(script(directory.path(), "closer", CLOSER), "echo");
+    let mut kernel = start(manifest, Value::Null);
+    call(&kernel, "c1", "echo", json!({}));
+    kernel.run_until_quiescent().unwrap();
+    let crashed = |kernel: &Kernel| {
+        let log = kernel.log().replay(1).unwrap();
+        let answers = log
+            .iter()
+            .filter(|e| e.event_type == ce::TOOL_EXEC_COMPLETED);
+        assert_eq!(answers.count(), 1);
+        log.iter().any(|e| e.event_type == ce::COMPONENT_CRASHED)
+    };
+    assert!(!crashed(&kernel));
+    call(&kernel, "c2", "echo", json!({}));
+    kernel.run_until_quiescent().unwrap();
+    assert!(crashed(&kernel));
+    kernel.shutdown();
 }

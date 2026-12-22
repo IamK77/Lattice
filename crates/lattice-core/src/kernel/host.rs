@@ -803,7 +803,14 @@ impl Kernel {
             if manifest.runtime == RuntimeKind::Process {
                 let config = instance.config.clone();
                 let (mail_tx, bridge) = spawn_process_bridge(
-                    BridgeSeat::new(name, manifest, config, &options.child_env_deny, &log),
+                    BridgeSeat::new(
+                        name,
+                        manifest,
+                        config,
+                        &options.child_env_deny,
+                        &log,
+                        &foreign,
+                    ),
                     tx.clone(),
                     wake_tx.clone(),
                     child_groups.clone(),
@@ -961,6 +968,7 @@ impl Kernel {
                 config,
                 &self.child_env_deny,
                 &self.log,
+                &self.foreign,
             ),
             self.tx.clone(),
             self.wake_tx.clone(),
@@ -1788,7 +1796,14 @@ impl Kernel {
         let (mail_tx, thread) = if manifest.runtime == RuntimeKind::Process {
             let config = config.clone();
             spawn_process_bridge(
-                BridgeSeat::new(instance, &manifest, config, &self.child_env_deny, &self.log),
+                BridgeSeat::new(
+                    instance,
+                    &manifest,
+                    config,
+                    &self.child_env_deny,
+                    &self.log,
+                    &self.foreign,
+                ),
                 self.tx.clone(),
                 self.wake_tx.clone(),
                 self.child_groups.clone(),
