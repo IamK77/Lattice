@@ -8,7 +8,7 @@ use crate::terminal_host::{
     FrameSnapshot, Hit, PANELS,
 };
 use lattice::components::shell_tools::{self, COMMAND_STARTED, MOVE_CHANNEL};
-use lattice::components::{operation_policy, silent_ui};
+use lattice::components::{context_gate, operation_policy, silent_ui};
 use lattice::core_events as ce;
 use lattice::preset::PresetConfig;
 use lattice::view::EffortView;
@@ -39,6 +39,7 @@ impl Screen {
         let mut types = ce::core_event_decls();
         types.extend(shell_tools::manifest().events);
         types.extend(operation_policy::manifest().events);
+        types.extend(context_gate::manifest().events);
         let mut log = EventLog::in_memory(types, "screen");
         let opened = json!({"lattice": "0", "started": "now", "instances": {}});
         let opened = EventDraft::new(ce::STREAM_OPENED, &[], opened);
@@ -206,6 +207,36 @@ fn one_command_is_shown_with_its_time_and_moved_at_once() {
     screen.ctrl_b();
     screen.assert_draft_kept();
     assert_eq!(screen.asked(), [started]);
+}
+
+#[test]
+fn a_compaction_asked_for_meanwhile_leaves_the_commands_and_their_key() {
+    let mut screen = Screen::new();
+    let first = screen.run("first");
+    let request = json!({
+        "model": "condenser", "purpose": context_gate::CONDENSE_PURPOSE,
+        "input": {"parts": [], "fingerprint": "sha256:fixture"},
+    });
+    let call = screen.add(ce::MODEL_CALL_STARTED, &[], request);
+    let status = screen.status(60);
+    assert!(
+        status[0].ends_with("Running, compacting · 8s"),
+        "{status:?}"
+    );
+    let hint = "   Ctrl+B Move to background";
+    assert_eq!(status[1..], ["   first", hint]);
+    screen.run("second");
+    let status = screen.status(60);
+    assert!(status[0].ends_with("Running 2 commands, compacting"));
+    assert_eq!(status[3], hint);
+
+    let cancelled = json!({"status": "cancelled"});
+    screen.add(ce::MODEL_CALL_COMPLETED, &[&call], cancelled);
+    assert!(screen.status(60)[0].ends_with("Running 2 commands"));
+    // The key still moves what runs.
+    screen.ctrl_b();
+    screen.press(KeyCode::Enter, KeyModifiers::NONE);
+    assert_eq!(screen.asked(), [first]);
 }
 
 #[test]

@@ -26,7 +26,9 @@ pub(super) fn spinner(tick: usize) -> char {
 pub(super) fn line(view: &dyn View, width: usize) -> Line<'static> {
     let working = !view.streaming().is_empty() || view.last_tool_running();
     let phrase = state_phrase(view.turn(), working);
-    let (g, word) = if view.waiting() {
+    let (g, word) = if view.compacting() {
+        (pulse(view.tick()), "Compacting".to_string())
+    } else if view.waiting() {
         ('·', "Waiting for results — you can still type".to_string())
     } else if view.busy() {
         (pulse(view.tick()), phrase.to_string())
@@ -43,13 +45,17 @@ pub(super) fn line(view: &dyn View, width: usize) -> Line<'static> {
         String::new()
     };
     let budget = width.saturating_sub(summary::cells(&prefix));
-    let (word, suffix) = if let Some(measured) = view.turn_summary() {
+    // A finished turn's totals say nothing about a compaction asked for after it.
+    let measured = view
+        .turn_summary()
+        .filter(|turn| turn.running || !view.compacting());
+    let (word, suffix) = if let Some(measured) = measured {
         summary::fit(&word, view.turn_status(), measured, budget)
     } else {
         (summary::clip(&word, budget), String::new())
     };
     let mut spans = vec![Span::styled(prefix, Style::default().fg(ACCENT))];
-    if view.busy() {
+    if view.busy() || view.compacting() {
         spans.extend(sweep_arc(&word, view.tick(), RULE, DIM));
     } else {
         spans.push(Span::styled(

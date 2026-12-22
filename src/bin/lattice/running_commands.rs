@@ -205,10 +205,18 @@ pub(super) fn lines(view: &dyn View, width: usize, height: usize) -> Vec<Line<'s
         let ms = command.since.map(|since| (now - since).max(0) as u64);
         activity::elapsed(ms)
     };
+    let also = if view.compacting() {
+        ", compacting"
+    } else {
+        ""
+    };
     let head = match commands {
         [] => return Vec::new(),
-        [only] => activity::running(view, "Running", &elapsed(only)),
-        _ => activity::running(view, &format!("Running {} commands", commands.len()), ""),
+        [only] => activity::running(view, &format!("Running{also}"), &elapsed(only)),
+        _ => {
+            let words = format!("Running {} commands{also}", commands.len());
+            activity::running(view, &words, "")
+        }
     };
     // While a card waits for an answer the keys are its own.
     let answering = view.pending_auth().is_some();

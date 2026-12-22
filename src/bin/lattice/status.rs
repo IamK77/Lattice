@@ -82,21 +82,19 @@ pub(super) fn readouts(view: &dyn View, dim: Color, warm: Color) -> Vec<Segment>
                 });
             }
             "context" => {
-                if let Some(status) = view.compaction_status() {
-                    let text = match (status.in_flight, status.failure.is_some()) {
-                        (true, true) => Some("compacting · auto paused"),
-                        (true, false) => Some("compacting"),
-                        (false, true) => Some("compact paused · /compact"),
-                        (false, false) => None,
-                    };
-                    if let Some(text) = text {
-                        out.push(Segment {
-                            text: text.into(),
+                if view
+                    .compaction_status()
+                    .is_some_and(|s| s.failure.is_some())
+                {
+                    // First, because a narrow bar drops readouts from the end.
+                    out.insert(
+                        0,
+                        Segment {
+                            text: "auto-compact paused · /compact".into(),
                             style: Style::default().fg(warm),
                             opens: Opens::Context,
-                        });
-                        continue;
-                    }
+                        },
+                    );
                 }
                 let (Some(report), Some(window)) = (view.usage(), current.and_then(|m| m.window))
                 else {

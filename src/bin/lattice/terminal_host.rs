@@ -1234,6 +1234,7 @@ fn animating(ui: &Ui) -> bool {
     // Match the rendered busy state: unanswered authorization still animates
     // even when the runtime has no work it can execute until the user answers.
     ui.busy()
+        || ui.compacting()
         || matches!(ui.domain.turns.done_at(), Some(at) if ui.tick.wrapping_sub(at) <= DONE_SETTLE)
 }
 
@@ -1332,6 +1333,7 @@ fn fold_render(ui: &mut Ui, render: RenderEvent) -> std::io::Result<()> {
             ui.push_local_card(Entry::Error(format!("{msg}. This conversation has ended.")));
             ui.domain.turns.abandon();
             ui.domain.commands.abandon();
+            ui.domain.compaction = None;
             ui.domain.authorizations.restore(Vec::new());
             ui.ended = Some(msg);
         }
@@ -1478,7 +1480,8 @@ fn on_key(
             ack(ui, permission_actions::toggle_permission(session));
         }
         // Ctrl-D quits. Ctrl-C interrupts a running turn, else clears the input
-        // line. Esc interrupts, else drops back to the latest when scrolled up.
+        // line. Esc interrupts, a compaction with no turn too, else drops back to
+        // the latest when scrolled up.
         KeyCode::Char('d') if ctrl => return true,
         KeyCode::Char('c') if ctrl => {
             if ui.domain.turns.busy() {
@@ -1496,7 +1499,7 @@ fn on_key(
             ui.browsing.pin();
         }
         KeyCode::Esc => {
-            if ui.domain.turns.busy() {
+            if ui.domain.turns.busy() || ui.compacting() {
                 if let Some(session) = session {
                     session.interrupt();
                 }
@@ -2349,7 +2352,7 @@ where
                 )],
                 true,
             )
-        } else if view.busy() {
+        } else if view.busy() || view.compacting() {
             (vec![Span::styled("Esc interrupt", dimmed)], false)
         } else if !view.input().is_empty() {
             (
