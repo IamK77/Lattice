@@ -30,6 +30,11 @@ release. Published artifacts and their publication dates are recorded in
   interface; when several run, choose one from the list. Inside tmux, whose own
   prefix is Ctrl+B, press it twice. The agent can still start a command in the
   background itself.
+- While `Run` waits for a command, what the program does between two steps waits
+  as well: changing the model, installing or removing a component, and starting
+  or cancelling an expert. An expert asked for next to a command starts only
+  when that command has ended or moved to the background. A client that attaches
+  to `lattice serve`, or asks it for older history, gets its answer then too.
 - `yieldAfterMs` in the configuration of the shell component is accepted and
   ignored. An assembly of your own needs two more wires: `ui.interrupt` to
   `shell.control`, or an interrupt does not reach a command, and `ui.answer` to
