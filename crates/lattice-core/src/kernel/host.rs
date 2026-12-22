@@ -420,6 +420,15 @@ impl Injector {
         });
         let _ = self.wake.send(());
     }
+
+    /// The same channel, bound to another instance. For hosts only: what a
+    /// component holds must stay bound to that component.
+    pub(crate) fn speaking_as(&self, instance: &str) -> Self {
+        Self {
+            instance: instance.to_string(),
+            ..self.clone()
+        }
+    }
 }
 
 /// Host-owned control channel. Not an instance capability and never handed
@@ -1177,6 +1186,12 @@ impl Kernel {
                 }
             }
         }
+    }
+
+    /// The components still running, by instance. Unlike the assembly, this
+    /// leaves out those that crashed or failed.
+    pub(crate) fn live_manifests(&self) -> &HashMap<String, ComponentManifest> {
+        &self.manifests
     }
 
     /// Whether a host stop has been accepted; no new work may be dispatched.
