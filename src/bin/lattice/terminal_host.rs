@@ -217,6 +217,9 @@ pub(super) use debug::{run_debug_frame, run_debug_tui};
 /// Used by the debug renderer and by a continued conversation alike.
 const SETTLED_TICK: usize = 10_000;
 
+/// The receipt for a compaction that nobody could give a reason for.
+const NO_SUMMARY: &str = "Compaction ended without a summary";
+
 #[path = "lifecycle.rs"]
 mod lifecycle;
 pub(super) use lifecycle::run_tui;
@@ -707,10 +710,16 @@ impl Ui {
             self.domain.event_inputs.release();
             return Err(error);
         }
+        let was_compacting = self.compacting();
         if let Some(recovered) = self.recovery.as_ref() {
             self.domain.compaction = recovered.compaction_status().cloned();
         }
         self.absorb_profiled(event, tick, trace);
+        // It crashed, was missing or ran out of time: the gate, which reports
+        // every other end, has no result to report.
+        if was_compacting && !self.compacting() && event.event_type == core_events::INTERRUPTED {
+            self.flash = Some(NO_SUMMARY.to_string());
+        }
         if let (Some(cards), Some(source)) = (&self.cards, reading) {
             self.browsing
                 .remap_entry(cards.borrow().display_position(source));
@@ -798,13 +807,13 @@ impl Ui {
                     None => None,
                     Some("failed") => failed(),
                     Some("too_few") => Some("Too few older messages to compact".to_string()),
-                    Some(_) => Some("Compaction ended without a summary".to_string()),
+                    Some(_) => Some(NO_SUMMARY.to_string()),
                 }
             }
-            // A turn that waited for the summary goes on by itself.
-            SUMMARY if !self.domain.turns.busy() => {
-                Some("Compacted. Send a message to continue.".to_string())
-            }
+            // A turn that is running, or waits for results, goes on by itself.
+            SUMMARY if self.domain.turns.busy() => None,
+            SUMMARY if self.domain.turns.waiting() => Some("Compacted".to_string()),
+            SUMMARY => Some("Compacted. Send a message to continue.".to_string()),
             _ => None,
         };
         if note.is_some() {
@@ -1507,8 +1516,8 @@ fn on_key(
             ack(ui, permission_actions::toggle_permission(session));
         }
         // Ctrl-D quits. Ctrl-C interrupts a running turn, else clears the input
-        // line. Esc interrupts, a compaction with no turn too, else drops back to
-        // the latest when scrolled up.
+        // line. Esc interrupts a running turn, else drops back to the latest when
+        // scrolled up, else stops a compaction.
         KeyCode::Char('d') if ctrl => return true,
         KeyCode::Char('c') if ctrl => {
             if ui.domain.turns.busy() {
@@ -1526,11 +1535,15 @@ fn on_key(
             ui.browsing.pin();
         }
         KeyCode::Esc => {
-            if ui.domain.turns.busy() || ui.compacting() {
+            // As the bar says: with no turn, "to bottom" and the command list
+            // come before a compaction.
+            let listing = || !slash_matches(&ui.input(), ui.skills(), &ui.effort()).is_empty();
+            let scrolled = ui.browsing.offset() > 0;
+            if ui.domain.turns.busy() || (ui.compacting() && !scrolled && !listing()) {
                 if let Some(session) = session {
                     session.interrupt();
                 }
-            } else if ui.browsing.offset() > 0 {
+            } else if scrolled {
                 ui.browsing.pin();
             }
         }
@@ -2239,11 +2252,13 @@ where
         // stays blank, setting it off from whatever the transcript ended with.
         // Dim, because it is the frontend talking, not the conversation.
         if let Some(text) = flash {
+            let mut at = areas[4];
+            let room = (at.width as usize).saturating_sub(2);
             let rows: Vec<Line> = text
                 .split('\n')
-                .map(|l| Line::from(Span::styled(format!("  {l}"), Style::default().fg(DIM))))
+                .map(|l| format!("  {}", clip(l, room)))
+                .map(|l| Line::from(Span::styled(l, Style::default().fg(DIM))))
                 .collect();
-            let mut at = areas[4];
             at.y += 1;
             at.height = at.height.saturating_sub(1);
             frame.render_widget(Paragraph::new(rows), at);

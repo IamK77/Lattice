@@ -1,5 +1,5 @@
 use super::*;
-use lattice::components::{context_gate, silent_ui};
+use lattice::components::{context_gate, minimal_loop, silent_ui};
 use lattice::{core_events as ce, EventDraft, EventLog};
 
 #[test]
@@ -200,6 +200,7 @@ impl Talk {
     fn new(model: &str) -> Self {
         let mut types = ce::core_event_decls();
         types.extend(context_gate::manifest().events);
+        types.extend(minimal_loop::manifest().events);
         let mut log = EventLog::in_memory(types, "talk");
         let opened = json!({"lattice":"0","started":"now","instances":{}});
         append(&mut log, ce::STREAM_OPENED, &[], opened);
@@ -475,6 +476,11 @@ fn a_running_compaction_takes_the_activity_line_and_not_the_status_bar() {
     assert!(!talk.ui.busy());
     assert_eq!(talk.activity(), "Compacting");
     assert!(animating(&talk.ui), "the line has to keep moving");
+    let mut letters = |tick| {
+        talk.ui.tick = tick;
+        activity::line(&talk.ui, 60).spans.len()
+    };
+    assert!((0..200).any(|tick| letters(tick) > 2), "and it does");
     assert!(talk.bar(60).starts_with("Esc interrupt "));
     assert!(talk.bar(60).ends_with(idle));
     talk.adopt(&call);
@@ -604,4 +610,68 @@ fn escape_stops_a_compaction_that_no_turn_waits_for_and_keeps_the_draft() {
     assert_eq!(sent[0].payload, json!({"by":"user"}));
     assert_eq!(talk.ui.draft.editor().text(), "half a thought");
     assert_eq!(talk.ui.draft.editor().cursor(), "half a ".len());
+}
+
+#[test]
+fn a_compaction_that_nobody_reports_on_still_ends_with_a_receipt() {
+    // By hand there is no held message whose end could say it.
+    for by in ["crash", "no_provider", "deadline"] {
+        let mut talk = Talk::new("claude-sonnet-5");
+        let call = talk.compact(None);
+        talk.add(ce::INTERRUPTED, &[&call], json!({"by":by}), "gone");
+        assert!(talk.activity().starts_with("Done ("));
+        let ended = "Compaction ended without a summary";
+        assert_eq!(talk.receipt().as_deref(), Some(ended), "{by}");
+        // Without a compaction, the same event says nothing about one.
+        talk.add(ce::INTERRUPTED, &[&call], json!({"by":by}), "again");
+        assert_eq!(talk.receipt(), None);
+    }
+}
+
+#[test]
+fn a_summary_does_not_ask_for_a_message_when_the_turn_goes_on_by_itself() {
+    let mut talk = Talk::new("claude-sonnet-5");
+    let ask = talk.ask();
+    talk.add(minimal_loop::WAITING, &[&ask], json!({}), "a job runs");
+    assert!(talk.ui.waiting());
+    let call = talk.compact(None);
+    talk.adopt(&call);
+    assert!(talk.activity().starts_with("Waiting for results"));
+    assert_eq!(talk.receipt().as_deref(), Some("Compacted"));
+}
+
+#[test]
+fn escape_does_what_the_bar_says_before_it_stops_a_compaction() {
+    let mut talk = Talk::new("claude-sonnet-5");
+    talk.compact(None);
+    let session = listener();
+
+    // Reading further up: back to the bottom first.
+    talk.ui.browsing.scroll(3, None, true, true, None);
+    assert!(talk.bar(60).contains("Esc to bottom"), "{}", talk.bar(60));
+    talk.press(&session, KeyCode::Esc);
+    assert_eq!(talk.ui.browsing.offset(), 0);
+    // Choosing a command: the key is the list's.
+    talk.press(&session, KeyCode::Char('/'));
+    assert!(talk.bar(60).contains("Esc cancel"), "{}", talk.bar(60));
+    talk.press(&session, KeyCode::Esc);
+    talk.press(&session, KeyCode::Backspace);
+    assert!(sent(session).is_empty(), "the compaction goes on");
+
+    assert!(talk.bar(60).starts_with("Esc interrupt "));
+    let session = listener();
+    talk.press(&session, KeyCode::Esc);
+    assert_eq!(sent(session).len(), 1);
+}
+
+#[test]
+fn a_reason_too_long_for_its_line_shows_that_it_was_cut() {
+    let mut talk = Talk::new("claude-sonnet-5");
+    let call = talk.compact(None);
+    talk.fail(&call, &"a long reason ".repeat(20));
+    let frame = talk.frame(60, 24);
+    let row = frame.rows.iter().find(|row| row.contains("failed:"));
+    let row = row.unwrap().trim_end();
+    assert!(row.starts_with("  Compaction failed: a long reason a"));
+    assert!(row.ends_with('…'), "{row}");
 }
