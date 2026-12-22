@@ -56,6 +56,23 @@ impl Component for Model {
                     ctx.emit("chatter", EventDraft::new("model.chatter", &[], json!({})));
                 }
             }
+            "crash" => panic!("broken on purpose"),
+            "act" => {
+                answer = json!({"status": "ok", "toolCalls":
+                    [{"id": "c2", "tool": "act", "arguments": {}}]});
+            }
+            "fail" => {
+                answer = json!({"status": "error", "error":
+                    {"code": "x", "message": "down", "blame": "provider"}});
+            }
+            // One tool call, and then an answer once its result is there.
+            "work" => {
+                let done = ctx.log().any(|e| e.event_type == ce::TOOL_EXEC_COMPLETED);
+                if !done.unwrap() {
+                    answer = json!({"status": "ok", "toolCalls":
+                        [{"id": "c1", "tool": "work", "arguments": {}}]});
+                }
+            }
             "later" => {
                 let injector = ctx.injector();
                 std::thread::spawn(move || {
@@ -78,7 +95,56 @@ impl Component for Model {
     }
 }
 
+/// Does "act" at once, and works on "work" until it is told to stop.
+struct Tool;
+impl Component for Tool {
+    fn handle(&mut self, port: &str, event: &EventEnvelope, ctx: &mut Ctx) {
+        if port != "execute" {
+            return;
+        }
+        let mut status = "ok";
+        if event.payload["tool"] == "work" {
+            status = "cancelled";
+            ctx.notify(json!({"holding": true}));
+            while !ctx.cancelled() {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+        ctx.emit(
+            "outcome",
+            EventDraft::new(
+                ce::TOOL_EXEC_COMPLETED,
+                &[&event.id],
+                json!({"call": event.payload["call"], "status": status}),
+            ),
+        );
+    }
+}
+
+/// The real loop, with a way to break it.
+struct Loop(minimal_loop::MinimalLoop);
+impl Component for Loop {
+    fn restore(&mut self, ctx: &mut Ctx) {
+        self.0.restore(ctx);
+    }
+    fn handle(&mut self, port: &str, event: &EventEnvelope, ctx: &mut Ctx) {
+        match event.payload["text"].as_str() {
+            Some("crash the loop") => panic!("broken on purpose"),
+            Some("fail the loop") => ctx.fail("think", "broken on purpose", &[]),
+            _ => self.0.handle(port, event, ctx),
+        }
+    }
+}
+
 fn spawn_with(meet: Option<Arc<Barrier>>, options: KernelOptions) -> StreamDriver {
+    StreamDriver::spawn(kernel_with(meet, options, None))
+}
+
+fn kernel_with(
+    meet: Option<Arc<Barrier>>,
+    options: KernelOptions,
+    loop_config: Option<Value>,
+) -> Kernel {
     let part = |name: &str, inputs, outputs| ComponentManifest {
         name: name.into(),
         version: "0".into(),
@@ -110,6 +176,14 @@ fn spawn_with(meet: Option<Arc<Barrier>>, options: KernelOptions) -> StreamDrive
                 PortDecl::new("chatter", &["model.chatter"]),
             ],
         ),
+        part(
+            "tool",
+            vec![
+                PortDecl::new("execute", &[ce::TOOL_EXEC_STARTED]),
+                PortDecl::new("control", &[ce::INTERRUPTED]),
+            ],
+            vec![PortDecl::new("outcome", &[ce::TOOL_EXEC_COMPLETED])],
+        ),
         minimal_loop::manifest(),
         // It has an output port for interruptions of its own.
         context_gate::manifest(),
@@ -117,6 +191,9 @@ fn spawn_with(meet: Option<Arc<Barrier>>, options: KernelOptions) -> StreamDrive
     .into_iter()
     .map(|manifest| (manifest.name.clone(), manifest))
     .collect();
+    registry.get_mut("tool").unwrap().tools = ["work", "act"]
+        .map(|name| json!({"name": name, "description": "", "parameters": {"type": "object"}}))
+        .to_vec();
     registry.get_mut("model").unwrap().events = vec![EventTypeDecl::new(
         "model.chatter",
         "Something nobody listens to",
@@ -124,13 +201,14 @@ fn spawn_with(meet: Option<Arc<Barrier>>, options: KernelOptions) -> StreamDrive
     let mut factories: HashMap<String, Factory> = HashMap::new();
     factories.insert("ui".into(), Box::new(|_| Box::new(Quiet)));
     factories.insert("button".into(), Box::new(|_| Box::new(Quiet)));
+    factories.insert("tool".into(), Box::new(|_| Box::new(Tool)));
     factories.insert(
         "model".into(),
         Box::new(move |_| Box::new(Model { meet: meet.clone() })),
     );
     factories.insert(
         minimal_loop::NAME.into(),
-        Box::new(|config| Box::new(minimal_loop::MinimalLoop::from_config(config))),
+        Box::new(|config| Box::new(Loop(minimal_loop::MinimalLoop::from_config(config)))),
     );
     factories.insert(
         context_gate::NAME.into(),
@@ -140,6 +218,7 @@ fn spawn_with(meet: Option<Arc<Barrier>>, options: KernelOptions) -> StreamDrive
         ("ui", "ui"),
         ("button", "button"),
         ("model", "model"),
+        ("tool", "tool"),
         ("loop", minimal_loop::NAME),
         ("gate", context_gate::NAME),
     ];
@@ -150,15 +229,21 @@ fn spawn_with(meet: Option<Arc<Barrier>>, options: KernelOptions) -> StreamDrive
         Wire::new("model.result", "loop.model"),
         Wire::new("model.wake", "loop.input"),
         Wire::new("button.pressed", "model.control"),
+        Wire::new("button.pressed", "tool.control"),
+        Wire::new("loop.run", "tool.execute"),
+        Wire::new("tool.outcome", "loop.tools"),
     ];
     let assembly = AssemblyManifest {
         instances: instances
             .into_iter()
-            .map(|(id, component)| (id.into(), ComponentInstance::new(component, None)))
+            .map(|(id, component)| {
+                let config = loop_config.clone().filter(|_| id == "loop");
+                (id.into(), ComponentInstance::new(component, config))
+            })
             .collect(),
         wires,
     };
-    StreamDriver::spawn(Kernel::start(&assembly, &registry, &mut factories, options).unwrap())
+    Kernel::start(&assembly, &registry, &mut factories, options).unwrap()
 }
 
 fn on_disk(ledger: &Path) -> KernelOptions {
@@ -181,15 +266,8 @@ fn say(driver: &StreamDriver, text: &str) -> Result<(), DriverError> {
     )
 }
 
-/// The reply of the turn that `end` closes.
-fn reply(driver: &StreamDriver, end: &EventEnvelope) -> Value {
-    driver
-        .reader()
-        .scan_back_types(&[ce::OUTPUT_REPLY], |event, _| {
-            Ok((event.causes == end.causes).then(|| event.payload.clone()))
-        })
-        .unwrap()
-        .unwrap()
+fn text(end: &TurnEnd) -> &Value {
+    &end.reply.as_ref().unwrap().payload["text"]
 }
 
 /// Wait for the model to report that it is holding.
@@ -221,17 +299,17 @@ fn break_ledger(ledger: &Path) {
 fn an_injected_message_runs_a_turn_that_can_be_waited_for() {
     let driver = spawn();
     let mut after = driver.reader().snapshot_end();
-    for text in ["one", "two"] {
-        say(&driver, text).unwrap();
+    for said in ["one", "two"] {
+        say(&driver, said).unwrap();
         let end = driver.wait_turn(after, LONG).unwrap();
-        assert_eq!(end.event_type, ce::TURN_COMPLETED);
-        assert!(end.seq > after);
-        assert_eq!(reply(&driver, &end)["text"], text);
-        after = end.seq;
+        assert_eq!(end.event.event_type, ce::TURN_COMPLETED);
+        assert!(end.event.seq > after);
+        assert_eq!(text(&end), said);
+        after = end.event.seq;
     }
     // A turn that is long over is found just as well, and it is the first one.
     let first = driver.wait_turn(0, Duration::ZERO).unwrap();
-    assert_eq!(reply(&driver, &first)["text"], "one");
+    assert_eq!(text(&first), "one");
     assert_eq!(
         driver
             .wait_turn(after, Duration::from_millis(20))
@@ -253,7 +331,7 @@ fn streams_run_at_the_same_time() {
     }
     for driver in &drivers {
         let end = driver.wait_turn(0, LONG).unwrap();
-        assert_eq!(reply(driver, &end)["text"], "meet");
+        assert_eq!(text(&end), "meet");
     }
 }
 
@@ -298,7 +376,7 @@ fn background_work_wakes_an_idle_stream() {
     let driver = spawn();
     say(&driver, "later").unwrap();
     let first = driver.wait_turn(0, LONG).unwrap();
-    let second = driver.wait_turn(first.seq, LONG).unwrap();
+    let second = driver.wait_turn(first.event.seq, LONG).unwrap();
     let log = driver.stop().unwrap();
     let wake = log
         .replay(1)
@@ -306,7 +384,7 @@ fn background_work_wakes_an_idle_stream() {
         .into_iter()
         .find(|event| event.event_type == ce::WAKE)
         .unwrap();
-    assert!(wake.seq < second.seq);
+    assert!(wake.seq < second.event.seq);
 }
 
 #[test]
@@ -317,7 +395,7 @@ fn an_interrupt_ends_the_turn_and_not_the_stream() {
     until_holding(&events);
     driver.interrupt("button", "pressed").unwrap();
     let end = driver.wait_turn(0, LONG).unwrap();
-    assert_eq!(reply(&driver, &end)["cancelled"], true);
+    assert_eq!(end.outcome, TurnOutcome::Interrupted);
     let who = driver
         .reader()
         .scan_back_types(&[ce::INTERRUPTED], |event, _| {
@@ -326,8 +404,210 @@ fn an_interrupt_ends_the_turn_and_not_the_stream() {
         .unwrap();
     assert_eq!(who.as_deref(), Some("button"));
     say(&driver, "still here").unwrap();
-    let end = driver.wait_turn(end.seq, LONG).unwrap();
-    assert_eq!(reply(&driver, &end)["text"], "still here");
+    let end = driver.wait_turn(end.event.seq, LONG).unwrap();
+    assert_eq!(text(&end), "still here");
+}
+
+#[test]
+fn a_turn_says_how_it_ended() {
+    let driver = spawn();
+    let mut after = 0;
+    for (said, outcome) in [
+        ("fine", TurnOutcome::Completed),
+        ("fail", TurnOutcome::Failed),
+        // Last, because nothing answers after it.
+        ("crash", TurnOutcome::Unanswered),
+        ("fine", TurnOutcome::Unanswered),
+    ] {
+        say(&driver, said).unwrap();
+        let end = driver.wait_turn(after, LONG).unwrap();
+        assert_eq!(end.outcome, outcome);
+        assert_eq!(end.event.causes, end.reply.unwrap().causes);
+        after = end.event.seq;
+    }
+}
+
+#[test]
+fn a_loop_with_a_finish_tool_says_whether_it_was_used() {
+    let config = json!({"finish": {"tools": ["act"], "require": {"reminder": "use act"}}});
+    let driver = StreamDriver::spawn(kernel_with(None, KernelOptions::default(), Some(config)));
+    say(&driver, "act").unwrap();
+    let end = driver.wait_turn(0, LONG).unwrap();
+    assert_eq!(end.outcome, TurnOutcome::Completed);
+    assert_eq!(end.reply.unwrap().payload["finishedBy"]["tool"], "act");
+    say(&driver, "just talk").unwrap();
+    let end = driver.wait_turn(end.event.seq, LONG).unwrap();
+    assert_eq!(end.outcome, TurnOutcome::Unfinished);
+}
+
+#[test]
+fn a_loop_that_never_started_is_noticed_whenever_it_failed() {
+    let broken = || kernel_with(None, KernelOptions::default(), Some(json!({"finish": 1})));
+    // Reported by the kernel's first run, under the driver or before it.
+    let mut run_before = broken();
+    run_before.run_until_quiescent().unwrap();
+    for kernel in [broken(), run_before] {
+        let driver = StreamDriver::spawn(kernel);
+        say(&driver, "anyone?").unwrap();
+        let waited = driver.wait_turn(0, LONG);
+        assert!(
+            matches!(waited, Err(DriverError::LoopFailed(_))),
+            "{waited:?}"
+        );
+    }
+}
+
+#[test]
+fn an_interrupted_tool_goes_back_to_the_model_before_the_turn_ends() {
+    let driver = spawn();
+    let events = driver.subscribe();
+    say(&driver, "work").unwrap();
+    until_holding(&events);
+    driver.interrupt("button", "pressed").unwrap();
+    let end = driver.wait_turn(0, LONG).unwrap();
+    assert_eq!(end.outcome, TurnOutcome::Completed);
+    let log = driver.stop().unwrap().replay(1).unwrap();
+    let asks = log
+        .iter()
+        .filter(|event| event.event_type == ce::MODEL_CALL_STARTED && event.source == "loop");
+    assert_eq!(asks.count(), 2);
+}
+
+#[test]
+fn waiting_ends_when_the_loop_is_gone() {
+    for (said, told) in [
+        ("crash the loop", "panicked"),
+        ("fail the loop", "on purpose"),
+    ] {
+        let driver = Arc::new(spawn());
+        say(&driver, "one").unwrap();
+        let end = driver.wait_turn(0, LONG).unwrap();
+        let waiting = {
+            let (driver, after) = (Arc::clone(&driver), end.event.seq);
+            std::thread::spawn(move || driver.wait_turn(after, LONG))
+        };
+        say(&driver, said).unwrap();
+        // For whoever was waiting, and for whoever comes later.
+        for result in [
+            waiting.join().unwrap(),
+            driver.wait_turn(end.event.seq, LONG),
+        ] {
+            let Err(DriverError::LoopFailed(problem)) = result else {
+                panic!("{result:?}");
+            };
+            assert!(problem.contains(told), "{problem}");
+        }
+        // Turns from before are still there, and so is the stream.
+        assert_eq!(text(&driver.wait_turn(0, LONG).unwrap()), "one");
+        assert_eq!(driver.ended(), None);
+    }
+}
+
+/// A component of one stream that runs another one, as a director runs the
+/// characters of a scene.
+struct Director {
+    actor: Arc<StreamDriver>,
+    given_up: mpsc::Sender<bool>,
+}
+impl Component for Director {
+    fn handle(&mut self, _: &str, event: &EventEnvelope, ctx: &mut Ctx) {
+        let after = self.actor.reader().snapshot_end();
+        say(&self.actor, event.payload["text"].as_str().unwrap()).unwrap();
+        let end = loop {
+            match self.actor.wait_turn(after, Duration::from_millis(5)) {
+                Err(DriverError::TimedOut) if ctx.cancelled() => {
+                    self.actor.interrupt("button", "pressed").unwrap();
+                    let end = self.actor.wait_turn(after, LONG).unwrap();
+                    let _ = self.given_up.send(end.outcome == TurnOutcome::Interrupted);
+                    return;
+                }
+                Err(DriverError::TimedOut) => {}
+                result => break result.unwrap(),
+            }
+        };
+        ctx.emit(
+            "out",
+            EventDraft::new(ce::OUTPUT_REPLY, &[&event.id], json!({"text": text(&end)})),
+        );
+    }
+}
+
+#[test]
+fn a_component_can_drive_another_stream_and_be_stopped_while_it_waits() {
+    let actor = Arc::new(spawn());
+    let (given_up, gave_up) = mpsc::channel();
+    let part = |name: &str, inputs, outputs| ComponentManifest {
+        name: name.into(),
+        entry: format!("builtin:{name}"),
+        inputs,
+        outputs,
+        ..Default::default()
+    };
+    let registry = [
+        part(
+            "ui",
+            vec![],
+            vec![PortDecl::new("user", &[ce::USER_MESSAGE])],
+        ),
+        part(
+            "director",
+            vec![PortDecl::new("in", &[ce::USER_MESSAGE])],
+            vec![PortDecl::new("out", &[ce::OUTPUT_REPLY])],
+        ),
+    ]
+    .into_iter()
+    .map(|manifest| (manifest.name.clone(), manifest))
+    .collect();
+    let mut factories: HashMap<String, Factory> = HashMap::new();
+    factories.insert("ui".into(), Box::new(|_| Box::new(Quiet)));
+    let played = Arc::clone(&actor);
+    factories.insert(
+        "director".into(),
+        Box::new(move |_| {
+            Box::new(Director {
+                actor: Arc::clone(&played),
+                given_up: given_up.clone(),
+            })
+        }),
+    );
+    let world = StreamDriver::spawn(
+        Kernel::start(
+            &AssemblyManifest {
+                instances: ["ui", "director"]
+                    .map(|name| (name.into(), ComponentInstance::new(name, None)))
+                    .into(),
+                wires: vec![Wire::new("ui.user", "director.in")],
+            },
+            &registry,
+            &mut factories,
+            KernelOptions::default(),
+        )
+        .unwrap(),
+    );
+    let (events, acting) = (world.subscribe(), actor.subscribe());
+    say(&world, "enter").unwrap();
+    loop {
+        if let DriverEvent::Appended(event) = events.recv_timeout(LONG).unwrap() {
+            if event.event_type == ce::OUTPUT_REPLY {
+                assert_eq!(event.payload["text"], "enter");
+                break;
+            }
+        }
+    }
+    // The actor would hold for ever. Stopping the world reaches the director,
+    // which interrupts the actor and leaves it usable.
+    say(&world, "hold").unwrap();
+    until_holding(&acting);
+    let after = actor.reader().snapshot_end();
+    world.stop().unwrap();
+    assert!(gave_up.recv_timeout(LONG).unwrap());
+    assert_eq!(actor.ended(), None);
+    let end = actor.wait_turn(after, LONG).unwrap();
+    say(&actor, "again").unwrap();
+    assert_eq!(
+        text(&actor.wait_turn(end.event.seq, LONG).unwrap()),
+        "again"
+    );
 }
 
 #[test]
@@ -379,7 +659,10 @@ fn stopping_settles_work_in_progress_and_returns_the_ledger() {
     let end = again.wait_turn(before, LONG).unwrap();
     drop(again.stop().unwrap());
     let reopened = spawn_with(None, on_disk(&ledger));
-    assert_eq!(reopened.wait_turn(0, Duration::ZERO).unwrap().id, end.id);
+    assert_eq!(
+        reopened.wait_turn(0, Duration::ZERO).unwrap().event.id,
+        end.event.id
+    );
 }
 
 #[test]
@@ -438,7 +721,10 @@ fn an_accepted_event_is_recorded_even_if_a_stop_comes_right_after() {
         let driver = Arc::new(spawn());
         let talking = {
             let driver = Arc::clone(&driver);
-            std::thread::spawn(move || (0..).take_while(|_| say(&driver, "x").is_ok()).count())
+            std::thread::spawn(move || {
+                // Well below what one run may dispatch.
+                (0..500).take_while(|_| say(&driver, "x").is_ok()).count()
+            })
         };
         std::thread::yield_now();
         let log = driver.stop().unwrap();
@@ -475,7 +761,7 @@ fn a_failed_ledger_write_ends_one_stream_and_tells_everyone() {
     let events = broken.subscribe();
     break_ledger(&broken_at);
     say(&broken, "lost").unwrap();
-    let Err(DriverError::Ended(why)) = broken.wait_turn(end.seq, LONG) else {
+    let Err(DriverError::Ended(why)) = broken.wait_turn(end.event.seq, LONG) else {
         panic!("the turn cannot have ended");
     };
     let DriverEnd::LedgerFailed(problem) = &why else {
@@ -498,12 +784,12 @@ fn a_failed_ledger_write_ends_one_stream_and_tells_everyone() {
         assert!(matches!(&told[0], DriverEvent::Ended(end) if *end == why));
     }
     // What was recorded can still be read, and the ledger comes back.
-    assert_eq!(reply(&broken, &end)["text"], "one");
+    assert_eq!(text(&end), "one");
     assert!(broken.stop().unwrap().write_failure().is_some());
 
     say(&healthy, "two").unwrap();
     let end = healthy.wait_turn(0, LONG).unwrap();
-    assert_eq!(reply(&healthy, &end)["text"], "two");
+    assert_eq!(text(&end), "two");
 }
 
 #[test]

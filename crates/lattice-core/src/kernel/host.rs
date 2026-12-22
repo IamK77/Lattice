@@ -1188,6 +1188,12 @@ impl Kernel {
         }
     }
 
+    /// The components still running, by instance. Unlike the assembly, this
+    /// leaves out those that crashed or failed.
+    pub(crate) fn live_manifests(&self) -> &HashMap<String, ComponentManifest> {
+        &self.manifests
+    }
+
     /// Whether a host stop has been accepted; no new work may be dispatched.
     pub fn is_stopping(&self) -> bool {
         self.stopping.is_some()

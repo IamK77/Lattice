@@ -38,7 +38,9 @@ pub use kernel::host::{
 };
 pub use kernel::inspect::{inspect_assembly, InspectionIssue};
 pub use kernel::log::{AuditViolation, Checkpoint, EventLog, LogReader, Nearby, Redactor};
-pub use kernel::stream_driver::{DriverEnd, DriverError, DriverEvent, StreamDriver};
+pub use kernel::stream_driver::{
+    DriverEnd, DriverError, DriverEvent, StreamDriver, TurnEnd, TurnOutcome,
+};
 pub use tokio_util::sync::CancellationToken;
 
 // Inside the crate these are used by their short names; outside, they are

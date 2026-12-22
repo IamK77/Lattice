@@ -336,7 +336,18 @@ fn stream_driver() {
     let _: fn(&StreamDriver, &str, &str, EventDraft) -> Result<(), DriverError> =
         StreamDriver::inject;
     let _: Result<(), DriverError> = driver.interrupt("ui", "interrupt");
-    let _: Result<EventEnvelope, DriverError> = driver.wait_turn(0, Duration::ZERO);
+    let read = |turn: TurnEnd| {
+        let _: (EventEnvelope, Option<EventEnvelope>) = (turn.event, turn.reply);
+        match turn.outcome {
+            TurnOutcome::Completed
+            | TurnOutcome::Unfinished
+            | TurnOutcome::Interrupted
+            | TurnOutcome::Failed
+            | TurnOutcome::Unanswered => {}
+            _ => {}
+        }
+    };
+    let _: Result<(), DriverError> = driver.wait_turn(0, Duration::ZERO).map(read);
     driver.request_stop();
     let _: Result<EventLog, DriverError> = driver.stop();
     for event in events {
@@ -350,7 +361,9 @@ fn stream_driver() {
         }
     }
     let describe = |error: DriverError| match error {
-        DriverError::Ended(DriverEnd::LedgerFailed(why)) | DriverError::Unreadable(why) => why,
+        DriverError::Ended(DriverEnd::LedgerFailed(why))
+        | DriverError::Unreadable(why)
+        | DriverError::LoopFailed(why) => why,
         DriverError::Ended(DriverEnd::Stopped | DriverEnd::Crashed) | DriverError::TimedOut => {
             String::new()
         }
