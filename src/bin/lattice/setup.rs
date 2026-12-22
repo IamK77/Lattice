@@ -1,6 +1,10 @@
 //! Frontend-owned bootstrap: ordinary prompts before any conversation or TUI.
 use lattice::{
-    models::{self, catalog::Snapshot, Entry},
+    models::{
+        self,
+        catalog::{self, Snapshot},
+        Entry,
+    },
     preset::PresetConfig,
 };
 use serde_json::{json, Value};
@@ -233,28 +237,13 @@ fn ready(cfg: &PresetConfig) -> bool {
             )
             .is_ok())
 }
+/// Setup connects to a service, so offline scripts are not a choice here;
+/// everything else is the catalog's own rule.
 fn validate_target(spec: &Value) -> std::result::Result<(), String> {
-    let field = |key| spec.get(key).and_then(Value::as_str).unwrap_or("");
-    if !["openai", "anthropic", "responses", "interactions"].contains(&field("adapter")) {
+    if spec["adapter"] == "scripted" {
         return Err("choose a supported API protocol".into());
     }
-    if field("model").trim().is_empty() || field("model").chars().any(char::is_control) {
-        return Err("enter a nonempty model identifier without control characters".into());
-    }
-    let url = reqwest::Url::parse(field("baseUrl"))
-        .map_err(|_| "enter an absolute HTTP(S) base URL".to_string())?;
-    if !matches!(url.scheme(), "http" | "https")
-        || url.host_str().is_none()
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.query().is_some()
-        || url.fragment().is_some()
-    {
-        return Err(
-            "use an HTTP(S) base URL without embedded credentials, query or fragment".into(),
-        );
-    }
-    Ok(())
+    catalog::validate_target(spec)
 }
 fn target(cfg: &PresetConfig) -> Value {
     let mut spec = json!({"adapter":cfg.adapter,"model":cfg.model,"baseUrl":cfg.base_url});

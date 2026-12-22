@@ -260,7 +260,8 @@ pub fn remove_from(path: &std::path::Path, id: &str) -> Result<(), String> {
 ///
 /// Refuses to overwrite: a name already in use is a different act — that is
 /// editing an entry, and doing it silently under the word "add" would discard
-/// the key the old one held.
+/// the key the old one held. Refuses an entry that could not be used, by
+/// [`catalog::validate_entry`].
 pub fn add(id: &str, spec: Value) -> Result<(), String> {
     add_to(&catalog_path()?, id, spec)
 }
@@ -383,15 +384,7 @@ pub(crate) fn merge(document: &Value, here: &str) -> (Vec<Entry>, Vec<String>) {
         };
         // A misspelled adapter would otherwise fall through to the OpenAI
         // dialect silently and talk the wrong wire format at the endpoint.
-        if ![
-            "openai",
-            "anthropic",
-            "responses",
-            "interactions",
-            "scripted",
-        ]
-        .contains(&adapter)
-        {
+        if !catalog::ADAPTERS.contains(&adapter) {
             said.push(format!(
                 "{here}: model \"{id}\" skipped — no adapter called \"{adapter}\" \
                  (known: openai, anthropic, responses, interactions, scripted)"
@@ -617,8 +610,14 @@ mod tests {
         let path = dir.path().join("models.json");
         let original = b"{\"models\":\xff}";
         std::fs::write(&path, original).unwrap();
-        assert!(add_to(&path, "new", json!({"apiKeyEnv": "TEST_KEY"})).is_err());
+        assert!(add_to(&path, "new", usable()).is_err());
         assert_eq!(std::fs::read(path).unwrap(), original);
+    }
+
+    /// Complete, so that a refusal is about the file or the name, not this.
+    fn usable() -> Value {
+        json!({"adapter": "openai", "model": "m",
+               "baseUrl": "https://x.invalid", "apiKeyEnv": "TEST_KEY"})
     }
 
     fn entry(id: &str, model: &str) -> Entry {
@@ -690,7 +689,7 @@ mod tests {
         let before = std::fs::read_to_string(&path).unwrap();
 
         assert!(remove_from(&path, "a").is_err());
-        assert!(add_to(&path, "b", json!({"adapter": "openai", "model": "m"})).is_err());
+        assert!(add_to(&path, "b", usable()).is_err());
         assert_eq!(
             std::fs::read_to_string(&path).unwrap(),
             before,
@@ -731,7 +730,7 @@ mod tests {
         // the schema asks for is checked here rather than at the next start
         for bad in ["", "Mine", "has space", "-leading"] {
             assert!(
-                add_to(&path, bad, json!({"adapter": "openai", "model": "m"})).is_err(),
+                add_to(&path, bad, usable()).is_err(),
                 "{bad:?} should not be accepted as a short name"
             );
         }
