@@ -273,3 +273,120 @@ fn a_host_opens_branches_of_its_streams() {
         "{refused}"
     );
 }
+
+/// Asks what a tool in its own process can find in the history of its stream.
+struct Searcher(Kernel);
+impl Searcher {
+    fn open(place: &Place, stream: &str) -> Self {
+        let example = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../examples/components/recall.py"
+        );
+        let driver = ComponentManifest {
+            name: "driver".into(),
+            version: "0".into(),
+            entry: "builtin:driver".into(),
+            outputs: vec![
+                PortDecl::new("user", &[ce::USER_MESSAGE]),
+                PortDecl::new("out", &[ce::TOOL_EXEC_STARTED]),
+            ],
+            ..Default::default()
+        };
+        let recall = ComponentManifest {
+            name: "recall".into(),
+            version: "0".into(),
+            runtime: RuntimeKind::Process,
+            entry: format!("python3 {example}"),
+            bridge_features: vec!["history.read".into()],
+            inputs: vec![PortDecl::new("execute", &[ce::TOOL_EXEC_STARTED])],
+            outputs: vec![PortDecl::new("outcome", &[ce::TOOL_EXEC_COMPLETED])],
+            tools: vec![json!({"name": "Recall"})],
+            ..Default::default()
+        };
+        let assembly = AssemblyManifest {
+            instances: ["driver", "recall"]
+                .map(|name| (name.to_string(), ComponentInstance::new(name, None)))
+                .into(),
+            wires: vec![Wire::new("driver.out", "recall.execute")],
+        };
+        let registry = [driver, recall]
+            .map(|part| (part.name.clone(), part))
+            .into();
+        let mut factories: HashMap<String, Factory> = HashMap::new();
+        factories.insert("driver".into(), Box::new(|_| Box::new(Quiet)));
+        let options = KernelOptions {
+            stream: Some(stream.into()),
+            log_file: Some(place.at(stream)),
+            ..Default::default()
+        };
+        Self(Kernel::start(&assembly, &registry, &mut factories, options).unwrap())
+    }
+
+    fn emit(&mut self, port: &str, kind: &str, payload: serde_json::Value) {
+        let draft = EventDraft::new(kind, &[], payload);
+        self.0.injector("driver").emit(port, draft);
+        self.0.run_until_quiescent().unwrap();
+    }
+
+    fn say(&mut self, text: &str) {
+        self.emit("user", ce::USER_MESSAGE, json!({"text": text}));
+    }
+
+    /// The messages that contain this, newest first.
+    fn find(&mut self, query: &str) -> Vec<String> {
+        let arguments = json!({"query": query, "limit": 1000});
+        let call = json!({"call": "c", "tool": "Recall", "arguments": arguments});
+        self.emit("out", ce::TOOL_EXEC_STARTED, call);
+        let log = self.0.log();
+        let answer = log.scan_back(|event, _| {
+            let answers = event.event_type == ce::TOOL_EXEC_COMPLETED;
+            Ok(answers.then(|| event.payload.clone()))
+        });
+        let answer = answer.unwrap().unwrap();
+        assert_eq!(answer["status"], "ok", "{answer}");
+        let found = answer["result"].as_array().unwrap().iter();
+        found
+            .map(|hit| hit["text"].as_str().unwrap().into())
+            .collect()
+    }
+}
+
+#[test]
+fn a_component_in_its_own_process_reads_the_history_of_its_branch() {
+    let place = Place(tempfile::tempdir().unwrap());
+    let mut main = Searcher::open(&place, "main");
+    // More than one page of it is shared.
+    for number in 0..70 {
+        main.say(&format!("shared {number}"));
+    }
+    let through = main.0.log().len() as u64;
+    let mut wanted: Vec<String> = (0..70)
+        .rev()
+        .map(|number| format!("shared {number}"))
+        .collect();
+    for name in ["a", "b"] {
+        EventLog::fork(&place.at("main"), through, &place.at(name), name).unwrap();
+    }
+    main.say("later in main");
+    let mut a = Searcher::open(&place, "a");
+    let mut b = Searcher::open(&place, "b");
+    a.say("later in a");
+    b.say("later in b");
+    for (name, branch) in [("a", &mut a), ("b", &mut b), ("main", &mut main)] {
+        assert_eq!(branch.find("later"), [format!("later in {name}")]);
+        assert_eq!(branch.find("shared"), wanted);
+    }
+    // The same for a branch of a branch, and after opening it again.
+    a.0.shutdown();
+    let end = EventLog::open(vec![], "a", Some(place.at("a")))
+        .unwrap()
+        .len() as u64;
+    EventLog::fork(&place.at("a"), end, &place.at("deeper"), "deeper").unwrap();
+    wanted.insert(0, "later in a".into());
+    for _ in 0..2 {
+        let mut deeper = Searcher::open(&place, "deeper");
+        assert_eq!(deeper.find("later"), ["later in a"]);
+        assert_eq!(deeper.find(""), wanted);
+        deeper.0.shutdown();
+    }
+}
