@@ -1,5 +1,5 @@
-//! Conversations with models that are particular about thinking: they tie it
-//! to what came before it, and want it signed.
+//! Conversations with models that are particular about thinking: most tie it
+//! to what came before it, some always think, and all want it signed.
 //!
 //! The endpoint is the documentation played locally, see [`claude_api`]. The
 //! loop, the context gate and the adapter are the real ones, so each test makes
@@ -326,9 +326,9 @@ fn summarizing(condenser_thinking: Value) -> Setup<'static> {
 
 /// The call that writes the summary sends old turns under other instructions
 /// and without tools; the turns kept after it then follow a summary.
-fn check_summary(condenser_thinking: Value) -> (Api, Chat) {
+fn check_summary(endpoint: Endpoint, condenser_thinking: Value) -> (Api, Chat) {
     let api = Api::start(
-        Endpoint::Direct,
+        endpoint,
         vec![
             calls("a", "look"),
             calls("b", "look"),
@@ -348,7 +348,7 @@ fn check_summary(condenser_thinking: Value) -> (Api, Chat) {
 
 #[test]
 fn a_summary_written_with_thinking_off() {
-    let (api, chat) = check_summary(json!(false));
+    let (api, chat) = check_summary(Endpoint::Direct, json!(false));
     // The setting is not allowed with thinking off, so the thinking is left
     // out instead, and only the thinking.
     let seen = api.seen("condense");
@@ -371,7 +371,7 @@ fn a_summary_written_with_thinking_off() {
 
 #[test]
 fn a_summary_written_with_thinking_on() {
-    let (api, _) = check_summary(Value::Null);
+    let (api, _) = check_summary(Endpoint::Direct, Value::Null);
     let seen = api.seen("condense");
     assert_eq!(seen.len(), 2);
     assert_eq!(seen[1].setting(), "drop_block");
@@ -500,6 +500,62 @@ fn a_side_conversation_whose_parent_moved_on() {
     assert_recovered(&api);
 }
 
+// --------------------------------------------- a model that always thinks
+
+#[test]
+fn a_summary_from_a_model_that_always_thinks() {
+    for endpoint in [Endpoint::AlwaysThinks, Endpoint::BetweenTools] {
+        let (api, chat) = check_summary(endpoint, json!(false));
+        let seen = api.seen("condense");
+        // Thinking off, then as recorded, then without what no longer matches.
+        assert_eq!(seen.len(), 3);
+        assert_eq!(seen[0].body["thinking"], json!({"type": "disabled"}));
+        for request in &seen[1..] {
+            assert_eq!(request.body["output_config"], json!({"effort": "low"}));
+            // 1024 tokens would be gone before the summary begins.
+            assert!(request.body["max_tokens"].as_u64().unwrap() > 4096);
+        }
+        assert!(seen[1].body.get("thinking").is_none());
+        assert_eq!(seen[2].setting(), "drop_block");
+        assert_eq!(chat.notes().len(), 1, "{:?}", chat.notes());
+    }
+}
+
+#[test]
+fn thinking_turned_off_for_a_model_that_always_thinks() {
+    let api = Api::start(
+        Endpoint::AlwaysThinks,
+        vec![says("one"), says("two"), says("three"), says("four")],
+        vec![],
+    );
+    let mut chat = start(&api, Setup::default());
+    chat.say("first");
+    chat.dial(effort(json!(false)));
+    assert_eq!(chat.say("second")["text"], "two");
+    assert_eq!(chat.say("third")["text"], "three");
+    assert_eq!(chat.notes().len(), 1, "said once: {:?}", chat.notes());
+    assert!(chat.notes()[0].contains("cannot turn thinking off"));
+    // Another level is that level, not what replaced `off`.
+    chat.dial(effort(json!("max")));
+    assert_eq!(chat.say("fourth")["text"], "four");
+    let seen = api.seen("main");
+    let efforts: Vec<_> = seen
+        .iter()
+        .map(|s| &s.body["output_config"]["effort"])
+        .collect();
+    assert_eq!(
+        efforts,
+        [
+            &json!("high"),
+            &Value::Null,
+            &json!("low"),
+            &json!("low"),
+            &json!("max")
+        ]
+    );
+    assert_eq!(api.refused("main"), 1);
+}
+
 // --------------------------------------------- thinking without a signature
 
 #[test]
@@ -579,7 +635,7 @@ fn thinking_recorded_without_a_signature() {
     chat.say("look");
     drop(chat);
     let api = Api::start(
-        Endpoint::Direct,
+        Endpoint::AlwaysThinks,
         vec![calls("b", "look"), says("two looks")],
         vec![],
     );

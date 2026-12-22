@@ -5,7 +5,9 @@
 //! changed
 //! (<https://platform.claude.com/docs/en/build-with-claude/preserved-thinking/prefix-checks>).
 //! It takes no thinking block without a signature, and thinking takes its share
-//! of the output limit.
+//! of the output limit. Which models can turn thinking off, and what the others
+//! answer, is in
+//! <https://platform.claude.com/docs/en/build-with-claude/thinking/turn-off/troubleshooting>.
 //!
 //! It is not evidence of what the real endpoint does beyond what is written
 //! there.
@@ -21,6 +23,8 @@ use sha2::{Digest, Sha256};
 
 const BETA: &str = "thinking-binding-controls-2026-08-01";
 pub const BOUND: &str = "Invalid `signature` in `thinking` block. The block is bound to a different conversation. Remove the block, or set `thinking.block_binding.prefix_mismatch_behavior` to \"drop_block\".";
+const ALWAYS_THINKS: &str = "\"thinking.type.disabled\" is not supported for this model. Use \"thinking.type.adaptive\" and to minimize thinking, set \"output_config.effort\" to \"low\".";
+const BETWEEN_TOOLS: &str = "To turn thinking off on this model, send \"thinking\": {\"type\": \"between_tools\"} instead of {\"type\": \"disabled\"}. The model does not think before responding. The short updates it writes between tool calls come back as thinking blocks.";
 /// What a reply spends on thinking, out of its output limit.
 const THOUGHT: u64 = 1024;
 pub const SUMMARY: &str = "Done: looked twice\nState: idle\nOpen: none\nFacts: none";
@@ -30,6 +34,10 @@ pub enum Endpoint {
     /// The API itself, or a gateway that forwards everything, with a model
     /// that can turn thinking off: Claude Haiku 5.5.
     Direct,
+    /// The same with a model that always thinks, such as Claude Opus 5.6.
+    AlwaysThinks,
+    /// The same with Claude Sonnet 5.5, which has another word for `disabled`.
+    BetweenTools,
     /// Not Claude: takes `disabled`, checks and sends no signature, and needs
     /// a thinking block in front of every tool call, as DeepSeek did when it
     /// was measured on 2026-07-31.
@@ -261,6 +269,13 @@ fn judge(endpoint: Endpoint, request: &mut Seen) -> Result<(), (u16, String)> {
             Some(at) => refuse(format!("messages.{at}: thinking must be passed back")),
             None => Ok(()),
         };
+    }
+    if request.body["thinking"]["type"] == "disabled" {
+        match endpoint {
+            Endpoint::AlwaysThinks => return refuse(ALWAYS_THINKS.into()),
+            Endpoint::BetweenTools => return refuse(BETWEEN_TOOLS.into()),
+            _ => {}
+        }
     }
     let header =
         request.header && !matches!(endpoint, Endpoint::LosesHeader | Endpoint::LosesSetting);
