@@ -112,26 +112,22 @@ fn ends_with_an_answer(segment: &[String], log: &crate::LogReader) -> Result<boo
         let Some(event) = log.get(id).map_err(|e| e.to_string())? else {
             continue;
         };
-        let calls = event.payload["toolCalls"].as_array();
+        let has = |field: &str| {
+            event.payload[field]
+                .as_array()
+                .is_some_and(|a| !a.is_empty())
+        };
         match event.event_type.as_str() {
             // The results come behind it
-            ce::MODEL_CALL_COMPLETED if calls.is_some_and(|calls| !calls.is_empty()) => {
-                return Ok(false)
-            }
+            ce::MODEL_CALL_COMPLETED if has("toolCalls") => return Ok(false),
             ce::MODEL_CALL_COMPLETED => {
-                if event.payload["text"]
-                    .as_str()
-                    .is_some_and(|text| !text.is_empty())
-                {
+                let text = event.payload["text"].as_str().unwrap_or_default();
+                if !text.is_empty() || has("reasoning") {
                     return Ok(true);
                 }
             }
-            ce::INTERRUPTED => {
-                let part = json!({"event": id});
-                if crate::components::model_common::answered_call(&part, log)?.is_some() {
-                    return Ok(false);
-                }
-            }
+            // Shown behind the reply that made the call, however late it came
+            ce::TOOL_EXEC_COMPLETED | ce::INTERRUPTED => {}
             _ => return Ok(false),
         }
     }

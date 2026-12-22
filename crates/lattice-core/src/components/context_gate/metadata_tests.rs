@@ -200,6 +200,18 @@ fn material_ends_with_an_answer_only_if_its_last_message_is_one() {
         &[&run.id],
         json!({"by":"fixture"}),
     );
+    let late = append(
+        &mut log,
+        ce::TOOL_EXEC_COMPLETED,
+        &[&run.id],
+        json!({"call":"a","status":"ok","result":"seen"}),
+    );
+    let only_thought = append(
+        &mut log,
+        completed,
+        &[],
+        json!({"status":"cancelled","reasoning":[{"kind":"text","text":"hm"}]}),
+    );
     for (segment, expected) in [
         (vec![&asked, &answer], true),
         // Neither of the two leaves a message.
@@ -207,6 +219,9 @@ fn material_ends_with_an_answer_only_if_its_last_message_is_one() {
         (vec![&answer, &asked], false),
         (vec![&asked, &silent], false),
         (vec![&asked, &calling, &cut_off], false),
+        // The tool reported after all, when the model had already gone on.
+        (vec![&asked, &calling, &cut_off, &answer, &late], true),
+        (vec![&asked, &only_thought], true),
         (vec![], false),
     ] {
         let ids: Vec<_> = segment.iter().map(|event| event.id.clone()).collect();
