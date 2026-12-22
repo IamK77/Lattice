@@ -1,0 +1,5 @@
+{"readResult":{"req":1,"event":{"v":1,"id":"ev_2_0a1b2c3d","seq":2,"stream":"fixture","time":"2026-12-21T08:00:02Z","type":"core.tool.exec_started","source":"driver","causes":[],"payload":{"call":"c1","tool":"echo","arguments":{"text":"hello"}}}}}
+{"readResult":{"req":2,"event":null}}
+{"readResult":{"req":3,"events":[{"v":1,"id":"ev_2_0a1b2c3d","seq":2,"stream":"fixture","time":"2026-12-21T08:00:02Z","type":"core.tool.exec_started","source":"driver","causes":[],"payload":{"call":"c1","tool":"echo","arguments":{"text":"hello"}}}]}}
+{"readResult":{"req":4,"events":[]}}
+{"readResult":{"req":5,"error":{"code":"history.unknown_stream","message":"this component may not observe a stream \"not mine\""}}}

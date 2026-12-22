@@ -18,6 +18,7 @@ fn seat(entry: &str) -> BridgeSeat {
         env_deny: vec![],
         ledger_closed: Arc::default(),
         overheard: None,
+        history: None,
     }
 }
 
@@ -174,7 +175,7 @@ fn cleanup_terminates_a_live_child_with_either_bridge_pipe_closed() {
         });
         let (_processed, processed) = mpsc::channel();
         let bridge = BridgeChild {
-            stdin: Some(stdin),
+            input: input::Input::new(stdin),
             processed,
             reader,
             child,
@@ -248,4 +249,45 @@ open(sys.argv[1], "w").close()
     messages.recv_timeout(Duration::from_secs(10)).unwrap();
     child.stop("fixture", &Mutex::default());
     assert!(marker.exists());
+}
+
+/// Asks for far more than the pipe holds and never looks at the answers.
+#[test]
+fn a_child_that_does_not_read_its_answers_can_still_be_stopped() {
+    let directory = tempfile::tempdir().unwrap();
+    let entry = script(
+        directory.path(),
+        r#"
+import time
+for number in range(100):
+    print('{"read": {"req": 1, "op": "page"}}', flush=True)
+time.sleep(600)
+"#,
+    );
+    let mut log = EventLog::in_memory(crate::contracts::core_events::core_event_decls(), "test");
+    let said = json!({"text": "x".repeat(100_000)});
+    log.append(EventDraft::new("core.input.user_message", &[], said), "ui")
+        .unwrap();
+    let mut seat = seat(&entry);
+    seat.history = Some(history::History::new(log.reader(), Arc::default()));
+    let (central, _messages) = mpsc::channel();
+    let (wake, _wakes) = mpsc::channel();
+    let child = materialise(&seat, &central, &wake).unwrap();
+    let pid = child.pid;
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while !child.input.is_stuck() {
+        assert!(std::time::Instant::now() < deadline, "it never got stuck");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let (done, stopped) = mpsc::channel();
+    std::thread::spawn(move || {
+        child.stop("fixture", &Mutex::default());
+        let _ = done.send(());
+    });
+    let stopped = stopped.recv_timeout(Duration::from_secs(10)).is_ok();
+    if !stopped {
+        kill_group(pid);
+    }
+    assert!(stopped);
+    assert_reaped(pid);
 }
