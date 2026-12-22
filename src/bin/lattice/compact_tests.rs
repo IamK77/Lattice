@@ -44,7 +44,9 @@ fn compact_command_is_control_input_not_a_chat_turn_or_model_change() {
     assert_eq!(ui.flash.as_deref(), Some("no session to compact"));
     assert!(!run_slash(&mut ui, "/compact extra", Some(&session)));
     assert_eq!(ui.flash.as_deref(), Some("usage: /compact (no arguments)"));
+    ui.flash = None;
     assert!(!run_slash(&mut ui, "/compact", Some(&session)));
+    assert_eq!(ui.flash, None, "the activity line answers it");
     assert!(!ui.busy());
     assert_eq!(ui.entry_count(), 0);
     let event = received
@@ -322,6 +324,17 @@ impl Talk {
             .to_string()
     }
 
+    /// What the receipt above the input says, taken as a key press takes it.
+    fn receipt(&mut self) -> Option<String> {
+        let said = self.ui.flash.clone();
+        if let Some(said) = &said {
+            let frame = self.frame(60, 24);
+            assert!(frame.rows.contains(&format!("{:<60}", format!("  {said}"))));
+        }
+        self.ui.flash = None;
+        said
+    }
+
     fn press(&mut self, session: &Session, code: KeyCode) {
         let key = ratatui::crossterm::event::KeyEvent::from(code);
         assert!(!on_key(&mut self.ui, Some(session), key, &Hit::default()));
@@ -501,6 +514,61 @@ fn a_message_held_back_by_compaction_is_stopped_and_not_interrupted() {
         talk.answer(&ask, 144_281);
         assert!(talk.activity().starts_with("Done ("));
     }
+}
+
+#[test]
+fn every_end_of_a_compaction_is_said_once() {
+    let mut talk = Talk::new("claude-sonnet-5");
+    let failed = format!("Compaction failed: {REASON}");
+
+    // By hand: it fails, is refused, is cancelled, and works.
+    let call = talk.compact(None);
+    assert_eq!(talk.receipt(), None, "the activity line says it is running");
+    talk.fail(&call, REFUSAL);
+    assert_eq!(talk.receipt().as_ref(), Some(&failed));
+    let call = talk.compact(None);
+    let answer = json!({"status":"ok","text":"no summary"});
+    talk.end_compaction(&call, "suspend", answer, "the summary was not usable");
+    let unusable = "Compaction failed: the summary was not usable";
+    assert_eq!(talk.receipt().as_deref(), Some(unusable));
+    let call = talk.compact(None);
+    let cancelled = json!({"status":"cancelled"});
+    talk.end_compaction(&call, "compact_skipped", cancelled, "Compaction cancelled");
+    assert_eq!(talk.receipt().as_deref(), Some("Compaction cancelled"));
+    let call = talk.compact(None);
+    talk.adopt(&call);
+    let compacted = "Compacted. Send a message to continue.";
+    assert_eq!(talk.receipt().as_deref(), Some(compacted));
+
+    // A turn that waited for the summary goes on; there is nothing to do.
+    let ask = talk.ask();
+    let call = talk.compact(Some(&ask));
+    talk.adopt(&call);
+    assert_eq!(talk.receipt(), None);
+    talk.answer(&ask, 144_281);
+
+    // Held back: why, then and for every message until it works.
+    let ask = talk.ask();
+    let call = talk.compact(Some(&ask));
+    talk.fail(&call, REFUSAL);
+    talk.refuse(&ask, Some("failed"));
+    assert_eq!(talk.receipt().as_ref(), Some(&failed));
+    let ask = talk.ask();
+    talk.refuse(&ask, Some("failed"));
+    assert_eq!(talk.receipt().as_ref(), Some(&failed));
+    // An old failure is not the reason another attempt came to nothing.
+    let ask = talk.ask();
+    talk.refuse(&ask, Some("ended"));
+    let ended = "Compaction ended without a summary";
+    assert_eq!(talk.receipt().as_deref(), Some(ended));
+    let ask = talk.ask();
+    talk.refuse(&ask, Some("too_few"));
+    let too_few = "Too few older messages to compact";
+    assert_eq!(talk.receipt().as_deref(), Some(too_few));
+    // An older ledger does not say, and neither does the screen.
+    let ask = talk.ask();
+    talk.refuse(&ask, None);
+    assert_eq!(talk.receipt(), None);
 }
 
 #[test]

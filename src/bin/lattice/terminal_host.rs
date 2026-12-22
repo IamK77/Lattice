@@ -777,10 +777,38 @@ impl Ui {
         }
         self.turn_clock
             .observe(&self.domain.turn_summary, event, std::time::Instant::now());
-        if event.event_type == lattice::components::context_gate::DECISION
-            && event.payload["action"] == "compact_skipped"
-        {
-            self.flash = event.reason.clone();
+        self.note_compaction(event);
+    }
+
+    /// Say once what became of a compaction. What still holds afterwards is in
+    /// the status bar and the context panel.
+    fn note_compaction(&mut self, event: &lattice::EventEnvelope) {
+        use lattice::components::context_gate::{DECISION, SUMMARY};
+        let failed = || {
+            let failure = self.domain.compaction.as_ref()?.failure.as_ref()?;
+            let reason = view::error_text(&failure.message);
+            Some(format!("Compaction failed: {reason}"))
+        };
+        let payload = &event.payload;
+        let note = match event.event_type.as_str() {
+            DECISION if payload["action"] == "compact_skipped" => event.reason.clone(),
+            DECISION if payload["action"] == "suspend" => failed(),
+            core_events::INTERRUPTED if payload["by"] == "context" => {
+                match payload["cause"].as_str() {
+                    None => None,
+                    Some("failed") => failed(),
+                    Some("too_few") => Some("Too few older messages to compact".to_string()),
+                    Some(_) => Some("Compaction ended without a summary".to_string()),
+                }
+            }
+            // A turn that waited for the summary goes on by itself.
+            SUMMARY if !self.domain.turns.busy() => {
+                Some("Compacted. Send a message to continue.".to_string())
+            }
+            _ => None,
+        };
+        if note.is_some() {
+            self.flash = note;
         }
     }
 
@@ -1070,7 +1098,6 @@ fn run_slash(ui: &mut Ui, line: &str, session: Option<&Session>) -> bool {
         Intent::Compact => match session {
             Some(session) => {
                 session.request_compaction();
-                ack(ui, "Compaction requested — see /context for status");
             }
             None => ack(ui, "no session to compact"),
         },
