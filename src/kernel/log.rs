@@ -709,20 +709,13 @@ impl EventLog {
         }
     }
 
-    /// Move this payload's documents out to files, leaving references.
-    ///
-    /// Which fields are documents is declared with the event type — the log
-    /// knows nothing about what `system` or `result` mean. Only fields past
-    /// the threshold move; small ones stay where a reader expects them.
+    /// Move this payload's documents out to files, leaving references (see
+    /// [`move_documents`]).
     ///
     /// A ledger with no file does nothing here. A document is a file someone
     /// opens, and an in-memory ledger has nowhere to put one — so the shapes
     /// differ between a stored ledger and a transient one, which is right:
     /// this is a storage decision, not a change to what an event means.
-    ///
-    /// A write that fails leaves the field inline. The ledger is the audit
-    /// record and losing content to a full disk would be worse than a long
-    /// line; the only thing at stake here is how pleasant it is to read.
     fn extract_documents(&mut self, payload: &mut Value, fields: &[String], seq: u64) {
         if let Some(documents) = &mut self.documents {
             move_documents(payload, fields, seq, documents);

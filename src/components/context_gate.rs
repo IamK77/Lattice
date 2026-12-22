@@ -373,8 +373,7 @@ pub struct ContextGate {
     system_supplement: Option<String>,
     /// The thinking setting a person turned mid-conversation, stamped onto
     /// every ask from then on. `None` until someone turns it — the adapter's
-    /// own config is what runs until then, so a session nobody touches
-    /// behaves exactly as it did before this port existed.
+    /// own config is what runs until then.
     thinking: Option<Value>,
     /// Which model this prompt is being assembled for — substituted into
     /// `{model}` wherever the base text mentions it. Follows the model when it
@@ -484,10 +483,9 @@ impl ContextGate {
     /// memory — a restarted gate must not double-condense.
     ///
     /// "On its way" means no ending yet, and an interruption is an ending as
-    /// much as a completion is. Counting only completions made one interrupted
-    /// condensation — a restart mid-condense, a condense model that died —
-    /// look permanently in flight, and semantic condensation for that stream
-    /// never ran again, in this process or any later one.
+    /// much as a completion is: counting only completions would leave one
+    /// interrupted condensation in flight forever and stop semantic
+    /// condensation for that stream.
     fn condense_in_flight(&self, log: &crate::LogReader) -> Result<bool, String> {
         if self.submission.is_some() {
             return Ok(true);
@@ -500,13 +498,7 @@ impl ContextGate {
     /// restart. Only an adopted summary or an explicit model change clears it.
     /// Cancellation and late answers from an old configuration do not clear it.
     fn condensation_paused(&self, log: &crate::LogReader) -> Result<bool, String> {
-        let Some(id) = self.observation(log, |state| state.condense_failure.clone())? else {
-            return Ok(false);
-        };
-        log.get(&id)
-            .map_err(|error| format!("reading {id}: {error}"))?
-            .ok_or_else(|| format!("indexed compaction failure {id} missing"))?;
-        Ok(true)
+        self.observation(log, |state| state.condense_failure.is_some())
     }
 
     /// The cached-input count of the last MAIN call (side-channel

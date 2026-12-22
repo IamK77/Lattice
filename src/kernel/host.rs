@@ -360,7 +360,6 @@ enum Message {
         port: String,
         draft: EventDraft,
     },
-    /// A component finished handling one delivered event
     /// A delivery finished. The EVENT is named because a component may be
     /// handling several at once, and then "the one at the front" is not an
     /// answer to which finished.
@@ -439,19 +438,15 @@ type NoticeHandler = Box<dyn FnMut(&str, &Value) + Send>;
 
 /// The kernel as a runnable whole: executes the assembly (duty #2), keeps the
 /// log (duty #1), delivers events along the wires (duty #3) and hosts
-/// in-process components (the in-process part of duty #4).
+/// components, in process or as child processes (duty #4).
 ///
 /// Execution model: mailbox concurrency. Every component instance runs on its
 /// own thread with a FIFO mailbox; the dispatcher (running inside
 /// `run_until_quiescent` on the caller's thread) validates, records, routes,
-/// and keeps the clocks: handle deadlines auto-cancel overdue deliveries
-/// (the watchman when nobody is at the keyboard), the grace period turns
-/// unresponsiveness into a recorded crash, and component panics are caught
-/// and recorded without touching the kernel.
-///
-/// Future work of this same duty: separate-process hosting (child processes
-/// speaking one envelope JSON per line), WASM sandbox hosting with
-/// per-capability grants, and a stop protocol for graceful shutdown.
+/// and keeps the clocks: handle deadlines auto-cancel overdue deliveries (the
+/// watchman when nobody is at the keyboard), the grace period turns
+/// unresponsiveness into a recorded crash, and component panics are caught and
+/// recorded without touching the kernel.
 pub struct Kernel {
     log: EventLog,
     startup_cost: crate::startup::Timings,
@@ -494,24 +489,17 @@ pub struct Kernel {
     /// The process group of each running process-form component, published by
     /// its bridge as soon as the child exists.
     ///
-    /// Declaring a component unresponsive is the moment its process must go:
-    /// the kernel has already given it a cancellation and a grace period, and
-    /// what follows is not another wait. Leaving the killing to the bridge —
-    /// which is where it used to be, on a second grace of its own — meant the
-    /// kill landed after the kernel had already stopped caring, and never at
-    /// all if the host exited in between.
+    /// The kernel kills the group itself when it gives up on a component: the
+    /// bridge may be stuck waiting for that child, and a kill left to it would
+    /// be lost if the host exited first.
     child_groups: Arc<Mutex<HashMap<String, i32>>>,
     notice_handler: Option<NoticeHandler>,
     prompts: PromptFragments,
     tools: ToolDecls,
     /// How to build each in-process component — empty unless a host handed
-    /// them over with [`Kernel::adopt_factories`].
-    ///
-    /// The kernel could always hot-install a PROCESS component, because making
-    /// one needs nothing but the entry string in its manifest. The in-process
-    /// form needs a factory, and `start` only ever borrowed them — so an
-    /// asymmetry that looked like a rule ("only process components can be
-    /// installed hot") was really just a thing the kernel had never been given.
+    /// them over with [`Kernel::adopt_factories`]. A process component needs
+    /// nothing but the entry string in its manifest; an in-process one needs a
+    /// factory, and `start` only borrows them.
     factories: HashMap<String, Factory>,
     /// The reader and the foreign handles a fresh instance needs, kept for
     /// the same reason.
@@ -534,9 +522,8 @@ fn effective_prompt(manifest: &ComponentManifest, config: Option<&Value>) -> Opt
 
 /// The stream says what it is, as its own first event.
 ///
-/// Written before anything else so that `Read from=1 limit=1` answers "what
-/// is this conversation" — which used to require inferring it from whatever
-/// happened to come first. A ledger that already has events gets `resumed`
+/// Written before anything else so that `Read from=1 limit=1` answers "what is
+/// this conversation". A ledger that already has events gets `resumed`
 /// instead: same facts, plus where the previous life stopped, so a reader can
 /// tell one process from the next.
 ///
@@ -1031,8 +1018,8 @@ impl Kernel {
         };
         // Recording can be refused — a blank reason on a decision event is the
         // reachable one, and it arrives from a tool argument no schema can
-        // forbid. Returning it beats the `expect` that used to be here, which
-        // took down whichever thread owns the kernel.
+        // forbid. Return it: a panic here would take down whichever thread
+        // owns the kernel.
         self.log.append(draft, KERNEL_SOURCE).map_err(|e| {
             KernelError::Io(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
@@ -1295,18 +1282,12 @@ impl Kernel {
         earliest
     }
 
-    /// A front delivery's clock ran out: first the deadline (auto-cancel,
-    /// recorded as a deadline interrupt), then the grace (declared crashed)
-    /// Whichever delivery's clock ran out — by id, and by asking which clock,
-    /// rather than by taking the queue's front and reading its fields.
+    /// Whichever delivery's clock ran out: first the deadline (auto-cancel,
+    /// recorded as a deadline interrupt), then the grace (declared crashed).
     ///
-    /// With one worker those are the same thing. With several they are not:
-    /// two deliveries can come due together, and the old form then cancelled
-    /// the front one (setting its grace), immediately saw the second expiry,
-    /// found a grace field on the front and declared the whole instance dead
-    /// — with no grace at all, and without the second delivery ever being
-    /// told to stop. One shell command finishing next to two slow ones was
-    /// enough.
+    /// Looked up by id, never by taking the queue's front: with several
+    /// workers two deliveries can come due together, and reading the front
+    /// would act on the wrong one and never tell the other to stop.
     fn handle_expiry(&mut self, instance: &str, event_id: &str) {
         let now = Instant::now();
         let grace = self.grace_period;
@@ -1331,11 +1312,9 @@ impl Kernel {
             active.deadline = None;
             active.grace_deadline = Some(now + grace);
             // DELIVERED, not merely recorded — the same as every other way a
-            // call can end. This was the one ending that was only written
-            // down: the requester went on waiting for a result the kernel had
-            // already declared would never come, and the round never closed.
-            // The component's own death does not rescue it either, because by
-            // then the call HAS an ending (this one) and is not settled twice.
+            // call can end. The requester is waiting for this result, and the
+            // component's own death will not supply it: by then the call HAS
+            // an ending (this one) and is not settled twice.
             self.settle_chain(
                 event_id,
                 "deadline",
@@ -1385,6 +1364,9 @@ impl Kernel {
         }
         affected.sort();
         affected.dedup();
+        // Checked here although `record_kernel_error` checks again: on a read
+        // error it would nest `detail`, and readers of this event look for
+        // `detail.component` to learn that the component is gone.
         let causes = self
             .history_read(
                 self.known_causes(&processing.into_iter().collect::<Vec<_>>()),
@@ -1435,14 +1417,10 @@ impl Kernel {
         self.kill_child_of(instance);
     }
 
-    /// End the process of a component just declared unresponsive.
-    ///
-    /// This is the moment for it: the kernel has already sent a cancellation
-    /// and waited out the grace, and what follows a declaration of death is
-    /// not another wait. Nothing here used to kill anything — the only
-    /// SIGTERM/SIGKILL in the codebase sat on the ordinary shutdown path,
-    /// which a component declared dead never reaches — so the process, and
-    /// every grandchild in its group, simply went on running.
+    /// End the process of a component that is being given up on, with every
+    /// grandchild in its group. Its bridge may still be waiting for the child
+    /// to answer, so without this the process would run on until the whole
+    /// kernel shuts down.
     #[cfg(unix)]
     fn kill_child_of(&mut self, instance: &str) {
         signal_registered_groups(&self.child_groups, Some(instance), kill_group);
@@ -1451,15 +1429,10 @@ impl Kernel {
     #[cfg(not(unix))]
     fn kill_child_of(&mut self, _instance: &str) {}
 
-    /// Give an ending to every call this instance is holding as it leaves.
-    ///
-    /// Both kinds of call, which is the whole point of it being one function.
-    /// Death and removal used to settle tool calls only, while replacement
-    /// settled anything — and the comment on the third said in as many words
-    /// that a model adapter leaving mid-call owes that call an ending just as
-    /// much. It did; the other two were not giving it. An adapter that died
-    /// with a call in its hands left the loop waiting for an answer nobody
-    /// was going to send, and the conversation was over until restart.
+    /// Give an ending to every call this instance is holding as it leaves,
+    /// whether by death, removal or replacement. Model calls as much as tool
+    /// calls: an adapter that leaves mid-call owes the loop an answer nobody
+    /// else will send.
     ///
     /// Only calls: a delivery can also be an input or an interruption being
     /// handled, and "interrupted" said of a user's message means nothing.
@@ -1532,9 +1505,7 @@ impl Kernel {
     }
 
     /// Take a component back out of the running assembly — the inverse of
-    /// `install`, and the thing whose absence made installing a ONE-WAY DOOR:
-    /// a bad install could only be undone by hand-editing the overlay, and a
-    /// component that crashed on every start came back on every start.
+    /// `install`.
     ///
     /// What it does NOT do is rewrite history. Everything this component did
     /// stays on the ledger; the removal is one more event on it. And the calls
@@ -1654,12 +1625,10 @@ impl Kernel {
     /// a call the way the effort setting does. It is the same seat in the
     /// assembly with a different occupant.
     ///
-    /// The wires surviving is not luck. Both model adapters declare the same
-    /// ports and claim the `model-adapter` port profile, and the re-inspection
-    /// below is what enforces it: swap in something that does not fit the
-    /// wires already attached to this seat and the replacement is refused
-    /// before anything is torn down. That guarantee is exactly what port
-    /// profiles were minted for, and this is its first real use.
+    /// The re-inspection below is what lets the wires survive: swap in
+    /// something that does not fit the wires already attached to this seat and
+    /// the replacement is refused before anything is torn down. Model adapters
+    /// pass because they all claim the `model-adapter` port profile.
     ///
     /// What it does not do, deliberately: rewrite anything. Everything the
     /// previous occupant did stays on the ledger, and the swap is one more
@@ -1857,9 +1826,8 @@ impl Kernel {
     /// Not a fabricated RESULT — the truth is usually "outcome unknown": a
     /// shell may already have spawned, a file may already be gone. The one
     /// honest thing to say is that the chain was interrupted, which is the
-    /// same sentence a restart already writes for chains it finds hanging
-    /// (`settle_hanging_chains`). Here it is said at three more moments:
-    /// a component dying under it, and nobody providing the tool at all.
+    /// same sentence a restart writes for chains it finds hanging
+    /// (`settle_hanging_chains`).
     ///
     /// Delivered, not merely recorded, to whoever WITNESSED the request and
     /// declares an input for it. Witnessing is what makes the addressee right
@@ -1867,13 +1835,10 @@ impl Kernel {
     /// adapter never did, so a crashed tool cannot cancel its call.
     ///
     /// "The request" is the whole relay chain, not the one copy that got
-    /// settled — see [`Kernel::relay_chain`]. A gate re-emits what it forwards,
-    /// so in any assembly with a gate the copy that reaches nobody is the
-    /// gate's, which the requester never saw. Matching on that copy alone left
-    /// the ending recorded and delivered to no one: a hallucinated tool name,
-    /// or an executor dying mid-call, hung the round forever in exactly the
-    /// assembly the product ships, while every test — all wired straight from
-    /// the loop to the tools — passed.
+    /// settled — see [`Kernel::relay_chain`]. A gate re-emits what it
+    /// forwards, so in any assembly with a gate the copy that reaches nobody
+    /// is the gate's, which the requester never saw. Matching on that copy
+    /// alone would deliver the ending to no one and hang the round.
     fn settle_chain(&mut self, started_id: &str, by: &str, reason: &str, extra: Value) {
         let Some(exists) = self.history_read(self.log.contains_id(started_id), "settle call chain")
         else {
@@ -1951,9 +1916,8 @@ impl Kernel {
                 .get_mut(&instance)
                 .expect("witness set exists for every instance")
                 .insert(event.id.clone());
-            // One token, held at both ends. Two were being made here — the
-            // component got one, the bookkeeping kept the other — so
-            // cancelling this delivery cancelled a token nobody was holding.
+            // One token, held at both ends: cancelling the bookkeeping's copy
+            // must cancel the one the component holds.
             let token = CancellationToken::new();
             let deadline = self.delivery_deadline(&instance);
             if mailbox.send((port, event.clone(), token.clone())).is_ok() {
@@ -2118,19 +2082,14 @@ impl Kernel {
             // request has exactly one addressee — and the kernel already keeps
             // that map, because it is what offers the tool list to the model.
             //
-            // Sending it to the others made every provider responsible for
-            // recognising and discarding other people's mail. That is a
-            // convention each one can get wrong, and across a process pipe it
-            // is worse than wrong: staying quiet there is indistinguishable
-            // from still working, so one call hung every other provider until
-            // the watchman killed them.
+            // Broadcasting would make every provider responsible for
+            // discarding other people's mail, and across a process pipe
+            // staying quiet is indistinguishable from still working: the
+            // watchman would kill every provider that ignored the request.
             //
             // A component declaring NO tools is not an addressee at all: gates
             // and observers sit on this wire precisely to see everything, and
-            // still do. A request nobody takes is settled below rather than
-            // broadcast in the hope that somebody says "no such tool" — that
-            // hope only paid off in assemblies containing a component willing
-            // to say it, and the standard one contains none.
+            // still do. A request nobody takes is settled below.
             if event.event_type == ce::TOOL_EXEC_STARTED {
                 let addressed_elsewhere = self.manifests.get(&dest).is_some_and(|m| {
                     !m.tools.is_empty()
@@ -2186,17 +2145,11 @@ impl Kernel {
                 delivered += 1;
             }
         }
-        // A tool request that reached nobody. Whoever asked for it is counting
-        // on an answer, and none is coming: no component provides that tool,
-        // or the one that did has died. Broadcasting it in the hope that
-        // somebody would answer "no such tool" only worked in assemblies that
-        // happened to contain a component willing to say so — the standard one
-        // contains none, so the round simply hung forever.
-        //
-        // A model call that reached nobody is the same fact about a different
-        // family, and worth as much: once an adapter has died, every question
-        // the loop asks from then on goes nowhere, and without this each one
-        // waits forever for an answer that has no sender.
+        // A request that reached nobody. Whoever asked for it is counting on
+        // an answer, and none is coming: no component provides that tool, or
+        // the one that did has died. The same goes for a model call whose
+        // adapter has died. Without an ending here the round would wait
+        // forever.
         if delivered == 0 {
             let (kind, reason) = match event.event_type.as_str() {
                 ce::TOOL_EXEC_STARTED => ("tool", "no assembled component took this tool request"),
@@ -2339,19 +2292,13 @@ impl Kernel {
         self.log.subscribe(handler)
     }
 
-    /// Stop all component threads and hand back the log. Threads of
-    /// components declared dead were already orphaned and are not joined —
-    /// joining a stuck thread would hang shutdown forever.
-    /// Wind every component down and hand back the ledger.
+    /// Wind every component down and hand back the ledger. Threads of
+    /// components declared dead were already orphaned and are not joined.
     ///
-    /// Bounded. "Stop accepting new work, let what is in flight finish within
-    /// a limit" is the stated protocol, and the limit was the part missing:
-    /// this waited on every thread with no way out, so one component stuck
-    /// inside its handler — and the ones that hold no watchman deadline can
-    /// be, the main loop and both gates among them — meant the session could
-    /// not be quit at all, only killed. A thread still running when the
-    /// limit passes is left to the end of the process, which is where it was
-    /// going anyway.
+    /// Bounded: a component stuck inside its handler — and the ones that hold
+    /// no watchman deadline can be, the main loop and both gates among them —
+    /// must not make the session impossible to quit. A thread still running
+    /// when the limit passes is left to the end of the process.
     pub fn shutdown(self) -> EventLog {
         self.shutdown_observed().0
     }

@@ -1,14 +1,8 @@
 //! Where conversations are kept, and how to find one again.
 //!
-//! Three programs used to keep their records in three directories under three
-//! naming schemes — `tui/20260729-074225.jsonl` by timestamp, `streams/main.jsonl`
-//! by whatever a client called itself, `chat/` for the example — with nothing
-//! linking them. Finding "the conversation about the search component" meant
-//! grepping eighty-odd files one at a time.
-//!
-//! One directory now, one naming scheme, and an index. The name starts with
-//! the time so that sorting by name is sorting by time, and carries the host
-//! so two programs cannot collide.
+//! One directory, one naming scheme, and an index. The name starts with the
+//! time so that sorting by name is sorting by time, and carries the host so
+//! two programs cannot collide.
 //!
 //! The index is DERIVED: one line per conversation, giving its file, when it
 //! ran, how big it got, and its opening line as a title. Losing it costs
@@ -21,7 +15,7 @@ use serde_json::Value;
 
 mod source;
 
-/// The one directory conversations are written to from now on.
+/// The directory every project's conversations share.
 pub fn dir(home: &Path) -> PathBuf {
     home.join(".lattice").join("ledgers")
 }
@@ -80,8 +74,7 @@ pub fn visit_appended(
 /// Every ledger this project has, newest first — the ones opened in `here`.
 ///
 /// Conversations from every project share one directory, so "continue the last
-/// one" has to mean the last one HERE. It did not: it took the newest across
-/// the whole machine, so `eva -c` in one project could pick up another's.
+/// one" has to mean the last one HERE.
 ///
 /// A ledger that never recorded where it was opened (written before the field
 /// existed) is offered to everyone rather than to nobody — the alternative is
