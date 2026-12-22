@@ -43,7 +43,7 @@ fn demo_tools_manifest() -> ComponentManifest {
         })],
         prompt: None,
         handle_timeout_ms: None,
-        concurrency: None,
+        ..Default::default()
     }
 }
 

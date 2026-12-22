@@ -70,6 +70,10 @@ fn write_package(dir: &Path) {
 }
 
 fn start(script: Value, displayed: Arc<Mutex<Vec<String>>>) -> Kernel {
+    start_with(script, displayed, KernelOptions::default())
+}
+
+fn start_with(script: Value, displayed: Arc<Mutex<Vec<String>>>, options: KernelOptions) -> Kernel {
     let registry: HashMap<String, ComponentManifest> = [
         (silent_ui::NAME.to_string(), silent_ui::manifest()),
         (minimal_loop::NAME.to_string(), minimal_loop::manifest()),
@@ -139,13 +143,7 @@ fn start(script: Value, displayed: Arc<Mutex<Vec<String>>>) -> Kernel {
             Wire::new("loop.out", "ui.display"),
         ],
     };
-    Kernel::start(
-        &assembly,
-        &registry,
-        &mut factories,
-        KernelOptions::default(),
-    )
-    .unwrap()
+    Kernel::start(&assembly, &registry, &mut factories, options).unwrap()
 }
 
 /// The host loop: run to quiescence, service fetch-installs, run again —
@@ -305,8 +303,46 @@ fn the_hosts_own_service_installs_and_the_newcomer_serves_in_the_same_run() {
 #[test]
 fn a_source_without_a_manifest_is_rejected_and_leaves_no_trace() {
     let package = tempfile::tempdir().unwrap();
-    std::fs::create_dir_all(package.path().join("junk")).unwrap();
-    std::fs::write(package.path().join("junk/whatever.txt"), "not a component").unwrap();
+    std::fs::write(package.path().join("whatever.txt"), "not a component").unwrap();
+    rejected(package.path());
+}
+
+#[test]
+fn a_component_that_breaks_the_protocol_is_rejected_whatever_its_role() {
+    let package = tempfile::tempdir().unwrap();
+    let broken = |change: &dyn Fn(&mut Value), script: &str| {
+        write_package(package.path());
+        std::fs::write(package.path().join("greeter.py"), script).unwrap();
+        let path = package.path().join("component.json");
+        let mut manifest = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        change(&mut manifest);
+        std::fs::write(&path, manifest.to_string()).unwrap();
+        rejected(package.path())
+    };
+    let outcome = broken(&|manifest| manifest["bridge"] = json!(2), GREETER_PY);
+    assert!(outcome.contains("speaks bridge protocol v2"), "{outcome}");
+
+    // Valid for the schema, and still no number that Rust reads as one.
+    let outcome = broken(&|manifest| manifest["bridge"] = json!(1.0), GREETER_PY);
+    assert!(outcome.contains("cannot be read"), "{outcome}");
+
+    // It claims no role, so no other exam would have noticed.
+    let fragile = GREETER_PY.replace("if \"deliver\" not in msg:", "if False:");
+    assert_ne!(fragile, GREETER_PY);
+    let outcome = broken(&|manifest| manifest["implements"] = json!([]), &fragile);
+    assert!(outcome.contains("bridge protocol exam failed"), "{outcome}");
+
+    // The exam keeps from it what the kernel would. It cannot answer if so.
+    let curious = GREETER_PY.replace(
+        "for line in sys.stdin:",
+        "import os\nif 'PATH' not in os.environ: sys.exit()\nfor line in sys.stdin:",
+    );
+    let outcome = broken(&|manifest| manifest["implements"] = json!([]), &curious);
+    assert!(outcome.contains("closed its output"), "{outcome}");
+}
+
+/// Try to install what is in `package`, and say why it was refused.
+fn rejected(package: &Path) -> String {
     let home = tempfile::tempdir().unwrap();
     let components_dir = home.path().join("components");
 
@@ -314,12 +350,16 @@ fn a_source_without_a_manifest_is_rejected_and_leaves_no_trace() {
     let script = json!({"script": [
         {"status": "ok", "toolCalls": [
             {"id": "t1", "tool": "InstallComponentFrom", "arguments": {
-                "source": package.path().join("junk").display().to_string(),
+                "source": package.display().to_string(),
                 "reason": "trying anyway",
             }}]},
         {"status": "ok", "text": "done"},
     ]});
-    let mut kernel = start(script, Arc::clone(&displayed));
+    let options = KernelOptions {
+        child_env_deny: vec!["PATH".into()],
+        ..Default::default()
+    };
+    let mut kernel = start_with(script, Arc::clone(&displayed), options);
     kernel.injector("ui").emit(
         "user",
         EventDraft::new(ce::USER_MESSAGE, &[], json!({"text": "install it"})),
@@ -336,6 +376,7 @@ fn a_source_without_a_manifest_is_rejected_and_leaves_no_trace() {
         residue.is_empty(),
         "a rejected source must leave nothing behind: {residue:?}"
     );
+    outcomes[0].clone()
 }
 
 // ── The gated path: install through a trust gate (the standard preset shape) ──

@@ -201,7 +201,7 @@ fn mute_tool_setup() -> (
         tools: Vec::new(),
         prompt: None,
         handle_timeout_ms: None,
-        concurrency: None,
+        ..Default::default()
     };
     let mute = ComponentManifest {
         name: "mute-tool".to_string(),
@@ -217,7 +217,7 @@ fn mute_tool_setup() -> (
         tools: Vec::new(),
         prompt: None,
         handle_timeout_ms: None,
-        concurrency: None,
+        ..Default::default()
     };
     let registry: HashMap<String, ComponentManifest> = [
         ("driver".to_string(), driver),
@@ -279,7 +279,7 @@ fn gated_setup(
             tools: Vec::new(),
             prompt: None,
             handle_timeout_ms: None,
-            concurrency: None,
+            ..Default::default()
         }
     }
     struct Relay;

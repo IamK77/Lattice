@@ -16,7 +16,7 @@ The public entry point presents Lattice as **an event-sourced, composable AI age
 
 ## Architectural Constraints
 
-- Component boundaries carry fully JSON-serializable data only, never callbacks or memory references. Rust is an implementation choice for the core and official components, not a requirement for external components; out-of-process components use the same JSON-lines contract.
+- Component boundaries carry fully JSON-serializable data only, never callbacks or memory references. Rust is an implementation choice for the core and official components, not a requirement for external components; out-of-process components use the same JSON-lines contract. A change to that protocol changes `docs/contracts/06-process-bridge.zh-CN.md`, `schemas/bridge/`, `tests/fixtures/bridge/`, and the exam `examine_bridge` in the same PR; a new kind of line needs a feature name, and a new meaning for an existing line needs a new version.
 - The kernel handles auditing, assembly, delivery, and lifecycle only. It does not recognize conversations, tasks, skills, or model providers, and provides no layer-specific hooks.
 - The top-level container is a stream. In-stream causality uses `causes`; cross-stream weak references use `origin`. Decision events require a nonempty reason.
 - Persist events before delivering them. Compaction changes the model's view, not history. Replay reconstructs state without repeating historical side effects.

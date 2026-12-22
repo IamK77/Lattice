@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Bridge line, core to component: exit",
+  "description": "The last line; the input is closed after it. A component that does not exit soon gets SIGTERM, and then SIGKILL. Fields that are not listed here come from a later version and have to be ignored.",
+  "type": "object",
+  "required": [
+    "stop"
+  ],
+  "properties": {
+    "stop": {
+      "type": "object"
+    }
+  }
+}

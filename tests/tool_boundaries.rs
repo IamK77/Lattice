@@ -40,7 +40,7 @@ fn driver_manifest() -> ComponentManifest {
         tools: Vec::new(),
         prompt: None,
         handle_timeout_ms: None,
-        concurrency: None,
+        ..Default::default()
     }
 }
 
@@ -266,7 +266,7 @@ fn a_component_subprocess_is_not_handed_the_withheld_variables() {
         tools: Vec::new(),
         prompt: None,
         handle_timeout_ms: None,
-        concurrency: None,
+        ..Default::default()
     };
     let registry: HashMap<String, ComponentManifest> = [
         (silent_ui::NAME.to_string(), silent_ui::manifest()),

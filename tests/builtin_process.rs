@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex};
 use serde_json::{json, Value};
 
 use lattice::components::{minimal_loop, scripted_model, silent_ui, skill_library};
+use lattice::conformance::examine_bridge;
 use lattice::core_events as ce;
 use lattice::workshop::suggested_wires;
 use lattice::{
@@ -126,6 +127,12 @@ fn skills_answered(kernel: &Kernel) -> bool {
                 .as_str()
                 .is_some_and(|c| c.contains("follow these steps"))
     })
+}
+
+#[test]
+fn a_builtin_keeps_to_the_protocol_as_a_process() {
+    let problems = examine_bridge(&process_form_skill_library(), &Default::default());
+    assert_eq!(problems, Vec::<String>::new());
 }
 
 #[test]
@@ -311,7 +318,7 @@ fn unclaimed_components_cannot_outvote_the_claiming_peer() {
                            "parameters": {"type": "object"}})],
         prompt: None,
         handle_timeout_ms: None,
-        concurrency: None,
+        ..Default::default()
     };
 
     let registry: HashMap<String, ComponentManifest> = [

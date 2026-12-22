@@ -328,7 +328,7 @@ fn a_port_declaring_the_same_events_in_another_order_still_claims_the_profile() 
         tools: Vec::new(),
         prompt: None,
         handle_timeout_ms: None,
-        concurrency: None,
+        ..Default::default()
     };
     assert!(
         check_claim(&manifest, &frontend).is_empty(),

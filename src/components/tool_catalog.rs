@@ -78,7 +78,7 @@ pub fn manifest() -> ComponentManifest {
         // declaration and enough to know what to search for.
         prompt: None,
         handle_timeout_ms: Some(5_000),
-        concurrency: None,
+        ..Default::default()
     }
 }
 

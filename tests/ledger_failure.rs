@@ -53,7 +53,7 @@ fn manifest(name: &str, inputs: Vec<PortDecl>, outputs: Vec<PortDecl>) -> Compon
         tools: vec![],
         prompt: None,
         handle_timeout_ms: None,
-        concurrency: None,
+        ..Default::default()
     }
 }
 

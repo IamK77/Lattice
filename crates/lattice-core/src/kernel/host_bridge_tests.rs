@@ -6,13 +6,28 @@ fn script(directory: &std::path::Path, body: &str) -> String {
     format!("python3 {}", path.display())
 }
 
+fn seat(entry: &str) -> BridgeSeat {
+    BridgeSeat {
+        instance: "fixture".into(),
+        entry: entry.into(),
+        version: 1,
+        features: vec![],
+        config: None,
+        stream: "test".into(),
+        lazy: false,
+        env_deny: vec![],
+        ledger_closed: Arc::default(),
+        overheard: None,
+    }
+}
+
 #[test]
 fn failed_bridge_cleanup_reaps_its_child() {
     let directory = tempfile::tempdir().unwrap();
     let entry = script(directory.path(), "import sys\nsys.stdin.readline()\n");
     let (central, _messages) = mpsc::channel();
     let (wake, _wakes) = mpsc::channel();
-    let child = materialise("fixture", &entry, &None, "test", &central, &wake, &[]).unwrap();
+    let child = materialise(&seat(&entry), &central, &wake).unwrap();
     let pid = child.pid;
     let groups = Mutex::new([("fixture".into(), pid)].into());
     child.reap("fixture", &groups);
@@ -46,21 +61,8 @@ for line in sys.stdin:
     let (central, _messages) = mpsc::channel();
     let (wake, _wakes) = mpsc::channel();
     let groups = Arc::new(Mutex::new(HashMap::new()));
-    let (mailbox, bridge) = spawn_process_bridge(
-        BridgeSeat {
-            instance: "fixture".into(),
-            entry,
-            config: None,
-            stream: "test".into(),
-            lazy: false,
-            env_deny: vec![],
-            ledger_closed: Arc::default(),
-        },
-        central,
-        wake,
-        groups.clone(),
-    )
-    .unwrap();
+    let (mailbox, bridge) =
+        spawn_process_bridge(seat(&entry), central, wake, groups.clone()).unwrap();
     assert_eq!(groups.lock().unwrap().len(), 1);
     drop(mailbox);
     bridge.join().unwrap();
@@ -172,7 +174,7 @@ fn cleanup_terminates_a_live_child_with_either_bridge_pipe_closed() {
         });
         let (_processed, processed) = mpsc::channel();
         let bridge = BridgeChild {
-            stdin,
+            stdin: Some(stdin),
             processed,
             reader,
             child,
@@ -205,11 +207,11 @@ fn an_old_bridge_does_not_remove_a_replacement_registration() {
     let entry = script(directory.path(), "import sys\nsys.stdin.readline()\n");
     let (central, _messages) = mpsc::channel();
     let (wake, _wakes) = mpsc::channel();
-    let child = materialise("fixture", &entry, &None, "test", &central, &wake, &[]).unwrap();
+    let child = materialise(&seat(&entry), &central, &wake).unwrap();
     let pid = child.pid;
     // Both ids belong to unreaped test children; even a broken implementation
     // must never be allowed to signal an unrelated process during this test.
-    let successor = materialise("fixture", &entry, &None, "test", &central, &wake, &[]).unwrap();
+    let successor = materialise(&seat(&entry), &central, &wake).unwrap();
     let replacement = successor.pid;
     let groups = Mutex::new([("fixture".into(), replacement)].into());
     child.reap("fixture", &groups);
@@ -221,4 +223,29 @@ fn an_old_bridge_does_not_remove_a_replacement_registration() {
         preserved,
         "retiring an old child must leave its replacement registered"
     );
+}
+
+#[test]
+fn stopping_a_child_also_closes_its_input() {
+    let directory = tempfile::tempdir().unwrap();
+    let marker = directory.path().join("saw-the-end");
+    // Knows no `stop`, and gets time to notice the end of its input.
+    let entry = script(
+        directory.path(),
+        r#"
+import signal, sys
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+print('{"notice": {}}', flush=True)
+for line in sys.stdin:
+    pass
+open(sys.argv[1], "w").close()
+"#,
+    );
+    let entry = format!("{entry} {}", marker.display());
+    let (central, messages) = mpsc::channel();
+    let (wake, _wakes) = mpsc::channel();
+    let child = materialise(&seat(&entry), &central, &wake).unwrap();
+    messages.recv_timeout(Duration::from_secs(10)).unwrap();
+    child.stop("fixture", &Mutex::default());
+    assert!(marker.exists());
 }
