@@ -4,6 +4,10 @@
 //! kind of result the context gate later digests, so the audit ledger keeps
 //! the original and the model sees a note.
 //!
+//! By default it reaches public addresses only. It does not ask first, and what
+//! listens on this machine or a private network often trusts whoever can
+//! connect. `Run` reaches those, and asks. See [`public_only`].
+//!
 //! Cancellation runs through the same token the model adapters use: an
 //! interrupt or the watchman deadline aborts the in-flight request.
 
@@ -14,12 +18,14 @@ use crate::contracts::core_events as ce;
 use crate::contracts::event::{EventDraft, EventEnvelope};
 use crate::kernel::host::{Component, Ctx};
 
+mod public_only;
+
 pub const NAME: &str = "net-tools";
 
 pub fn tool_decls(network: &[String]) -> Vec<Value> {
     vec![json!({
         "name": "Fetch",
-        "description": "Fetch HTTP(S) once. HTML defaults to readable article text with code and links; format=raw keeps markup. Results include exact captured bytes and complete readable text as local artifacts for Read/Grep, source URL/time, and explicit truncation. Reading artifacts never repeats the HTTP request.",
+        "description": "Fetch HTTP(S) once. HTML defaults to readable article text with code and links; format=raw keeps markup. Results include exact captured bytes and complete readable text as local artifacts for Read/Grep, source URL/time, and explicit truncation. Reading artifacts never repeats the HTTP request. Public addresses only: for this machine or a private network, use Run with curl.",
         "parameters": {
             "type": "object",
             "properties": {
@@ -68,11 +74,19 @@ pub struct NetTools {
     exclusive: bool,
     runtime: tokio::runtime::Runtime,
     client: reqwest::Client,
+    /// None when the assembly allows private addresses
+    guard: Option<public_only::Guard>,
 }
 
 impl NetTools {
     pub fn from_config(config: Option<&Value>) -> Self {
         let get = |key: &str| config.and_then(|c| c.get(key));
+        let private = get("allowPrivate").and_then(Value::as_bool) == Some(true);
+        let guard = (!private).then(public_only::Guard::default);
+        let client = match &guard {
+            Some(guard) => guard.client(),
+            None => reqwest::Client::new(),
+        };
         Self {
             // A context budget, not a safety limit — see the same field on the
             // `Run` tool. Roomier than a command's output because a page is
@@ -91,7 +105,8 @@ impl NetTools {
                 .enable_all()
                 .build()
                 .expect("failed to build the Fetch tool's async runtime"),
-            client: reqwest::Client::new(),
+            client,
+            guard,
         }
     }
 
@@ -114,13 +129,19 @@ impl NetTools {
             Ok(method) => method,
             Err(_) => return err("tool.bad_arguments", "unrecognized HTTP method", "request"),
         };
+        let url = match reqwest::Url::parse(url) {
+            Ok(url) => url,
+            Err(e) => return err("tool.bad_arguments", &e.to_string(), "request"),
+        };
+        if let Some(refused) = self.guard.as_ref().and_then(|g| g.start(&url).err()) {
+            return err("tool.address_refused", &refused.to_string(), "request");
+        }
         let token = ctx.cancellation();
         let client = self.client.clone();
-        let url = url.to_string();
         let max = self.max_download_bytes;
         self.runtime.block_on(async {
             let request = client
-                .request(method, &url)
+                .request(method, url)
                 .header(reqwest::header::USER_AGENT, "Lattice")
                 .send();
             let response = tokio::select! {
@@ -129,7 +150,12 @@ impl NetTools {
             };
             let mut response = match response {
                 Ok(response) => response,
-                Err(e) => return err("tool.network", &e.to_string(), "environment"),
+                Err(e) => match public_only::refusal(&e) {
+                    Some(refused) => {
+                        return err("tool.address_refused", &refused.to_string(), "request")
+                    }
+                    None => return err("tool.network", &e.to_string(), "environment"),
+                },
             };
             let http_status = response.status().as_u16();
             let source = response.url().to_string();

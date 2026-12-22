@@ -13,6 +13,7 @@ release. Published artifacts and their publication dates are recorded in
 - Commands started by `Run`, and language servers, no longer receive the keys Lattice uses for models and web search, nor `ANTHROPIC_API_KEY` and `DEEPSEEK_API_KEY` in any case. If a project needs one, name its variable at launch: `LATTICE_PASS_KEYS=ANTHROPIC_API_KEY lattice`.
 - `Write` and `Edit`, which work without asking, no longer change Lattice's own settings: `~/.lattice`, and the files selected with `LATTICE_MODELS`, `LATTICE_PREFERENCES`, `LATTICE_OVERLAY` and `LATTICE_ASSEMBLY`. Edit them yourself, or let Lattice use `Run`, which asks first.
 - A `CLAUDE.md` or `AGENTS.md` that is a link is read only when it leads to a file in the same repository, or in the same directory outside a repository. If yours links to a file kept elsewhere, put the text in the project instead. Lattice says at startup when it left one out.
+- `Fetch`, which works without asking, reaches public addresses only, also after a redirect. For this machine or a private network, such as a local development server, Lattice uses `Run`, which asks first. A custom assembly can allow private addresses with `"allowPrivate": true` on its `net-tools` instance.
 
 ### Added
 
