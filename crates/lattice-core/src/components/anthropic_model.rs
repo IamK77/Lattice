@@ -266,7 +266,7 @@ impl Component for AnthropicModel {
                 }
             };
             // Only a way that worked is kept for the next request.
-            for note in refused.notes(accepted) {
+            if let Some(note) = refused.note(accepted) {
                 ctx.notify(super::model_common::stream_notice(event, json!({"note": note})));
             }
             accepted = refused;

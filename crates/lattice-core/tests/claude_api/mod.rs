@@ -4,8 +4,8 @@
 //! before it, and refuses a request that sends a block back after any of those
 //! changed
 //! (<https://platform.claude.com/docs/en/build-with-claude/preserved-thinking/prefix-checks>).
-//! It takes no thinking block without a signature, and thinking takes its share
-//! of the output limit. Which models can turn thinking off, and what the others
+//! It takes no thinking block without a signature and no request that ends with
+//! an assistant message, and thinking takes its share of the output limit. Which models can turn thinking off, and what the others
 //! answer, is in
 //! <https://platform.claude.com/docs/en/build-with-claude/thinking/turn-off/troubleshooting>.
 //!
@@ -26,6 +26,7 @@ const BETA: &str = "thinking-binding-controls-2026-08-01";
 pub const BOUND: &str = "Invalid `signature` in `thinking` block. The block is bound to a different conversation. Remove the block, or set `thinking.block_binding.prefix_mismatch_behavior` to \"drop_block\".";
 const ALWAYS_THINKS: &str = "\"thinking.type.disabled\" is not supported for this model. Use \"thinking.type.adaptive\" and to minimize thinking, set \"output_config.effort\" to \"low\".";
 const BETWEEN_TOOLS: &str = "To turn thinking off on this model, send \"thinking\": {\"type\": \"between_tools\"} instead of {\"type\": \"disabled\"}. The model does not think before responding. The short updates it writes between tool calls come back as thinking blocks.";
+const PREFILL: &str = "This model does not support assistant message prefill. The conversation must end with a user message.";
 /// What a reply spends on thinking, out of its output limit.
 const THOUGHT: u64 = 1024;
 pub const SUMMARY: &str = "Done: looked twice\nState: idle\nOpen: none\nFacts: none";
@@ -39,9 +40,11 @@ pub enum Endpoint {
     AlwaysThinks,
     /// The same with Claude Sonnet 5.5, which has another word for `disabled`.
     BetweenTools,
-    /// Not Claude: takes `disabled`, checks and sends no signature, and needs
-    /// a thinking block in front of every tool call, as DeepSeek did when it
-    /// was measured on 2026-07-31.
+    /// A gateway to such a model that does not take an effort either.
+    RefusesEffort,
+    /// Not Claude: takes `disabled`, checks no signature, and needs a thinking
+    /// block in front of every tool call, as DeepSeek did when it was measured
+    /// on 2026-07-31. It signs nothing, like some compatible services.
     NeedsThinking,
     /// A gateway that forwards the body but not the beta header.
     LosesHeader,
@@ -283,10 +286,18 @@ fn judge(endpoint: Endpoint, request: &mut Seen) -> Result<(), (u16, String)> {
     }
     if request.body["thinking"]["type"] == "disabled" {
         match endpoint {
-            Endpoint::AlwaysThinks => return refuse(ALWAYS_THINKS.into()),
+            Endpoint::AlwaysThinks | Endpoint::RefusesEffort => {
+                return refuse(ALWAYS_THINKS.into())
+            }
             Endpoint::BetweenTools => return refuse(BETWEEN_TOOLS.into()),
             _ => {}
         }
+    }
+    if endpoint == Endpoint::RefusesEffort && request.body["output_config"]["effort"] == "low" {
+        return refuse("output_config: Extra inputs are not permitted".into());
+    }
+    if request.body["messages"].as_array().unwrap().last().unwrap()["role"] != "user" {
+        return refuse(PREFILL.into());
     }
     let header =
         request.header && !matches!(endpoint, Endpoint::LosesHeader | Endpoint::LosesSetting);

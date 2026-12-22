@@ -31,6 +31,7 @@ use crate::contracts::component::{ComponentManifest, PortDecl, RuntimeKind};
 use crate::contracts::core_events as ce;
 use crate::contracts::event::{EventDraft, EventEnvelope, EventTypeDecl};
 use crate::kernel::host::{Component, Ctx};
+use crate::usage::Counts;
 
 #[path = "context_gate_dials.rs"]
 mod dials;
@@ -128,6 +129,11 @@ pub const COMPACT_CHANNEL: &str = "context.compact";
 
 pub const DECISION: &str = "context.compaction";
 pub const SUMMARY: &str = "context.summary";
+/// Ends the material of a summary. The old turns can stop at an answer of the
+/// model, which some models would go on writing and Claude refuses:
+/// <https://platform.claude.com/docs/en/api/errors#prefill-not-supported>.
+const SUMMARIZE_NOW: &str =
+    "The conversation to condense ends here. Write its summary now, in the four sections.";
 /// Marker on the gate's own model calls, so they are distinguishable from
 /// forwarded asks on the ledger (both carry the gate as source)
 pub const CONDENSE_PURPOSE: &str = "context.condense";
@@ -492,29 +498,31 @@ impl ContextGate {
     /// and the two land on the ledger in scheduler order, so trusting
     /// "the last completion" blindly would make the scale nondeterministic.
     fn last_measured_input(&self, ctx: &Ctx) -> Result<u64, String> {
-        let usage = self.last_main_usage(ctx.log())?;
-        let named = [
-            ("input", &self.usage_input_field),
-            ("cacheRead", &self.usage_cache_field),
-        ];
-        let named = named.map(|(role, field)| (role.to_string(), json!(field)));
-        let counts = crate::usage::Counts::read(&usage, &named.into_iter().collect());
-        Ok(counts.whole_input().map_or(0, |input| input.tokens))
+        let input = self.last_main_usage(ctx.log())?.whole_input();
+        Ok(input.map_or(0, |input| input.tokens))
     }
 
     /// What the last MAIN model completion reported. Scanned in place: the
     /// side-channel test needs the request each answer answers, and following
     /// that cause inside the scan costs a hash lookup where copying the
     /// conversation to do it outside cost the conversation.
-    fn last_main_usage(&self, log: &crate::LogReader) -> Result<Value, String> {
+    fn last_main_usage(&self, log: &crate::LogReader) -> Result<Counts, String> {
         let Some(id) = self.observation(log, |state| state.main_completion.clone())? else {
-            return Ok(Value::Null);
+            return Ok(Counts::default());
         };
         let event = log
             .get(&id)
             .map_err(|error| format!("reading {id}: {error}"))?
             .ok_or_else(|| format!("indexed completion {id} missing"))?;
-        Ok(event.payload["usage"].clone())
+        let named = [
+            ("input", &self.usage_input_field),
+            ("cacheRead", &self.usage_cache_field),
+        ];
+        let named = named.map(|(role, field)| (role.to_string(), json!(field)));
+        Ok(Counts::read(
+            &event.payload["usage"],
+            &named.into_iter().collect(),
+        ))
     }
 
     /// Is a condensation already on its way? Read off the ledger, never from
@@ -543,13 +551,7 @@ impl ContextGate {
     /// completions skipped, same as the input scale). Zero when the provider
     /// reported none — a cold cache.
     fn last_cache_read(&self, ctx: &Ctx) -> Result<u64, String> {
-        let usage = self.last_main_usage(ctx.log())?;
-        Ok(self
-            .usage_cache_field
-            .split('.')
-            .try_fold(&usage, |value, key| value.get(key))
-            .and_then(Value::as_u64)
-            .unwrap_or(0))
+        Ok(self.last_main_usage(ctx.log())?.cached.unwrap_or(0))
     }
 
     /// The system text of the last MAIN call this gate forwarded (no purpose
@@ -1293,6 +1295,9 @@ impl ContextGate {
             }}));
         }
         parts.extend(segment.iter().map(|id| json!({"event": id})));
+        if !self.native_compaction {
+            parts.push(json!({"inline": {"role": "user", "content": SUMMARIZE_NOW}}));
+        }
         let mut payload = json!({
             "model": "condenser",
             "purpose": if self.native_compaction { "context.compact.responses" } else { CONDENSE_PURPOSE },

@@ -164,10 +164,7 @@ fn context_checkpoint_tail_preserves_epochs_pending_promotions_and_target_summar
     let old = request(&mut log, Some(CONDENSE_PURPOSE));
     let gate = ContextGate::from_config(None);
     assert!(gate.condense_in_flight(&log.reader()).unwrap());
-    assert_eq!(
-        gate.last_main_usage(&log.reader()).unwrap()["input_tokens"],
-        17
-    );
+    assert_eq!(gate.last_main_usage(&log.reader()).unwrap().input, Some(17));
     let plain = append(&mut log, SUMMARY, &[], json!({"covers":[],"text":"plain"}));
     let a = append(
         &mut log,
@@ -208,12 +205,13 @@ fn context_checkpoint_tail_preserves_epochs_pending_promotions_and_target_summar
     );
     drop(log);
     let log = EventLog::open_segmented(declarations, "context", root, 1).unwrap();
-    let resumed = ContextGate::from_config(None);
+    let named = json!({"profile":{"usageFields":{"input":"alternate"}}});
+    let resumed = ContextGate::from_config(Some(&named));
     assert!(!resumed.condense_in_flight(&log.reader()).unwrap());
     assert!(!resumed.condensation_paused(&log.reader()).unwrap());
     assert_eq!(
-        resumed.last_main_usage(&log.reader()).unwrap()["alternate"],
-        41
+        resumed.last_main_usage(&log.reader()).unwrap().input,
+        Some(41)
     );
     let actual = resumed
         .observation(&log.reader(), |state| {

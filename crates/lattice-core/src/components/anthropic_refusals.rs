@@ -82,12 +82,14 @@ impl Refused {
     }
 
     /// What to tell the person about requests that change from `before` to this.
-    pub(super) fn notes(self, before: Self) -> impl Iterator<Item = &'static str> {
+    /// One text, because a frontend may show only the last of several.
+    pub(super) fn note(self, before: Self) -> Option<String> {
         let thinks = (self.thinking_off && !before.thinking_off).then_some(THINKS_ANYWAY);
         let recorded = EarlierThinking::AsRecorded;
         let forgets = (self.earlier != recorded && before.earlier == recorded)
             .then_some(earlier_thinking::NOTE);
-        thinks.into_iter().chain(forgets)
+        let notes: Vec<_> = thinks.into_iter().chain(forgets).collect();
+        (!notes.is_empty()).then(|| notes.join(". "))
     }
 }
 
@@ -165,10 +167,15 @@ mod tests {
                 {"type": "tool_use", "id": "a", "name": "look", "input": {}}]}])
         );
 
-        assert_eq!(start.notes(start).count(), 0);
-        assert_eq!(signed.notes(start).count(), 0);
-        assert_eq!(thinks.notes(start).collect::<Vec<_>>(), [THINKS_ANYWAY]);
-        assert_eq!(thinks.notes(thinks).count(), 0);
+        assert_eq!(signed.note(start), None);
+        assert_eq!(thinks.note(start).unwrap(), THINKS_ANYWAY);
+        assert_eq!(thinks.note(thinks), None);
+        let forgets = Refused {
+            earlier: EarlierThinking::LeaveOut,
+            ..thinks
+        };
+        let both = forgets.note(start).unwrap();
+        assert!(both.starts_with(THINKS_ANYWAY) && both.ends_with(earlier_thinking::NOTE));
     }
 
     /// A larger limit stays, and so does a level that somebody chose.

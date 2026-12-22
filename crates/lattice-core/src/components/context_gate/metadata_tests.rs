@@ -62,10 +62,7 @@ fn classification_uses_cold_metadata_but_selected_bodies_still_fail() {
         disk.write_all_at(b"!", *offset).unwrap();
     }
     let gate = ContextGate::from_config(None);
-    assert_eq!(
-        gate.last_main_usage(&log.reader()).unwrap()["input_tokens"],
-        19
-    );
+    assert_eq!(gate.last_main_usage(&log.reader()).unwrap().input, Some(19));
     assert!(gate.condense_in_flight(&log.reader()).unwrap());
     assert!(gate.condensation_paused(&log.reader()).unwrap());
     append(

@@ -381,53 +381,71 @@ fn compaction_cannot_separate_a_tool_call_from_its_thinking() {
     assert_eq!(assistant["reasoning_content"], "first, add them");
 }
 
-/// What came from the prompt cache takes its place in the window too. The
-/// Anthropic format counts it beside the input, the others within it.
+/// What came from the prompt cache takes its place in the window too, once. The
+/// gate reads a report by the names of the running model, the terminal by those
+/// of the profiles that ship, and both must come to the same number.
 #[test]
-fn cached_input_counts_toward_the_window_once() {
-    let responses =
-        json!({"input": "input_tokens", "cacheRead": "input_tokens_details.cached_tokens"});
-    for (fields, usage, over) in [
+fn cached_input_counts_toward_the_window_for_every_adapter() {
+    let entry = |adapter: &str, model: &str| lattice::models::Entry {
+        id: "fixture".into(),
+        adapter: adapter.into(),
+        model: model.into(),
+        base_url: "https://example.invalid".into(),
+        key_env: "UNUSED".into(),
+        profile: None,
+    };
+    let anthropic = json!({"input_tokens": 5, "cache_read_input_tokens": 400,
+                           "cache_creation_input_tokens": 100});
+    for (adapter, model, usage) in [
+        ("anthropic", "claude-sonnet-5", anthropic.clone()),
+        ("anthropic", "claude-opus-5-6", anthropic.clone()),
+        // Its profile has the names of the other format.
+        ("anthropic", "deepseek-v4-flash", anthropic),
         (
-            json!({"input": "input_tokens"}),
-            json!({"input_tokens": 5, "cache_read_input_tokens": 500,
-                   "cache_creation_input_tokens": 0}),
-            true,
+            "openai",
+            "deepseek-v4-flash",
+            json!({"prompt_tokens": 505, "prompt_cache_hit_tokens": 400}),
         ),
         (
-            json!({"input": "input_tokens"}),
-            json!({"input_tokens": 5, "cache_read_input_tokens": 0,
-                   "cache_creation_input_tokens": 500}),
-            true,
+            "openai",
+            "other",
+            json!({"prompt_tokens": 505, "prompt_tokens_details": {"cached_tokens": 400}}),
         ),
         (
-            responses.clone(),
+            "responses",
+            "other",
             json!({"input_tokens": 505, "input_tokens_details": {"cached_tokens": 400}}),
-            true,
         ),
         (
-            responses,
-            json!({"input_tokens": 400, "input_tokens_details": {"cached_tokens": 390}}),
-            false,
+            "interactions",
+            "other",
+            json!({"total_input_tokens": 505, "total_cached_tokens": 400}),
         ),
     ] {
-        let call = json!({"id": "c1", "tool": "calc", "arguments": {"numbers": [4, 7]}});
-        let mut kernel = build_gated_kernel(
-            json!({"profile": {"contextWindow": 1000, "usageFields": fields},
-                   "ratio": 0.5, "keepRecentTools": 0}),
-            json!({"script": [
-                {"status": "ok", "usage": usage, "toolCalls": [call]},
-                {"status": "ok", "text": "11", "usage": usage},
-            ]}),
-        );
-        say(&mut kernel, "add 4 and 7");
-        let events = kernel.log().replay(1).unwrap();
-        let decision = events
-            .iter()
-            .find(|e| e.event_type == context_gate::DECISION);
-        let measured = decision.map(|e| e.payload["measured"].clone());
-        assert_eq!(measured, over.then(|| json!(505)), "{usage}");
-        kernel.shutdown();
+        let named = lattice::profile::usage_fields(model);
+        let shown = lattice::usage::Counts::read(&usage, &named).whole_input();
+        assert_eq!(shown.unwrap().tokens, 505, "{adapter} {model}");
+        for window in [1000, 1020] {
+            let call = json!({"id": "c1", "tool": "calc", "arguments": {"numbers": [4, 7]}});
+            let mut kernel = build_gated_kernel(
+                json!({"profile": {"contextWindow": window,
+                                   "usageFields": entry(adapter, model).usage_fields()},
+                       "ratio": 0.5, "keepRecentTools": 0}),
+                json!({"script": [
+                    {"status": "ok", "usage": usage, "toolCalls": [call]},
+                    {"status": "ok", "text": "11", "usage": usage},
+                ]}),
+            );
+            say(&mut kernel, "add 4 and 7");
+            let events = kernel.log().replay(1).unwrap();
+            let decision = events
+                .iter()
+                .find(|e| e.event_type == context_gate::DECISION);
+            let measured = decision.map(|e| e.payload["measured"].clone());
+            let expected = (window == 1000).then(|| json!(505));
+            assert_eq!(measured, expected, "{adapter} {model} of {window}");
+            kernel.shutdown();
+        }
     }
 }
 

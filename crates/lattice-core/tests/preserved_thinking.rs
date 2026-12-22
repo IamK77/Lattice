@@ -136,7 +136,7 @@ fn start(api: &Api, setup: Setup) -> Chat {
     }
     gate["modelName"] = json!("first");
     let model = |path: &str, thinking: Value| {
-        // The product gives a summary 1024 tokens, for a call that does not think.
+        // A limit for a call that does not think may be small.
         let most = if thinking == json!(false) { 1024 } else { 4096 };
         json!({"baseUrl": format!("{}/{path}", api.base), "apiKeyEnv": KEY,
                "model": "synthetic", "thinking": thinking, "prompt": null, "maxTokens": most,
@@ -500,6 +500,34 @@ fn a_side_conversation_whose_parent_moved_on() {
     assert_recovered(&api);
 }
 
+/// What is old enough to be summarized can stop at an answer of the model. A
+/// request may not end there.
+#[test]
+fn a_summary_of_turns_that_end_with_an_answer() {
+    let api = Api::start(
+        Endpoint::Direct,
+        vec![says("one").using(900), says("two")],
+        vec![says(SUMMARY)],
+    );
+    let mut setup = summarizing(json!(false));
+    setup.gate["keepRecentParts"] = json!(1);
+    let mut chat = start(&api, setup);
+    chat.say("first");
+    assert_eq!(chat.say("second")["text"], "two");
+    assert_eq!(chat.recorded(context_gate::SUMMARY).len(), 1);
+    let request = &api.seen("condense")[0].body["messages"];
+    let roles: Vec<_> = request
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| &m["role"])
+        .collect();
+    assert_eq!(roles, ["user", "assistant", "user"]);
+    // What asks for the summary is no part of what the summary replaces.
+    let summary = &chat.recorded(context_gate::SUMMARY)[0];
+    assert_eq!(summary.payload["covers"].as_array().unwrap().len(), 2);
+}
+
 // --------------------------------------------- a model that always thinks
 
 #[test]
@@ -554,6 +582,26 @@ fn thinking_turned_off_for_a_model_that_always_thinks() {
         ]
     );
     assert_eq!(api.refused("main"), 1);
+}
+
+/// Only a way that worked is kept for the next request.
+#[test]
+fn what_did_not_help_is_not_kept() {
+    let api = Api::start(Endpoint::RefusesEffort, vec![], vec![]);
+    let mut chat = start(&api, Setup::default());
+    chat.dial(effort(json!(false)));
+    for _ in 0..2 {
+        let reply = chat.try_say("hello");
+        let message = reply["error"]["message"].as_str().unwrap();
+        assert!(message.contains("output_config"), "{message}");
+    }
+    let seen = api.seen("main");
+    assert_eq!(seen.len(), 4);
+    for tries in seen.chunks(2) {
+        assert_eq!(tries[0].body["thinking"], json!({"type": "disabled"}));
+        assert!(tries[1].body.get("thinking").is_none());
+    }
+    assert!(chat.notes().is_empty());
 }
 
 // --------------------------------------------- thinking without a signature
