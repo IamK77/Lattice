@@ -3,7 +3,7 @@ from pathlib import Path
 import tomllib
 import unittest
 
-from release_plan import Version, propose, cargo_manifest, cargo_lock, changelog, prepare_files
+from release_plan import Version, propose, cargo_manifest, cargo_lock, changelog, left_out, prepare_files
 
 
 class VersionTests(unittest.TestCase):
@@ -88,9 +88,40 @@ class ChangelogTests(unittest.TestCase):
         self.assertIn('## [Unreleased]\n\n## [1.1.0]', result)
         self.assertEqual(result.count('### Added'), 1)
         self.assertIn('- Curated detail.', result)
-        self.assertIn('cli: add a command', result)
-        self.assertNotIn('explain the command', result)
-        self.assertIn('### Breaking changes', result)
+        # What was written for users is not mixed with commit subjects.
+        self.assertNotIn('add a command', result)
+        self.assertNotIn('### Breaking changes', result)
+
+    def test_commit_subjects_fill_a_section_without_notes(self):
+        commits = [
+            {"sha": "a" * 40, "message": "feat(cli): add a command"},
+            {"sha": "b" * 40, "message": "docs: explain the command"},
+            {"sha": "c" * 40, "message": "fix!: require migration"},
+        ]
+        for empty in ['', '### Added\n\n### Fixed\n\n', '<!-- Write the\nnotes here. -->\n\n---\n\n']:
+            with self.subTest(empty=empty):
+                text = '# Changelog\n\n## [Unreleased]\n\n' + empty + '## [1.0.0]\n\nEarlier notes.\n'
+                result = changelog(text, "1.1.0", commits)
+                self.assertEqual(result.count('### Added'), 1)
+                self.assertIn('- cli: add a command (aaaaaaaaaaaa).', result)
+                self.assertIn('### Breaking changes', result)
+                self.assertNotIn('explain the command', result)
+                self.assertEqual(left_out(text, commits), [])
+
+    def test_commits_that_curated_notes_replace_are_listed_for_review(self):
+        text = '## [Unreleased]\n\nOne paragraph.\n\n## [1.0.0]\n\nEarlier notes.\n'
+        self.assertEqual(left_out(text, [
+            {"sha": "a" * 40, "message": "feat(cli): add a command\n\nDetails."},
+            {"sha": "b" * 40, "message": "chore: tidy"},
+            {"sha": "c" * 40, "message": "chore!: remove an interface"},
+            {"sha": "d" * 40, "message": "fix: rename it\n\nBREAKING CHANGE: it has another name."},
+        ]), [("feat(cli): add a command", "a" * 12, False), ("chore!: remove an interface", "c" * 12, True),
+             ("fix: rename it", "d" * 12, True)])
+        for notes in ['#123 is fixed.', '- One.', '    Indented.']:
+            text = f'## [Unreleased]\n\n{notes}\n'
+            self.assertEqual(len(left_out(text, [{"sha": "a" * 40, "message": "fix: it"}])), 1, notes)
+        with self.assertRaisesRegex(ValueError, "Invalid release commit"):
+            left_out(text, [{"sha": "a" * 40, "message": "no type"}])
 
     def test_missing_duplicate_or_empty_release_notes_are_rejected(self):
         for text in ['# Changelog', '## [Unreleased]\n', '## [Unreleased]\n\n## [1.0.0]\nold', '## [Unreleased]\n## [Unreleased]']:

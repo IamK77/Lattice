@@ -99,15 +99,25 @@ def cargo_lock(text, names, new):
     return result
 
 
-def changelog(text, version, commits):
+def split_changelog(text):
     marker = "## [Unreleased]"
-    if text.count(marker) != 1 or re.search(r"(?m)^## \[" + re.escape(version) + r"\]", text):
+    if text.count(marker) != 1:
         raise ValueError("Changelog needs one Unreleased section and no duplicate release.")
     introduction, remainder = text.split(marker)
     following = re.search(r"(?m)^## \[", remainder)
     body = remainder[:following.start()] if following else remainder
     history = remainder[following.start():] if following else ""
-    additions = {}
+    return introduction + marker, body, history
+
+
+def curated(body):
+    """Whether someone wrote notes; headings, rules and comments alone are none."""
+    body = re.sub(r"(?s)<!--.*?-->", "", body)
+    return any(re.search(r"\w", line) and not re.match(r"\s*#{1,6}\s", line) for line in body.splitlines())
+
+
+def noteworthy(commits):
+    """The commits that users may notice, each with its section in the changelog."""
     for commit in commits:
         parsed = parse(commit["message"])
         if parsed is None:
@@ -115,8 +125,27 @@ def changelog(text, version, commits):
         category = "Breaking changes" if parsed.breaking else {
             "feat": "Added", "fix": "Fixed", "perf": "Performance", "revert": "Fixed",
         }.get(parsed.kind)
-        if category is None:
-            continue
+        if category is not None:
+            yield commit, parsed, category
+
+
+def left_out(text, commits):
+    """Subjects that curated notes replace, for a reviewer to check against them."""
+    commits = list(noteworthy(commits))
+    if not curated(split_changelog(text)[1]):
+        return []
+    return [(commit["message"].splitlines()[0], commit["sha"][:12], parsed.breaking)
+            for commit, parsed, _ in commits]
+
+
+def changelog(text, version, commits):
+    if re.search(r"(?m)^## \[" + re.escape(version) + r"\]", text):
+        raise ValueError("Changelog needs one Unreleased section and no duplicate release.")
+    introduction, body, history = split_changelog(text)
+    additions = {}
+    # Notes written for users stand alone. Commit subjects only fill an empty section.
+    commits = list(noteworthy(commits))
+    for commit, parsed, category in [] if curated(body) else commits:
         # Notes are reviewed in a PR; no commit text is executed as a command.
         description = re.sub(r"([\\`*\[\]<>])", r"\\\1", parsed.description)
         scope = f"{parsed.scope}: " if parsed.scope else ""
@@ -132,7 +161,7 @@ def changelog(text, version, commits):
             body = body.rstrip() + f"\n\n{heading}\n\n" + "\n".join(entries) + "\n"
     if not body.strip():
         raise ValueError("A release needs reviewable change notes.")
-    return introduction + marker + f"\n\n## [{version}]\n\n" + body.strip() + "\n\n" + history
+    return introduction + f"\n\n## [{version}]\n\n" + body.strip() + "\n\n" + history
 
 
 def local_packages(manifest):
