@@ -1,4 +1,113 @@
 use super::*;
+use crate::models::{add_to, load_from};
+
+fn usable() -> Value {
+    json!({"adapter":"openai","model":"synthetic","baseUrl":"https://example.invalid/v1","apiKeyEnv":"SYNTHETIC_KEY"})
+}
+
+fn with(field: &str, value: Value) -> Value {
+    let mut spec = usable();
+    if field == "apiKey" {
+        spec.as_object_mut().unwrap().remove("apiKeyEnv");
+    }
+    spec[field] = value;
+    spec
+}
+
+#[test]
+fn every_accepted_entry_loads_back_without_a_complaint() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("models.json");
+    let accepted = [
+        usable(),
+        with("adapter", json!("anthropic")),
+        with("adapter", json!("responses")),
+        with("adapter", json!("interactions")),
+        with("baseUrl", json!("http://localhost:11434/v1/")),
+        with("apiKey", json!("synthetic-catalog-key")),
+        with("model", json!("vendor/model name:free")),
+    ];
+    for (at, spec) in accepted.iter().enumerate() {
+        add_to(&path, &format!("m{at}"), spec.clone()).unwrap();
+    }
+    let (entries, said) = load_from(&path);
+    assert_eq!(said, Vec::<String>::new());
+    assert_eq!(entries.len(), accepted.len());
+    // Offline scripts have neither an address nor a key to check.
+    add_to(&path, "offline", json!({"adapter":"scripted","model":"m"})).unwrap();
+    assert!(load_from(&path).0.iter().any(|entry| entry.id == "offline"));
+}
+
+#[test]
+fn an_unusable_new_entry_is_refused_and_the_file_is_left_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("models.json");
+    // Entries already in the file are not re-judged, whatever they contain.
+    let original = json!({"unknown":{"keep":true},"models":{
+        "hand-written":{"adapter":"openai","model":"m","baseUrl":"example.invalid?old","apiKey":"[redacted]","note":"keep"}
+    }})
+    .to_string();
+    std::fs::write(&path, &original).unwrap();
+    let mut both = usable();
+    both["apiKey"] = json!("synthetic-secret");
+    let mut neither = usable();
+    neither.as_object_mut().unwrap().remove("apiKeyEnv");
+    let refused = [
+        with("apiKey", json!("[redacted]")),
+        with("apiKey", json!(" [redacted] ")),
+        with("apiKey", json!("synthetic-secret\nsecond")),
+        with("apiKeyEnv", json!("synthetic-secret")),
+        with("apiKeyEnv", json!("1SYNTHETIC")),
+        both,
+        neither,
+        with("adapter", json!("claude")),
+        with("model", json!(" ")),
+        with("model", json!("line\nbreak")),
+        with("baseUrl", json!("")),
+        with("baseUrl", json!("example.invalid/v1")),
+        with("baseUrl", json!("file:///tmp/model")),
+        with("baseUrl", json!("https://synthetic-secret@example.invalid")),
+        with(
+            "baseUrl",
+            json!("https://example.invalid?key=synthetic-secret"),
+        ),
+        with(
+            "baseUrl",
+            json!("https://example.invalid/#synthetic-secret"),
+        ),
+        json!([]),
+    ];
+    for spec in refused {
+        let problem = add_to(&path, "new", spec.clone()).expect_err(&spec.to_string());
+        assert!(!problem.contains("synthetic-secret"), "{problem}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+    }
+    add_to(&path, "new", usable()).unwrap();
+    let mut expected: Value = serde_json::from_str(&original).unwrap();
+    expected["models"]["new"] = usable();
+    let written: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(written, expected);
+}
+
+#[test]
+fn a_repair_cannot_replace_a_key_with_another_unusable_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("models.json");
+    let original = json!({"models":{"one":with("apiKey", json!("[redacted]"))}});
+    std::fs::write(&path, original.to_string()).unwrap();
+    let mut snapshot = Snapshot::read(&path).unwrap();
+    for (field, value) in [
+        ("apiKey", "[redacted]"),
+        ("apiKey", "synthetic\tkey"),
+        ("apiKeyEnv", "not-a-name"),
+    ] {
+        assert!(snapshot.credential("one", field, value).is_err());
+        assert_eq!(snapshot.entry("one"), Some(&original["models"]["one"]));
+    }
+    snapshot
+        .credential("one", "apiKey", "synthetic-key")
+        .unwrap();
+}
 
 #[test]
 fn repairing_only_a_credential_preserves_every_other_field() {
@@ -29,8 +138,8 @@ fn stale_missing_or_existing_snapshots_never_overwrite_another_writer() {
         }
         let mut first = Snapshot::read(&path).unwrap();
         let mut stale = Snapshot::read(&path).unwrap();
-        first.insert("first", json!({})).unwrap();
-        stale.insert("stale", json!({})).unwrap();
+        first.insert("first", usable()).unwrap();
+        stale.insert("stale", usable()).unwrap();
         first.save().unwrap();
         let before = std::fs::read(&path).unwrap();
         assert!(stale.save().unwrap_err().contains("changed"));
@@ -47,7 +156,7 @@ fn old_fixed_staging_name_is_never_touched_and_new_file_is_private() {
     std::fs::write(&old_stage, "do not touch").unwrap();
     let mut snapshot = Snapshot::read(&path).unwrap();
     snapshot
-        .insert("one", json!({"apiKey":"synthetic-secret"}))
+        .insert("one", with("apiKey", json!("synthetic-secret")))
         .unwrap();
     snapshot.save().unwrap();
     assert_eq!(std::fs::read_to_string(old_stage).unwrap(), "do not touch");

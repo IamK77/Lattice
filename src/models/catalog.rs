@@ -1,5 +1,6 @@
 //! Optimistic, non-destructive catalog editing shared by frontend writers.
 //! The lock coordinates participating writers, not arbitrary external editors.
+use crate::kernel::log::REDACTED;
 use serde_json::{json, Value};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -61,16 +62,17 @@ impl Snapshot {
 
     pub fn insert(&mut self, id: &str, spec: Value) -> Result<(), String> {
         validate_name(id)?;
+        if self.entry(id).is_some() {
+            return Err(format!("{id:?} is already in the catalog"));
+        }
+        validate_entry(&spec)?;
         if self.document.get("models").is_none() {
             self.document["models"] = json!({});
         }
-        let models = self.document["models"]
+        self.document["models"]
             .as_object_mut()
-            .expect("validated object");
-        if models.contains_key(id) {
-            return Err(format!("{id:?} is already in the catalog"));
-        }
-        models.insert(id.to_owned(), spec);
+            .expect("validated object")
+            .insert(id.to_owned(), spec);
         Ok(())
     }
 
@@ -90,8 +92,10 @@ impl Snapshot {
 
     /// Repair only the credential fields; preserve the target and unknown data.
     pub fn credential(&mut self, id: &str, field: &str, value: &str) -> Result<(), String> {
-        if !matches!(field, "apiKey" | "apiKeyEnv") || value.is_empty() {
-            return Err("a nonempty credential or environment reference is required".into());
+        match field {
+            "apiKey" => validate_key(value)?,
+            "apiKeyEnv" => validate_key_variable(value)?,
+            _ => return Err("a credential is stored in apiKey or apiKeyEnv".into()),
         }
         let spec = self
             .document
@@ -205,6 +209,106 @@ pub fn validate_name(id: &str) -> Result<(), String> {
         return Err("use lower-case letters, digits, dot, dash or underscore, starting with a letter or digit".into());
     }
     Ok(())
+}
+
+/// The dialects an entry can name.
+pub const ADAPTERS: [&str; 5] = [
+    "openai",
+    "anthropic",
+    "responses",
+    "interactions",
+    "scripted",
+];
+
+/// What a new entry must satisfy whichever interface adds it: otherwise the
+/// loader skips it, or no request can be made from it. Entries already in the
+/// file are not judged again. Messages never repeat what was entered, because
+/// a key can be typed into the wrong field.
+pub fn validate_entry(spec: &Value) -> Result<(), String> {
+    validate_target(spec)?;
+    match (text(spec, "apiKey"), text(spec, "apiKeyEnv")) {
+        // An offline script has nobody to present a key to.
+        ("", "") if text(spec, "adapter") == "scripted" => Ok(()),
+        ("", "") => Err("fill in one of the two key fields: the key itself, or the \
+                         name of a variable holding it"
+            .into()),
+        (key, "") => validate_key(key),
+        ("", name) => validate_key_variable(name),
+        _ => Err(
+            "fill in ONE of the two key fields — writing both leaves it \
+                  unsaid which one is meant"
+                .into(),
+        ),
+    }
+}
+
+/// The dialect, the model and the address, without the credential.
+pub fn validate_target(spec: &Value) -> Result<(), String> {
+    let adapter = text(spec, "adapter");
+    if !ADAPTERS.contains(&adapter) {
+        return Err("no such dialect — use openai for Chat Completions, \
+                    responses for Responses, interactions for Google Interactions, \
+                    or anthropic for Messages"
+            .into());
+    }
+    let model = text(spec, "model");
+    if model.trim().is_empty() || model.chars().any(char::is_control) {
+        return Err(
+            "the endpoint has to be told which model to run, in one line of plain text".into(),
+        );
+    }
+    if adapter == "scripted" {
+        return Ok(());
+    }
+    validate_endpoint(text(spec, "baseUrl"))
+}
+
+/// Adapters append their own path to this address and send the key in a
+/// header, so a query, a fragment or a login in it can only break the request.
+pub fn validate_endpoint(address: &str) -> Result<(), String> {
+    let url = reqwest::Url::parse(address)
+        .ok()
+        .filter(|url| matches!(url.scheme(), "http" | "https") && url.host_str().is_some())
+        .ok_or("the endpoint needs a complete address, starting with https:// or http://")?;
+    if !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return Err(
+            "the endpoint address cannot contain a login, a ? query or a # fragment".into(),
+        );
+    }
+    Ok(())
+}
+
+/// `[redacted]` is what the ledger shows in place of a key; it lands here when
+/// this file is written back from a recorded copy.
+pub fn validate_key(key: &str) -> Result<(), String> {
+    if key.trim().is_empty() || key.trim() == REDACTED || key.chars().any(char::is_control) {
+        return Err(format!(
+            "that is not a usable key — enter the real one, in one line, not {REDACTED}"
+        ));
+    }
+    Ok(())
+}
+
+pub fn validate_key_variable(name: &str) -> Result<(), String> {
+    if name.is_empty()
+        || name.starts_with(|c: char| c.is_ascii_digit())
+        || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    {
+        return Err(
+            "a key variable is named with letters, digits and underscores — \
+                    this field takes the name, not the key"
+                .into(),
+        );
+    }
+    Ok(())
+}
+
+fn text<'a>(spec: &'a Value, field: &str) -> &'a str {
+    spec.get(field).and_then(Value::as_str).unwrap_or("")
 }
 
 #[cfg(test)]

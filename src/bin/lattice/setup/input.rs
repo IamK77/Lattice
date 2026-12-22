@@ -1,6 +1,6 @@
 //! Input semantics are independent of presentation language and prompt implementation.
-use super::{discovery, i18n::Id, validate_target};
-use serde_json::json;
+use super::{discovery, i18n::Id};
+use lattice::models::catalog;
 
 #[derive(Clone)]
 pub(super) enum Field {
@@ -18,29 +18,25 @@ impl Field {
     pub fn validate(&self, raw: &str) -> std::result::Result<(), Id> {
         let text = raw.trim();
         let error = match self {
-            Self::Url => {
-                validate_target(&json!({"adapter":"openai","model":"draft","baseUrl":text}))
-                    .err()
-                    .map(|_| Id::BadUrl)
-            }
+            Self::Url => catalog::validate_endpoint(text)
+                .is_err()
+                .then_some(Id::BadUrl),
             Self::Model => (!discovery::valid_id(text)).then_some(Id::BadModel),
             Self::Name(taken) => {
-                if lattice::models::catalog::validate_name(text).is_err() {
+                if catalog::validate_name(text).is_err() {
                     Some(Id::BadName)
                 } else {
                     taken.iter().any(|n| n == text).then_some(Id::DuplicateName)
                 }
             }
             Self::Env => {
-                let valid = !text.is_empty()
-                    && text.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-                    && !text.starts_with(|c: char| c.is_ascii_digit());
-                (!valid || !std::env::var(text).is_ok_and(|v| !v.is_empty())).then_some(Id::BadEnv)
+                // Setup goes on to use the key, so the variable must also be
+                // set now. The panel can name one that is set later.
+                (catalog::validate_key_variable(text).is_err()
+                    || !std::env::var(text).is_ok_and(|v| !v.is_empty()))
+                .then_some(Id::BadEnv)
             }
-            Self::Key => {
-                (text.is_empty() || text == "[redacted]" || text.chars().any(char::is_control))
-                    .then_some(Id::BadKey)
-            }
+            Self::Key => catalog::validate_key(text).is_err().then_some(Id::BadKey),
             Self::Tokens | Self::OutputTokens(_) => match parse_tokens(text) {
                 None => Some(Id::BadTokens),
                 Some(n) => {

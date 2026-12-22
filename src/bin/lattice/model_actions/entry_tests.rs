@@ -184,18 +184,60 @@ fn settings_keep_local_effort_and_event_confirmed_model_boundaries() {
     });
 }
 
+const SPARE: [&str; 6] = [
+    "spare",
+    "openai",
+    "spare-model",
+    "https://fixture.invalid/v1",
+    "not-a-real-key-model-actions",
+    "",
+];
+
 fn fill_form(ui: &mut Ui) {
-    for value in [
-        "spare",
-        "openai",
-        "spare-model",
-        "https://fixture.invalid/v1",
-        "not-a-real-key-model-actions",
-        "",
-    ] {
+    fill_form_with(ui, SPARE);
+}
+
+fn fill_form_with(ui: &mut Ui, values: [&str; 6]) {
+    for value in values {
         assert!(ui.controls.paste_form(value));
         ui.controls.next_field();
     }
+}
+
+/// The panel used to answer "added" to entries the loader skips or no request
+/// can use, so the model was missing from the list the message pointed at.
+#[test]
+fn the_panel_keeps_the_form_open_for_an_entry_that_could_not_be_used() {
+    test_support::isolated(|| {
+        let (mut ui, live) = fixture();
+        run_slash(&mut ui, "/model", Some(live.session()));
+        let rows = ui.domain.model.catalog().rows.len();
+        for (at, bad) in [
+            (4, "[redacted]"),
+            (3, "fixture.invalid/v1"),
+            (3, "https://fixture.invalid/v1?key=not-a-real-key"),
+        ] {
+            let mut values = SPARE;
+            values[at] = bad;
+            press(&mut ui, &live, KeyCode::Char('a'));
+            fill_form_with(&mut ui, values);
+            press(&mut ui, &live, KeyCode::Enter);
+            let form = ui.controls.form().expect("a refused entry stays editable");
+            let problem = form.problem.as_deref().expect("the form says why");
+            assert!(!problem.contains("not-a-real-key"), "{problem}");
+            assert_eq!(form.values, values.map(str::to_string));
+            assert_eq!(ui.domain.model.catalog().rows.len(), rows);
+            assert!(!lattice::models::path().unwrap().exists());
+            press(&mut ui, &live, KeyCode::Esc);
+        }
+        assert!(
+            through_barrier(&live).iter().all(|render| !matches!(render,
+                RenderEvent::Appended(event)
+                    if event.event_type == silent_ui::CATALOG_CHANGED
+                        && event.payload["action"] == "added")),
+            "a refused entry is not recorded as a catalog change"
+        );
+    });
 }
 
 fn running_identity_protects_an_edited_catalog_row(at_confirmation: bool) {

@@ -392,6 +392,76 @@ fn endpoint_validation_rejects_hidden_credentials_and_non_http_schemes() {
     }
 }
 
+/// Two interfaces add models. What one refuses to write, the other must too.
+#[test]
+fn setup_and_the_model_panel_refuse_the_same_values() {
+    let panel = |field: usize, value: &str| {
+        let mut form = lattice::view::ModelForm {
+            values: [
+                "m",
+                "openai",
+                "synthetic",
+                "https://example.invalid/v1",
+                "",
+                "",
+            ]
+            .map(str::to_string),
+            ..Default::default()
+        };
+        // A variable name is the alternative to a key, never beside one.
+        form.values[4] = if field == 5 { "" } else { "synthetic-key" }.into();
+        form.values[field] = value.into();
+        form.entry().is_ok()
+    };
+    for (field, question, usable, refused) in [
+        (
+            3,
+            Field::Url,
+            &["https://example.invalid", "http://localhost:11434/v1/"][..],
+            &[
+                "",
+                "example.invalid/v1",
+                "localhost:11434",
+                "file:///tmp/model",
+                "https://key@example.invalid",
+                "https://example.invalid?key=secret",
+                "https://example.invalid/#secret",
+            ][..],
+        ),
+        (
+            2,
+            Field::Model,
+            &["vendor/model:free"],
+            &[" ", "line\nbreak"],
+        ),
+        (
+            4,
+            Field::Key,
+            &["synthetic-key"],
+            &["[redacted]", " [redacted] ", "synthetic\u{7}key"],
+        ),
+    ] {
+        for (values, expected) in [(usable, true), (refused, false)] {
+            for value in values {
+                assert_eq!(
+                    question.validate(value).is_ok(),
+                    expected,
+                    "setup: {value:?}"
+                );
+                assert_eq!(panel(field, value), expected, "panel: {value:?}");
+            }
+        }
+    }
+    // Setup needs the variable to be set already; both need a real name.
+    for name in ["not-a-name", "1ST", "A=B"] {
+        assert!(
+            Field::Env.validate(name).is_err() && !panel(5, name),
+            "{name}"
+        );
+    }
+    assert!(panel(5, "SET_LATER"));
+}
+
 #[cfg(unix)]
 #[test]
 fn returning_to_setup_choices_retains_the_complete_unsaved_draft() {

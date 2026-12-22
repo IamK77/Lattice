@@ -222,59 +222,21 @@ impl ModelForm {
     ///
     /// Checked here rather than at the next start, because a catalog is
     /// hand-shaped and the failure mode it must not have is "the model I added
-    /// did not appear".
+    /// did not appear". The rules are the catalog's own, shared with setup.
     pub fn entry(&self) -> Result<(String, serde_json::Value), String> {
-        let [id, adapter, model, base_url, api_key, key_env] = &self.values;
-        let (id, adapter, model) = (id.trim(), adapter.trim(), model.trim());
-        if model.is_empty() {
-            return Err("the endpoint has to be told which model to run".to_string());
-        }
-        if ![
-            "openai",
-            "anthropic",
-            "responses",
-            "interactions",
-            "scripted",
-        ]
-        .contains(&adapter)
-        {
-            return Err(format!(
-                "no dialect called {adapter:?} — use openai for Chat Completions, \
-                 responses for Responses, interactions for Google Interactions, \
-                 or anthropic for Messages"
-            ));
-        }
-        let (api_key, key_env) = (api_key.trim(), key_env.trim());
-        if adapter != "scripted" {
-            if base_url.trim().is_empty() {
-                return Err("an endpoint with no address cannot be reached".to_string());
-            }
-            match (api_key.is_empty(), key_env.is_empty()) {
-                (true, true) => {
-                    return Err("fill in one of the two key fields: the key itself, or the \
-                     name of a variable holding it"
-                        .to_string())
-                }
-                (false, false) => {
-                    return Err(
-                        "fill in ONE of the two key fields — writing both leaves it \
-                     unsaid which one is meant"
-                            .to_string(),
-                    )
-                }
-                _ => {}
-            }
-        }
+        let [id, adapter, model, base_url, api_key, key_env] =
+            self.values.each_ref().map(|value| value.trim());
         let mut spec = serde_json::json!({"adapter": adapter, "model": model});
-        if !base_url.trim().is_empty() {
-            spec["baseUrl"] = serde_json::json!(base_url.trim());
+        for (field, value) in [
+            ("baseUrl", base_url),
+            ("apiKey", api_key),
+            ("apiKeyEnv", key_env),
+        ] {
+            if !value.is_empty() {
+                spec[field] = serde_json::json!(value);
+            }
         }
-        if !api_key.is_empty() {
-            spec["apiKey"] = serde_json::json!(api_key);
-        }
-        if !key_env.is_empty() {
-            spec["apiKeyEnv"] = serde_json::json!(key_env);
-        }
+        crate::models::catalog::validate_entry(&spec)?;
         Ok((id.to_string(), spec))
     }
 }

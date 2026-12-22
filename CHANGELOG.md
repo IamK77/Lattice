@@ -33,6 +33,13 @@ release. Published artifacts and their publication dates are recorded in
 - On macOS, `Watch` no longer hangs on a directory tree that contains a named
   pipe.
 
+### Fixed
+
+- Adding a model in the model panel now applies the same checks as first-run
+  setup. An incomplete address, a `[redacted]` placeholder, or a key typed
+  where a variable name belongs is refused in the form, instead of being saved
+  as a model that never appears or never answers.
+
 ## [0.1.0]
 
 ### Added
