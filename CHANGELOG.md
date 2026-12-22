@@ -23,6 +23,10 @@ release. Published artifacts and their publication dates are recorded in
   `StreamHost::open_derived_with` are gone; declare event types when opening a
   ledger, and use `scan_back`, `Redactor::apply` and `StreamHost::open_derived`
   or `open_observing`.
+- `Watch` keeps going when it cannot read part of a directory tree and lists the
+  paths it does not cover as `unwatched`. Before, the whole watch failed.
+- On macOS, a `Watch` with `recursive: false` on a directory names the directory,
+  not the file that was added or removed in it.
 
 ### Removed
 
@@ -31,18 +35,11 @@ release. Published artifacts and their publication dates are recorded in
   write your own client, see the
   [daemon protocol (Chinese)](docs/contracts/07-daemon-protocol.zh-CN.md) and
   the small client in `scripts/daemon-client/`.
-- `Watch` keeps going when it cannot read part of a directory tree and lists the
-  paths it does not cover as `unwatched`. Before, the whole watch failed.
-- On macOS, a `Watch` with `recursive: false` on a directory names the directory,
-  not the file that was added or removed in it.
 
 ### Fixed
 
 - On macOS, `Watch` no longer hangs on a directory tree that contains a named
   pipe.
-
-### Fixed
-
 - Adding a model in the model panel now applies the same checks as first-run
   setup. An incomplete address, a `[redacted]` placeholder, or an unusable
   variable name is refused in the form, instead of being saved as a model that
