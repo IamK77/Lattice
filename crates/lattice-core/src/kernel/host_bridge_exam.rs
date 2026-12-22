@@ -38,6 +38,23 @@ pub(crate) fn examine_bridge(
     if let Some(problem) = protocol::unsupported(manifest) {
         return vec![problem];
     }
+    let problems = sit(manifest, options, false);
+    if !problems.is_empty() || !reads_history(manifest) {
+        return problems;
+    }
+    // A component that reads must also get along with reads that fail.
+    let problems = sit(manifest, options, true).into_iter();
+    problems
+        .map(|problem| format!("when its history cannot be read, {problem}"))
+        .collect()
+}
+
+fn reads_history(manifest: &ComponentManifest) -> bool {
+    let features = protocol::shared_features(manifest);
+    features.iter().any(|name| name == protocol::HISTORY_READ)
+}
+
+fn sit(manifest: &ComponentManifest, options: &BridgeExamOptions, broken: bool) -> Vec<String> {
     let mut log = EventLog::in_memory(ce::core_event_decls(), "exam");
     if let Err(error) = log.register_types(&manifest.events) {
         return vec![format!("its event types cannot be registered: {error}")];
@@ -46,8 +63,19 @@ pub(crate) fn examine_bridge(
     let (wake, _wakes) = mpsc::channel();
     let (overheard, lines) = mpsc::channel();
     let config = options.config.clone();
-    let mut seat = BridgeSeat::new("candidate", manifest, config, &options.env_deny, &log);
+    let foreign = Arc::default();
+    let mut seat = BridgeSeat::new(
+        "candidate",
+        manifest,
+        config,
+        &options.env_deny,
+        &log,
+        &foreign,
+    );
     seat.overheard = Some(overheard);
+    if let Some(history) = &mut seat.history {
+        history.broken = broken;
+    }
     let mut candidate = match materialise(&seat, &central, &wake) {
         Ok(child) => child,
         Err(error) => return vec![format!("its process could not be started: {error}")],
@@ -58,10 +86,11 @@ pub(crate) fn examine_bridge(
     let deadline = manifest.handle_timeout_ms.map(Duration::from_millis);
     let mut limit = deadline.unwrap_or(PATIENCE).max(PATIENCE);
     let asked = deliveries(manifest, &options.samples);
-    let _ = candidate.say(&json!({"exam.unknown": {}}));
+    candidate.input.control(json!({"exam.unknown": {}}));
     // Every port once, and then the first one again, cancelled at once.
     let plain = asked.iter().map(|asked| (asked, false));
-    for ((port, draft), cancelled) in plain.chain(asked.first().map(|asked| (asked, true))) {
+    let again = asked.first().filter(|_| !broken).map(|asked| (asked, true));
+    for ((port, draft), cancelled) in plain.chain(again) {
         let event = match log.append(draft.clone(), "exam") {
             Ok(event) => event,
             Err(problem) => {
@@ -79,8 +108,8 @@ pub(crate) fn examine_bridge(
         limit = deadline.unwrap_or(PATIENCE).max(Duration::from_secs(1));
     }
 
-    let _ = candidate.say(&json!({"stop": {}}));
-    candidate.stdin = None;
+    candidate.input.control(json!({"stop": {}}));
+    candidate.input.close();
     let answered = problems.is_empty();
     if answered && !exits(candidate.pid, FAREWELL) {
         problems.push("it did not exit when told to stop".into());
@@ -88,6 +117,7 @@ pub(crate) fn examine_bridge(
     // Before its exit is collected, while the id is still its own.
     kill_group(candidate.pid);
     let _ = candidate.child.wait();
+    candidate.input.abandon();
     // Whatever it left running outside its group may hold its output open for
     // good. That is allowed, so the reader is then left behind.
     let patience = Instant::now() + Duration::from_secs(1);
@@ -98,10 +128,14 @@ pub(crate) fn examine_bridge(
     if answered && candidate.processed.try_recv().is_ok() {
         problems.push(TOO_MANY.into());
     }
+    let reads = reads_history(manifest);
     let mut refused: BTreeSet<String> = lines
         .try_iter()
         .take(MOST_LINES)
-        .filter_map(misshapen)
+        .filter_map(|line| match line.get("read") {
+            Some(_) if !reads => Some("it sent `read` without declaring history.read".into()),
+            _ => misshapen(line),
+        })
         .collect();
     for message in sent.try_iter().take(MOST_LINES) {
         if let Message::Emission { port, draft, .. } = message {
@@ -164,10 +198,9 @@ fn deliver(
     let mut line = deliver_line(port, event);
     line["deliver"]["exam"] = json!("a field of a later version");
     line["deliver"]["event"]["exam"] = json!("a field of a later version");
-    // A pipe that is closed shows below as a process that ended.
-    let _ = candidate.say(&line);
+    candidate.input.deliver(line);
     if cancelled {
-        let _ = candidate.say(&json!({"cancel": {}}));
+        candidate.input.control(json!({"cancel": {}}));
     }
     let what = format!(
         "a{} delivery of {} on port {port} (unknown lines and fields before and in it \
@@ -203,6 +236,7 @@ fn misshapen(line: Value) -> Option<String> {
             "notice",
             include_str!("../../../../schemas/bridge/notice.json"),
         ),
+        ("read", include_str!("../../../../schemas/bridge/read.json")),
     ];
     let (kind, schema) = schemas.iter().find(|(kind, _)| line.get(kind).is_some())?;
     let schema = serde_json::from_str(schema).expect("the schema is valid JSON");

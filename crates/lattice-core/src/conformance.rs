@@ -223,6 +223,9 @@ pub struct BridgeExamOptions {
 /// Every input port gets one event, and the first port a second one, so a tool
 /// runs twice, with no arguments.
 ///
+/// A component that uses `history.read` is started a second time, and each port
+/// gets one more event. All it asks for then fails, and it has to answer still.
+///
 /// The exam has small valid events of the core's own types. A port that accepts
 /// only other types, and none that the options have a sample of, is left out.
 ///
