@@ -40,11 +40,14 @@ through a normal reviewed PR. It must be above the last published stable version
 Provide reviewable notes under `## [Unreleased]` in `CHANGELOG.md`; an explicit
 version override does not manufacture notes for a maintenance-only release.
 
-The preparer synchronizes Cargo, its local lockfile entry, the private frontend
-package and lockfile, and the Changelog. Locked dependency versions are retained.
-Curated notes and historical sections survive; user-facing non-merge commits add
-candidate notes. The generated `.release-candidate.json` records the source,
-previous publication, and proposed version. It is an audit record, not an approval.
+The preparer synchronizes Cargo, its local lockfile entries, and the Changelog.
+Locked dependency versions are retained. Notes written under `## [Unreleased]` and
+historical sections are taken over as they are. The subjects of user-facing
+commits are then not added; the candidate PR lists them instead, so that a reviewer
+can check whether the notes leave something out. Only when there are no notes do
+the subjects of user-facing non-merge commits become the notes. The generated
+`.release-candidate.json` records the source, previous publication, and proposed
+version. It is an audit record, not an approval.
 
 ## Updates, interruptions, and deliberate edits
 
