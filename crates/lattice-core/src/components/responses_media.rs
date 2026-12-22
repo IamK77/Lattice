@@ -1,5 +1,5 @@
 //! Generated images are durable documents, never base64 ledger lines.
-use crate::contracts::document::{store_bytes, DocRef};
+use crate::contracts::document::{store_bytes, DocRef, Shelves};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::{json, Value};
 use std::path::Path;
@@ -34,7 +34,7 @@ pub fn persist(response: &mut Value, directory: Option<&Path>) -> Result<(), Str
         validate_png(&bytes)?;
         let directory = directory.ok_or("generated images require a persistent ledger")?;
         let reference = store_bytes(directory, &bytes, "png")?;
-        read_png(&reference, directory)?;
+        read_png(&reference, &directory.into())?;
         item.as_object_mut()
             .ok_or("image item must be an object")?
             .remove("result");
@@ -47,11 +47,11 @@ pub fn persist(response: &mut Value, directory: Option<&Path>) -> Result<(), Str
 
 /// A stateless edit uses the locally saved pixels, not an expiring provider ID.
 /// Keep the generation metadata in the ledger; send a normal image input here.
-pub fn restore_input(items: Vec<Value>, directory: Option<&Path>) -> Result<Vec<Value>, String> {
+pub fn restore_input(items: Vec<Value>, shelves: Option<&Shelves>) -> Result<Vec<Value>, String> {
     items.into_iter().map(|mut item| {
         if item["type"] == "function_call_output" {
             if let Some(result) = item["output"].as_str().and_then(|text| serde_json::from_str::<Value>(text).ok()) {
-                let images = super::media_document::tool_pngs(&result, directory)?;
+                let images = super::media_document::tool_pngs(&result, shelves)?;
                 if !images.is_empty() {
                     let mut content = vec![json!({"type":"input_text","text":item["output"]})];
                     for data in images {
@@ -64,7 +64,7 @@ pub fn restore_input(items: Vec<Value>, directory: Option<&Path>) -> Result<Vec<
         }
         if item["type"] != "image_generation_call" { return Ok(item); }
         let reference = DocRef::of(&item["image"]).ok_or("generated image reference is invalid")?;
-        let bytes = read_png(&reference, directory.ok_or("image history requires its ledger directory")?)?;
+        let bytes = read_png(&reference, shelves.ok_or("image history requires its ledger directory")?)?;
         if bytes.len() > MAX_IMAGE_BYTES { return Err("image history exceeds 20 MiB".into()); }
         validate_png(&bytes)?;
         Ok(json!({"type":"message","role":"user","content":[
@@ -102,7 +102,7 @@ mod tests {
         let reopened: Value = serde_json::from_slice(&serialized).unwrap();
         let restored = restore_input(
             reopened["output"].as_array().unwrap().clone(),
-            Some(directory.path()),
+            Some(&directory.path().into()),
         )
         .unwrap();
         assert_eq!(
@@ -114,7 +114,7 @@ mod tests {
         std::fs::remove_file(directory.path().join(reference.file)).unwrap();
         assert!(restore_input(
             response["output"].as_array().unwrap().clone(),
-            Some(directory.path())
+            Some(&directory.path().into())
         )
         .is_err());
     }
@@ -125,13 +125,13 @@ mod tests {
         let result = json!({"completedActions":1,"latticeImages":[{"file":reference.file,"mediaType":"image/png"}]}).to_string();
         let restored = restore_input(
             vec![json!({"type":"function_call_output","call_id":"call_browser","output":result})],
-            Some(directory.path()),
+            Some(&directory.path().into()),
         )
         .unwrap();
         assert_eq!(restored[0]["type"], "function_call_output");
         assert_eq!(restored[0]["call_id"], "call_browser");
         assert_eq!(restored[0]["output"][1]["type"], "input_image");
-        assert!(restore_input(vec![json!({"type":"function_call_output","output":json!({"latticeImages":[{"file":"../secret"}]}).to_string()})], Some(directory.path())).is_err());
+        assert!(restore_input(vec![json!({"type":"function_call_output","output":json!({"latticeImages":[{"file":"../secret"}]}).to_string()})], Some(&directory.path().into())).is_err());
     }
 
     #[test]

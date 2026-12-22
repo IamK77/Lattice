@@ -94,20 +94,13 @@ pub(super) fn export(args: Vec<String>) -> std::io::Result<()> {
         });
 
     // Never truncate an input ledger (including a hard-link alias) or an
-    // earlier export before the source has even been read.
-    let mut file = std::io::BufWriter::new(
-        std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&out)?,
-    );
-    let report = lattice::export(
-        &ledger,
-        &mut file,
-        &lattice::core_events::core_event_decls(),
-    )?;
-    use std::io::Write;
-    file.flush()?;
+    // earlier export.
+    let mut options = std::fs::OpenOptions::new();
+    let file = options.write(true).create_new(true).open(&out)?;
+    let report = write_export(&ledger, file).inspect_err(|_| {
+        // Part of an export looks like one, and would block the next attempt.
+        let _ = std::fs::remove_file(&out);
+    })?;
 
     println!(
         "{}: {} events, {} documents folded back in, {} bytes -> {}",
@@ -126,6 +119,18 @@ pub(super) fn export(args: Vec<String>) -> std::io::Result<()> {
         );
     }
     Ok(())
+}
+
+fn write_export(
+    ledger: &std::path::Path,
+    file: std::fs::File,
+) -> std::io::Result<lattice::Exported> {
+    use std::io::Write;
+    let mut file = std::io::BufWriter::new(file);
+    let types = lattice::core_events::core_event_decls();
+    let report = lattice::export(ledger, &mut file, &types)?;
+    file.flush()?;
+    Ok(report)
 }
 
 /// Rewriting, archiving and deleting are opt-in through the ledger policy.

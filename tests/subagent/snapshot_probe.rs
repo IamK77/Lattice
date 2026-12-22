@@ -263,12 +263,16 @@ impl ProbeRun {
         let documents =
             lattice::contracts::document::documents_dir(&self.root.path().join("chat-sub-1.jsonl"));
         for ask in asks {
-            let system =
-                lattice::contracts::document::resolve(&ask.payload["system"], Some(&documents))
-                    .unwrap();
-            let tools =
-                lattice::contracts::document::resolve(&ask.payload["tools"], Some(&documents))
-                    .unwrap();
+            let system = lattice::contracts::document::resolve(
+                &ask.payload["system"],
+                Some(&documents.as_path().into()),
+            )
+            .unwrap();
+            let tools = lattice::contracts::document::resolve(
+                &ask.payload["tools"],
+                Some(&documents.as_path().into()),
+            )
+            .unwrap();
             assert!(system
                 .as_str()
                 .unwrap()

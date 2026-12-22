@@ -132,6 +132,37 @@ mod tests {
     }
 
     #[test]
+    fn a_branch_finds_shared_events_and_no_others_of_its_parent() {
+        let root = tempfile::tempdir().unwrap();
+        let mut parent = log(root.path(), 20, 10);
+        let (path, types) = (root.path().join("b.ledger"), ce::core_event_decls());
+        EventLog::fork(&root.path().join("fixture.ledger"), 15, &path, "b").unwrap();
+        let say = |log: &mut EventLog| {
+            let said = EventDraft::new(ce::USER_MESSAGE, &[], json!({"text": "later"}));
+            log.append(said, "ui").unwrap()
+        };
+        let mut branch = EventLog::open(types, "b", Some(path)).unwrap();
+        let (own, later) = (say(&mut branch), say(&mut parent));
+        let events = parent.replay(1).unwrap();
+        let history = History::new(branch.reader(), Arc::default());
+        let get = |id: &str| history.answer(&json!({"op": "get", "id": id}))["readResult"].clone();
+        for event in &events[..15] {
+            assert_eq!(get(&event.id)["event"], json!(event));
+        }
+        assert_eq!(get(&own.id)["event"], json!(own));
+        // Its own event 16 has the number of one of the parent's.
+        for event in events[15..].iter().chain([&later]) {
+            assert_ne!(get(&event.id)["event"], json!(event));
+        }
+        let all: Vec<u64> = (1..=16).collect();
+        assert_eq!(page(&history, json!({"limit": 500})), all);
+        // The parent as a stream is another matter, and has to be allowed.
+        let other = json!({"op": "page", "stream": "fixture"});
+        let code = &history.answer(&other)["readResult"]["error"]["code"];
+        assert_eq!(code, "history.unknown_stream");
+    }
+
+    #[test]
     fn pages_lead_back_to_the_beginning_whatever_they_are_filtered_by() {
         let root = tempfile::tempdir().unwrap();
         let log = log(root.path(), 200, 10);

@@ -220,7 +220,7 @@ pub fn identity_for_event(
     if !eligible_event(&event.event_type) {
         return Ok(None);
     }
-    if event.stream != reader.stream() {
+    if !reader.holds(&event.stream, event.seq)? {
         return Err(io::Error::other(
             "background event belongs to another stream",
         ));

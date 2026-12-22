@@ -337,7 +337,8 @@ impl Recovery {
             // Older projections accepted late duplicate completions and may
             // retain the wrong summary or failure pause. Rebuild once from
             // immutable history instead of upgrading that unproven state.
-            let checkpoint = reader.load_checkpoint::<Observations>(KEY, VERSION, through)?;
+            let checkpoint =
+                reader.load_shared_checkpoint::<Observations>(KEY, VERSION, through)?;
             if let Some(reason) = checkpoint.cold_reason {
                 if persist && reader.path().is_some() {
                     eprintln!("slow recovery for {KEY}: {reason}");

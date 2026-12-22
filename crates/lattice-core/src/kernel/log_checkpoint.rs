@@ -30,7 +30,8 @@ pub(super) struct PendingCache {
 pub struct Checkpoint<T> {
     pub through: u64,
     pub state: Option<T>,
-    /// Why existing derived state could not be reused. Normal absence has no reason.
+    /// Why existing derived state could not be reused, even if there is other
+    /// state now. Normal absence has no reason.
     pub cold_reason: Option<String>,
 }
 
@@ -114,7 +115,7 @@ impl LogReader {
             }
             None => {
                 let checkpoint: super::Checkpoint<crate::contracts::core_events::PendingCalls> =
-                    self.load_checkpoint(&key, 2, through)?;
+                    self.load_shared_checkpoint(&key, 2, through)?;
                 // A missing cache is an expected cold path, not a terminal
                 // message. In particular, legacy ledgers cannot persist it.
                 (
@@ -153,6 +154,28 @@ impl LogReader {
         version: u32,
         through: u64,
     ) -> io::Result<Checkpoint<T>> {
+        self.load_checkpoint_from(consumer, version, through, false)
+    }
+
+    /// The same, but a branch may also start from what an ancestor saved within
+    /// the shared history. Only for state that depends on nothing but the events:
+    /// not on the stream it is read from, nor on files beside the ledger.
+    pub(crate) fn load_shared_checkpoint<T: DeserializeOwned>(
+        &self,
+        consumer: &str,
+        version: u32,
+        through: u64,
+    ) -> io::Result<Checkpoint<T>> {
+        self.load_checkpoint_from(consumer, version, through, true)
+    }
+
+    fn load_checkpoint_from<T: DeserializeOwned>(
+        &self,
+        consumer: &str,
+        version: u32,
+        through: u64,
+        shared: bool,
+    ) -> io::Result<Checkpoint<T>> {
         let cold = |cold_reason: Option<String>| Checkpoint {
             through: 0,
             state: None,
@@ -169,38 +192,63 @@ impl LogReader {
             .path
             .as_ref()
             .ok_or_else(|| io::Error::other("segmented history has no path"))?;
-        let stored = match read(&path(root, consumer)) {
-            Ok(stored) => stored,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(cold(None)),
-            Err(error) => return Ok(cold(Some(error.to_string()))),
-        };
-        let data = stored.data;
-        if data.format != 1
-            || data.consumer != consumer
-            || data.version != version
-            || data.stream != self.stream
-            || data.through > through
-            || data.through > history.len() as u64
-        {
-            return Ok(cold(Some(
-                "recovery checkpoint identity, version or boundary mismatch".into(),
-            )));
+        // An ancestor's is only read. This stream saves its own from then on.
+        let mut places = vec![(root.clone(), self.stream.clone(), through)];
+        if shared {
+            for (root, stream, last) in history.ancestors()? {
+                places.push((root, stream, last.min(through)));
+            }
         }
-        // Failure to read SOURCE metadata is fatal, not a reason to invent an
-        // empty state. Only a bad derived cache is allowed to fall back.
-        if history.checkpoint_digest(data.through)? != Some(data.prefix) {
-            return Ok(cold(Some(
-                "recovery checkpoint belongs to a different ledger prefix".into(),
-            )));
+        let mut reason = None;
+        for (root, stream, through) in places {
+            let data = match read(&path(&root, consumer)) {
+                Ok(stored) => stored.data,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                Err(error) => {
+                    reason.get_or_insert(error.to_string());
+                    continue;
+                }
+            };
+            let own = stream == self.stream;
+            if !own && data.stream == stream && data.through > through {
+                // That ancestor went on and saved a later state. Nothing is wrong.
+                continue;
+            }
+            if data.format != 1
+                || data.consumer != consumer
+                || data.version != version
+                || data.stream != stream
+                || data.through > through
+                || data.through > history.len() as u64
+            {
+                reason.get_or_insert(
+                    "recovery checkpoint identity, version or boundary mismatch".into(),
+                );
+                continue;
+            }
+            // Failure to read SOURCE metadata is fatal, not a reason to invent an
+            // empty state. Only a bad derived cache is allowed to fall back.
+            if history.checkpoint_digest(data.through)? != Some(data.prefix) {
+                reason.get_or_insert(
+                    "recovery checkpoint belongs to a different ledger prefix".into(),
+                );
+                continue;
+            }
+            match serde_json::from_str(&data.body) {
+                Ok(state) => {
+                    return Ok(Checkpoint {
+                        through: data.through,
+                        state: Some(state),
+                        // Of a nearer one that could not be used
+                        cold_reason: reason,
+                    });
+                }
+                Err(error) => {
+                    reason.get_or_insert(format!("incompatible recovery state: {error}"));
+                }
+            }
         }
-        match serde_json::from_str(&data.body) {
-            Ok(state) => Ok(Checkpoint {
-                through: data.through,
-                state: Some(state),
-                cold_reason: None,
-            }),
-            Err(error) => Ok(cold(Some(format!("incompatible recovery state: {error}")))),
-        }
+        Ok(cold(reason))
     }
 
     /// Publish pure data folded from a committed prefix. Returns false for

@@ -165,13 +165,7 @@ impl Component for OpenAiModel {
             ctx.emit("result", done(json!({"status": "error", "error": error})));
             return;
         }
-        let messages = match materialize(
-            &parts,
-            ctx.log(),
-            ctx.ledger_path()
-                .map(crate::contracts::document::documents_dir)
-                .as_deref(),
-        ) {
+        let messages = match materialize(&parts, ctx.log(), ctx.log().shelves().as_ref()) {
             Ok(messages) => messages,
             Err(problem) => {
                 let error = error_info("material.invalid", &problem, "request", false, false);
@@ -457,7 +451,7 @@ fn answer_message(
 pub fn materialize(
     parts: &[Value],
     log: &LogReader,
-    docs: Option<&std::path::Path>,
+    docs: Option<&crate::contracts::document::Shelves>,
 ) -> Result<Vec<Value>, String> {
     let messages = materialize_with_reasoning(parts, log, docs, false)?;
     // Chat tool messages are textual. Images follow the complete group of
@@ -493,7 +487,7 @@ pub fn materialize(
 pub(crate) fn materialize_with_reasoning(
     parts: &[Value],
     log: &LogReader,
-    docs: Option<&std::path::Path>,
+    docs: Option<&crate::contracts::document::Shelves>,
     preserve_reasoning: bool,
 ) -> Result<Vec<Value>, String> {
     // Where each call's answer sits, so an assistant turn can be followed

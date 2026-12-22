@@ -194,7 +194,7 @@ fn normal_desktop_work_is_enabled_and_backend_independent_without_extra_approval
         assert_eq!(state.lock().unwrap().actions.len(), 2);
         assert!(result["result"]["problem"].is_null());
         let docs = lattice::contracts::document::documents_dir(&path);
-        let restored=responses_media::restore_input(vec![json!({"type":"function_call_output","call_id":"act","output":result["result"].to_string()})],Some(&docs)).unwrap();
+        let restored=responses_media::restore_input(vec![json!({"type":"function_call_output","call_id":"act","output":result["result"].to_string()})],Some(&docs.as_path().into())).unwrap();
         assert_eq!(restored[0]["output"][1]["type"], "input_image");
         let ledger = std::fs::read_to_string(&path).unwrap();
         assert!(

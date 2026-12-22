@@ -99,6 +99,55 @@ impl DocRef {
     }
 }
 
+/// Where the documents of one history are.
+///
+/// Its own directory, and for a branch also those of the ledgers it shares
+/// events with, because their documents stay where they were recorded. Made by
+/// [`LogReader::shelves`](crate::LogReader::shelves), whose ledger has checked
+/// that these are still the ledgers it branches from.
+#[derive(Clone, Debug)]
+pub struct Shelves {
+    own: PathBuf,
+    /// Nearest first, each with the number of the last event shared with it
+    shared: Vec<(PathBuf, u64)>,
+}
+
+impl From<&Path> for Shelves {
+    /// Only this directory.
+    fn from(own: &Path) -> Self {
+        Self::new(own.into(), Vec::new())
+    }
+}
+
+impl Shelves {
+    pub(crate) fn new(own: PathBuf, shared: Vec<(PathBuf, u64)>) -> Self {
+        Self { own, shared }
+    }
+
+    /// Where this document is. If it is nowhere, where it should have been.
+    pub(crate) fn find(&self, reference: &DocRef) -> PathBuf {
+        let file = &reference.file;
+        let own = self.own.join(file);
+        if own.exists() {
+            return own;
+        }
+        // A text document is named after the event that first stored it. One
+        // from after the branch point is this history's own, and an ancestor's
+        // document of the same name is another one.
+        let number = file.strip_prefix("ev_").and_then(|rest| {
+            let digits = rest.split_once('-')?.0;
+            digits.parse::<u64>().ok()
+        });
+        let shared = self.shared.iter();
+        let shared = shared.take_while(|(_, through)| number.is_none_or(|n| n <= *through));
+        let places: Vec<PathBuf> = shared.map(|(directory, _)| directory.join(file)).collect();
+        let found = places.iter().find(|place| place.exists()).cloned();
+        // The oldest ledger that shares the event is the one that recorded it.
+        let recorded = places.into_iter().last().filter(|_| number.is_some());
+        found.or(recorded).unwrap_or(own)
+    }
+}
+
 /// The same naming rule is used when storing bytes and verifying them later.
 pub(crate) fn bytes_name(bytes: &[u8], extension: &str) -> String {
     use sha2::{Digest, Sha256};
@@ -159,17 +208,19 @@ fn is_safe_name(name: &str) -> bool {
 /// parsed, because the field they belong to had that shape before it moved:
 /// `system` was a string, `tools` was an array, and a reader should not have
 /// to know which of them was big enough to be moved.
-pub fn resolve(value: &Value, dir: Option<&Path>) -> Result<Value, String> {
+pub fn resolve(value: &Value, shelves: Option<&Shelves>) -> Result<Value, String> {
     let Some(reference) = DocRef::of(value) else {
         return Ok(value.clone());
     };
-    let Some(dir) = dir else {
+    let Some(shelves) = shelves else {
         return Err(format!(
             "{} was moved out of the ledger, but this reader has no directory to look in",
             reference.file
         ));
     };
-    let text = reference.read(dir)?;
+    let at = shelves.find(&reference);
+    let text =
+        std::fs::read_to_string(&at).map_err(|e| format!("cannot read {}: {e}", at.display()))?;
     if reference.file.ends_with(".json") {
         serde_json::from_str(&text)
             .map_err(|e| format!("{} is not valid JSON: {e}", reference.file))
@@ -197,9 +248,9 @@ mod tests {
     fn an_inline_value_is_returned_as_it_stands() {
         let dir = tempfile::tempdir().unwrap();
         let inline = json!("the whole system prompt, right here");
-        assert_eq!(resolve(&inline, Some(dir.path())).unwrap(), inline);
+        assert_eq!(resolve(&inline, Some(&dir.path().into())).unwrap(), inline);
         let array = json!([{"name": "Read"}]);
-        assert_eq!(resolve(&array, Some(dir.path())).unwrap(), array);
+        assert_eq!(resolve(&array, Some(&dir.path().into())).unwrap(), array);
         assert_eq!(resolve(&Value::Null, None).unwrap(), Value::Null);
         // An object that is not a reference is a value like any other
         let other = json!({"fingerprint": "sha256:…"});
@@ -214,14 +265,14 @@ mod tests {
 
         let text = resolve(
             &json!({"file": "ev_4-system.md", "bytes": 21, "lines": 3}),
-            Some(dir.path()),
+            Some(&dir.path().into()),
         )
         .unwrap();
         assert_eq!(text, json!("# Who you are\n\nEva.\n"));
 
         let tools = resolve(
             &json!({"file": "ev_4-tools.json", "bytes": 18}),
-            Some(dir.path()),
+            Some(&dir.path().into()),
         )
         .unwrap();
         assert_eq!(
@@ -298,7 +349,7 @@ mod tests {
         let err = resolve(&value, None).unwrap_err();
         assert!(err.contains("ev_4-system.md"), "{err}");
         let dir = tempfile::tempdir().unwrap();
-        let err = resolve(&value, Some(dir.path())).unwrap_err();
+        let err = resolve(&value, Some(&dir.path().into())).unwrap_err();
         assert!(err.contains("cannot read"), "{err}");
     }
 }
