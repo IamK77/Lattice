@@ -595,29 +595,45 @@ fn a_command_does_not_receive_the_keys_an_assembly_uses() {
     let added = json!({"component": lattice::components::openai_model::NAME, "config": {
         "model": "m", "baseUrl": "https://api.example.invalid", "apiKeyEnv": "NAMED_IN_ASSEMBLY",
     }});
-    let installed = json!({"instances": {"second-model": added}});
+    // This one reads its key itself, in a process of its own
+    let outside = json!({"name": "outside", "version": "0", "runtime": "process", "entry": "true"});
+    let own = json!({"component": "outside", "config": {"apiKeyEnv": "NAMED_FOR_A_PROCESS"}});
+    let installed = json!({
+        "components": [outside],
+        "instances": {"second-model": added, "outside": own},
+    });
     std::fs::write(settings.join("assembly.json"), installed.to_string()).unwrap();
     std::env::set_var("NAMED_IN_ASSEMBLY", "synthetic-assembly");
+    std::env::set_var("NAMED_FOR_A_PROCESS", "synthetic-process");
     std::env::set_var("BRAVE_API_KEY", "synthetic-brave");
     std::env::set_var("TAVILY_API_KEY", "synthetic-tavily");
     let start = || {
         let config = lattice::preset::PresetConfig::from_env();
         let (_, _, assembly) = lattice::preset::standard(&config).unwrap();
-        assert!(assembly.instances.contains_key("second-model"));
+        assert!(assembly.instances.contains_key("outside"));
         environment_of_a_command()
     };
     let seen = start();
     assert!(!seen.contains("synthetic-assembly"), "{seen}");
+    assert!(!seen.contains("synthetic-process"), "{seen}");
     assert!(!seen.contains("synthetic-brave"), "{seen}");
     assert!(seen.contains("synthetic-tavily"), "not in use here");
     std::env::set_var("LATTICE_SEARCH", "tavily");
     assert!(!start().contains("synthetic-tavily"));
 
-    // Components in their own process are kept from the same variables
+    // Components in their own process are kept from the same variables, except
+    // the one that one of them needs
     let withheld = lattice::models::key_env_names("");
     for name in ["NAMED_IN_ASSEMBLY", "TAVILY_API_KEY"] {
         assert!(withheld.contains(&name.to_string()), "{name}");
     }
+    assert!(!withheld.contains(&"NAMED_FOR_A_PROCESS".to_string()));
+    lattice::models::note_key_env("NAMED_FOR_A_PROCESS");
+    let withheld = lattice::models::key_env_names("");
+    assert!(
+        withheld.contains(&"NAMED_FOR_A_PROCESS".to_string()),
+        "a key Lattice uses itself is not shared"
+    );
 }
 
 #[test]

@@ -25,9 +25,9 @@
 //! same rule the web-search component already follows.
 
 use crate::kernel::log::REDACTED;
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 
 use serde_json::Value;
 
@@ -303,35 +303,56 @@ pub fn load_reported() -> (Vec<Entry>, Vec<String>) {
 pub fn key_env_names(running: &str) -> Vec<String> {
     let _ = load_reported(); // notes the variable of every entry
     note_key_env(running);
-    let mut names = known_key_envs();
+    let mut names = withheld_from_components();
     names.sort();
     names.dedup();
     names
 }
 
-/// Every variable this process has taken a key from, or may yet.
-static KNOWN_KEY_ENVS: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+/// Every variable this process has taken a key from, or may yet, and whether
+/// components are kept from it as well as commands.
+static KNOWN_KEY_ENVS: Mutex<BTreeMap<String, bool>> = Mutex::new(BTreeMap::new());
 
 /// Note that `name` holds a key Lattice uses, before the key is used or staged.
-/// Loading the catalog does this for its entries; whoever takes a key from a
-/// variable the catalog does not name does it for that one.
+/// Loading the catalog does this for its entries, and building an assembly for
+/// what its components name.
 pub fn note_key_env(name: &str) {
     if !name.is_empty() {
-        let mut known = KNOWN_KEY_ENVS.lock().unwrap_or_else(|e| e.into_inner());
-        known.insert(name.to_string());
+        known_key_envs().insert(name.to_string(), true);
     }
 }
 
-/// The variables known to hold a key by now: the well-known ones and every one
-/// noted, a model added since the start included.
+/// Note a variable that a component in its own process is configured to read
+/// its key from. Withholding it from components would keep it from that one.
+pub fn note_component_key_env(name: &str) {
+    if !name.is_empty() {
+        known_key_envs().entry(name.to_string()).or_insert(false);
+    }
+}
+
+/// What the programs a tool starts must not receive: the well-known variables
+/// and every one noted so far, a model added since the start included.
 ///
 /// Unlike [`key_env_names`] this reads no file. A tool asks each time it starts
 /// a program, on its own thread, where loading the catalog would also stage
 /// keys and so change the environment under everyone else.
-pub fn known_key_envs() -> Vec<String> {
-    let known = KNOWN_KEY_ENVS.lock().unwrap_or_else(|e| e.into_inner());
+pub fn withheld_from_commands() -> Vec<String> {
     let well_known = WELL_KNOWN_KEY_ENVS.iter().map(|name| name.to_string());
-    well_known.chain(known.iter().cloned()).collect()
+    well_known.chain(known_key_envs().keys().cloned()).collect()
+}
+
+/// The same for components in their own process.
+pub fn withheld_from_components() -> Vec<String> {
+    let known = known_key_envs();
+    let noted = known.iter().filter(|(_, components)| **components);
+    let well_known = WELL_KNOWN_KEY_ENVS.iter().map(|name| name.to_string());
+    well_known
+        .chain(noted.map(|(name, _)| name.clone()))
+        .collect()
+}
+
+fn known_key_envs() -> MutexGuard<'static, BTreeMap<String, bool>> {
+    KNOWN_KEY_ENVS.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// The VALUES of every key this installation might use, for keeping them off

@@ -132,7 +132,7 @@ impl Streams for StreamHost {
     }
 
     fn open_detached(&mut self, stream: &str, template: &str) -> Result<Kernel, String> {
-        self.withhold(crate::models::known_key_envs());
+        self.withhold(crate::models::withheld_from_components());
         self.open(stream, template).map_err(|e| e.to_string())?;
         self.take(stream)
             .ok_or_else(|| format!("{stream} vanished after opening"))
@@ -141,7 +141,7 @@ impl Streams for StreamHost {
     fn open_captured(&mut self, stream: &str, snapshot: &Value) -> Result<Kernel, String> {
         let execution: crate::experts::execution::Execution =
             serde_json::from_value(snapshot.clone()).map_err(|error| error.to_string())?;
-        self.withhold(crate::models::known_key_envs());
+        self.withhold(crate::models::withheld_from_components());
         execution.open(stream, self.ledger_for(stream), self.kernel_options(stream))
     }
 
@@ -504,7 +504,7 @@ fn run_expert_turn(
     mut wait_for_input: impl FnMut(&Kernel) -> bool,
 ) -> Result<ExpertReport, String> {
     loop {
-        kernel.withhold(crate::models::known_key_envs());
+        kernel.withhold(crate::models::withheld_from_components());
         let dispatched = kernel.run_until_quiescent();
         if let Some(reason) = state
             .lock()

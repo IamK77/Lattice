@@ -930,13 +930,14 @@ impl Workshop {
     pub fn run(&self, kernel: &mut Kernel) -> Result<(), crate::kernel::host::KernelError> {
         const ROUNDS: usize = 8;
         for _ in 0..ROUNDS {
-            // A model may have been added since: its key is not for a component
-            // that is installed, or started for the first time, from here on
-            kernel.withhold(crate::models::known_key_envs());
+            // A model may have been added since, and again during the turn: its
+            // key is not for a component that starts from here on
+            kernel.withhold(crate::models::withheld_from_components());
             kernel.run_until_quiescent()?;
             if kernel.is_stopping() {
                 return Ok(());
             }
+            kernel.withhold(crate::models::withheld_from_components());
             if !service(
                 kernel,
                 &self.workshop_dir,

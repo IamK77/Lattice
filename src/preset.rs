@@ -18,7 +18,7 @@ use crate::components::{
     search_tools, shell_tools, silent_ui, skill_library, subagent, timer_tools, tool_catalog,
     trust_policy, web_search, workshop_sink,
 };
-use crate::{AssemblyManifest, ComponentInstance, ComponentManifest, Factory, Wire};
+use crate::{AssemblyManifest, ComponentInstance, ComponentManifest, Factory, RuntimeKind, Wire};
 
 /// The instance name of the main model — the one whose live stream a frontend
 /// surfaces. The condense model ("cmodel") is a separate background instance.
@@ -1103,7 +1103,14 @@ pub fn standard_at_depth(cfg: &PresetConfig, depth: u64) -> Result<StandardAssem
         } else {
             config.and_then(|c| Some(c["apiKeyEnv"].as_str()?.to_string()))
         };
-        crate::models::note_key_env(&key.unwrap_or_default());
+        let key = key.unwrap_or_default();
+        // An unknown component is for the inspection to report, not for here
+        let manifest = registry.get(&instance.component);
+        if manifest.is_some_and(|m| m.runtime == RuntimeKind::Process) {
+            crate::models::note_component_key_env(&key);
+        } else {
+            crate::models::note_key_env(&key);
+        }
     }
 
     Ok((registry, factories, assembly))

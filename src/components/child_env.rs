@@ -19,7 +19,7 @@ pub fn inherited() -> Vec<(OsString, OsString)> {
     // The copy comes first. A key's name is noted before its variable is set,
     // so whatever key is in the copy is on the list by the time that is read.
     let environment: Vec<_> = std::env::vars_os().collect();
-    let keys = crate::models::known_key_envs();
+    let keys = crate::models::withheld_from_commands();
     let passed_on = std::env::var(PASSED_ON).unwrap_or_default();
     let withheld = |name: &str| {
         keys.iter().any(|key| key == name) && !passed_on.split(',').any(|key| key.trim() == name)
