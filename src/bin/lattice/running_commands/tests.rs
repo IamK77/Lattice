@@ -23,6 +23,10 @@ use std::time::{Duration, Instant};
 
 const PATIENCE: Duration = Duration::from_secs(10);
 
+/// When every command of a [`Screen`] started, and the time it is there.
+const START: &str = "2026-12-22T08:00:00.000Z";
+const NOW: &str = "2026-12-22T08:00:08.500Z";
+
 /// A screen fed from a ledger, and a session that takes what it asks for.
 struct Screen {
     log: EventLog,
@@ -41,6 +45,7 @@ impl Screen {
         log.append(opened, "core").unwrap();
         let mut ui = Ui::replayed(&[]);
         ui.replay_prefix(&log.reader(), 1).unwrap();
+        ui.domain.commands.clock = lattice::timestamp::parse_millis(NOW);
         let mut screen = Self {
             log,
             ui,
@@ -54,7 +59,8 @@ impl Screen {
 
     fn add(&mut self, kind: &str, causes: &[&str], payload: Value) -> String {
         let draft = EventDraft::new(kind, causes, payload);
-        let event = self.log.append(draft, "shell").unwrap();
+        let mut event = self.log.append(draft, "shell").unwrap();
+        event.time = START.to_string();
         let id = event.id.clone();
         fold_render(&mut self.ui, RenderEvent::Appended(Box::new(event))).unwrap();
         id
@@ -169,7 +175,7 @@ fn one_command_is_shown_with_its_time_and_moved_at_once() {
         let [head, summary, hint] = &screen.status(width)[..] else {
             panic!("{:#?}", screen.frame(width).rows);
         };
-        assert!(head.ends_with("Running · 0s"), "{head}");
+        assert!(head.ends_with("Running · 8s"), "{head}");
         assert!(summary.starts_with("   cargo test --lib -- a_long_filter"));
         assert!(summary.ends_with('…'), "{summary}");
         assert_eq!(hint, "   Ctrl+B Move to background");
@@ -223,22 +229,22 @@ fn several_commands_are_chosen_from_by_command_and_not_by_row() {
     let mut screen = Screen::new();
     let [first, _, third] = ["one", "two", "three"].map(|name| screen.run(name));
     let rows = [
-        "   one · 0s",
-        "   two · 0s",
-        "   three · 0s",
+        "   one · 8s",
+        "   two · 8s",
+        "   three · 8s",
         "   Ctrl+B Move to background",
     ];
     assert!(screen.status(60)[0].ends_with("Running 3 commands"));
     assert_eq!(screen.status(60)[1..], rows);
     screen.ctrl_b();
     assert!(screen.frame(60).has(LIST_KEYS));
-    assert_eq!(screen.status(60)[1], " ▸ one · 0s");
+    assert_eq!(screen.status(60)[1], " ▸ one · 8s");
     screen.press(KeyCode::Down, KeyModifiers::NONE);
     screen.press(KeyCode::Down, KeyModifiers::NONE);
     screen.press(KeyCode::Down, KeyModifiers::NONE);
     // The rows shift under the selection, and it stays on its command.
     screen.complete("one", &first, "ok", json!({"exit_code": 0}));
-    assert_eq!(screen.status(60)[1..], ["   two · 0s", " ▸ three · 0s"]);
+    assert_eq!(screen.status(60)[1..], ["   two · 8s", " ▸ three · 8s"]);
     // Keys for the draft do nothing while the list is open.
     for code in [KeyCode::Char('x'), KeyCode::Backspace, KeyCode::Tab] {
         screen.press(code, KeyModifiers::NONE);
@@ -248,7 +254,7 @@ fn several_commands_are_chosen_from_by_command_and_not_by_row() {
     screen.press(KeyCode::Enter, KeyModifiers::NONE);
     screen.assert_draft_kept();
     let rows = screen.status(60);
-    assert_eq!(rows[1], "   two · 0s");
+    assert_eq!(rows[1], "   two · 8s");
     assert_eq!(rows[2], "   three · Moving to background…");
     assert_eq!(rows[3], "   Ctrl+B Move to background");
     assert_eq!(screen.asked(), [third]);
@@ -285,10 +291,10 @@ fn a_long_list_follows_the_selection() {
     for name in 1..=9 {
         screen.run(&format!("job-{name}"));
     }
-    assert_eq!(screen.status(60)[3], "   job-3 · 0s  (+6)");
+    assert_eq!(screen.status(60)[3], "   job-3 · 8s  (+6)");
     screen.ctrl_b();
     for name in 1..=9 {
-        let selected = format!(" ▸ job-{name} · 0s");
+        let selected = format!(" ▸ job-{name} · 8s");
         let rows = screen.status(60);
         assert!(
             rows.iter().any(|row| row.starts_with(&selected)),
@@ -374,7 +380,7 @@ fn an_authorization_card_keeps_the_keyboard_and_the_hint_goes() {
     let rows = screen.status(100);
     assert_eq!(
         rows[1..],
-        ["   one · 0s", "   two · 0s"],
+        ["   one · 8s", "   two · 8s"],
         "no hint, no list"
     );
     screen.ctrl_b();

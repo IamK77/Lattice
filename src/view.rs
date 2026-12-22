@@ -464,6 +464,10 @@ pub trait View {
     fn command_choice(&self) -> Option<&str> {
         None
     }
+    /// Epoch milliseconds, to tell how long a command has been running.
+    fn now(&self) -> i64 {
+        jiff::Timestamp::now().as_millisecond()
+    }
     /// Which item is highlighted in the input's completion menu (the slash
     /// candidate list). Defaults to the first — a frontend without a selectable
     /// menu (or a ledger replay) need not implement it.

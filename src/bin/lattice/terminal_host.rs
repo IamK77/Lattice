@@ -386,6 +386,9 @@ impl View for Ui {
     fn command_choice(&self) -> Option<&str> {
         self.domain.commands.choice()
     }
+    fn now(&self) -> i64 {
+        self.domain.commands.now()
+    }
     fn skills(&self) -> &[(String, String)] {
         &self.domain.skills
     }

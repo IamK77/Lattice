@@ -37,6 +37,9 @@ pub(super) struct RunningCommands {
     /// when a command ends, so it is never a row number.
     choice: Option<String>,
     note: Option<String>,
+    /// The time to show instead of the clock's
+    #[cfg(test)]
+    clock: Option<i64>,
 }
 
 impl RunningCommands {
@@ -75,6 +78,15 @@ impl RunningCommands {
 
     pub fn waiting(&self) -> &[Command] {
         self.commands.waiting()
+    }
+
+    /// Epoch milliseconds, to tell how long a command has been running.
+    pub fn now(&self) -> i64 {
+        #[cfg(test)]
+        if let Some(now) = self.clock {
+            return now;
+        }
+        jiff::Timestamp::now().as_millisecond()
     }
 
     pub fn choice(&self) -> Option<&str> {
@@ -161,11 +173,8 @@ pub(super) fn key(ui: &mut Ui, session: Option<&Session>, key: KeyEvent) -> bool
 
 /// The rows of the running-status area, or none when nothing is waited for.
 pub(super) fn lines(view: &dyn View, width: usize) -> Vec<Line<'static>> {
-    lines_at(view, width, jiff::Timestamp::now().as_millisecond())
-}
-
-fn lines_at(view: &dyn View, width: usize, now: i64) -> Vec<Line<'static>> {
     let commands = view.commands();
+    let now = view.now();
     let elapsed = |command: &Command| {
         let ms = command.since.map(|since| (now - since).max(0) as u64);
         activity::elapsed(ms)
