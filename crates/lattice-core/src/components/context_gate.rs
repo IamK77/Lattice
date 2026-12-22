@@ -31,7 +31,6 @@ use crate::contracts::component::{ComponentManifest, PortDecl, RuntimeKind};
 use crate::contracts::core_events as ce;
 use crate::contracts::event::{EventDraft, EventEnvelope, EventTypeDecl};
 use crate::kernel::host::{Component, Ctx};
-use crate::usage::Counts;
 
 #[path = "context_gate_dials.rs"]
 mod dials;
@@ -106,6 +105,39 @@ fn complete_exchange_coverage(
     }
 }
 
+/// Is the last message these events make an answer of the model? An event can
+/// leave none, such as the interruption of a call to the model.
+fn ends_with_an_answer(segment: &[String], log: &crate::LogReader) -> Result<bool, String> {
+    for id in segment.iter().rev() {
+        let Some(event) = log.get(id).map_err(|e| e.to_string())? else {
+            continue;
+        };
+        let calls = event.payload["toolCalls"].as_array();
+        match event.event_type.as_str() {
+            // The results come behind it
+            ce::MODEL_CALL_COMPLETED if calls.is_some_and(|calls| !calls.is_empty()) => {
+                return Ok(false)
+            }
+            ce::MODEL_CALL_COMPLETED => {
+                if event.payload["text"]
+                    .as_str()
+                    .is_some_and(|text| !text.is_empty())
+                {
+                    return Ok(true);
+                }
+            }
+            ce::INTERRUPTED => {
+                let part = json!({"event": id});
+                if crate::components::model_common::answered_call(&part, log)?.is_some() {
+                    return Ok(false);
+                }
+            }
+            _ => return Ok(false),
+        }
+    }
+    Ok(false)
+}
+
 pub const NAME: &str = "context-gate";
 /// The `channel` an external-input event carries to turn the thinking dial.
 /// Named like the trust gate's authorization channel and for the same reason:
@@ -129,8 +161,8 @@ pub const COMPACT_CHANNEL: &str = "context.compact";
 
 pub const DECISION: &str = "context.compaction";
 pub const SUMMARY: &str = "context.summary";
-/// Ends the material of a summary. The old turns can stop at an answer of the
-/// model, which some models would go on writing and Claude refuses:
+/// Ends the material of a summary that would stop at an answer of the model.
+/// Some models would go on writing that answer, and Claude refuses it:
 /// <https://platform.claude.com/docs/en/api/errors#prefill-not-supported>.
 const SUMMARIZE_NOW: &str =
     "The conversation to condense ends here. Write its summary now, in the four sections.";
@@ -498,31 +530,29 @@ impl ContextGate {
     /// and the two land on the ledger in scheduler order, so trusting
     /// "the last completion" blindly would make the scale nondeterministic.
     fn last_measured_input(&self, ctx: &Ctx) -> Result<u64, String> {
-        let input = self.last_main_usage(ctx.log())?.whole_input();
-        Ok(input.map_or(0, |input| input.tokens))
+        let usage = self.last_main_usage(ctx.log())?;
+        let named = [
+            ("input", &self.usage_input_field),
+            ("cacheRead", &self.usage_cache_field),
+        ];
+        let named = named.map(|(role, field)| (role.to_string(), json!(field)));
+        let counts = crate::usage::Counts::read(&usage, &named.into_iter().collect());
+        Ok(counts.whole_input().map_or(0, |input| input.tokens))
     }
 
     /// What the last MAIN model completion reported. Scanned in place: the
     /// side-channel test needs the request each answer answers, and following
     /// that cause inside the scan costs a hash lookup where copying the
     /// conversation to do it outside cost the conversation.
-    fn last_main_usage(&self, log: &crate::LogReader) -> Result<Counts, String> {
+    fn last_main_usage(&self, log: &crate::LogReader) -> Result<Value, String> {
         let Some(id) = self.observation(log, |state| state.main_completion.clone())? else {
-            return Ok(Counts::default());
+            return Ok(Value::Null);
         };
         let event = log
             .get(&id)
             .map_err(|error| format!("reading {id}: {error}"))?
             .ok_or_else(|| format!("indexed completion {id} missing"))?;
-        let named = [
-            ("input", &self.usage_input_field),
-            ("cacheRead", &self.usage_cache_field),
-        ];
-        let named = named.map(|(role, field)| (role.to_string(), json!(field)));
-        Ok(Counts::read(
-            &event.payload["usage"],
-            &named.into_iter().collect(),
-        ))
+        Ok(event.payload["usage"].clone())
     }
 
     /// Is a condensation already on its way? Read off the ledger, never from
@@ -551,7 +581,13 @@ impl ContextGate {
     /// completions skipped, same as the input scale). Zero when the provider
     /// reported none — a cold cache.
     fn last_cache_read(&self, ctx: &Ctx) -> Result<u64, String> {
-        Ok(self.last_main_usage(ctx.log())?.cached.unwrap_or(0))
+        let usage = self.last_main_usage(ctx.log())?;
+        Ok(self
+            .usage_cache_field
+            .split('.')
+            .try_fold(&usage, |value, key| value.get(key))
+            .and_then(Value::as_u64)
+            .unwrap_or(0))
     }
 
     /// The system text of the last MAIN call this gate forwarded (no purpose
@@ -1295,7 +1331,8 @@ impl ContextGate {
             }}));
         }
         parts.extend(segment.iter().map(|id| json!({"event": id})));
-        if !self.native_compaction {
+        // Only then: some services refuse two user messages in a row.
+        if !self.native_compaction && ends_with_an_answer(&segment, ctx.log())? {
             parts.push(json!({"inline": {"role": "user", "content": SUMMARIZE_NOW}}));
         }
         let mut payload = json!({

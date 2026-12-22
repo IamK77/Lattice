@@ -499,9 +499,9 @@ pub fn condenser_config(entry: &crate::models::Entry) -> Value {
     // or in any case. 1024 tokens could end in thought before any summary.
     let max_tokens = match entry.adapter.as_str() {
         "interactions" => 8192,
-        // Within what is still free when a summary is due, for a small model
+        // No more than a reply asks for, and than is free when a summary is due
         "anthropic" => 8192
-            .min(entry.max_output().unwrap_or(u64::MAX))
+            .min(entry.max_output().unwrap_or(4096))
             .min(
                 entry
                     .context_window()
@@ -1594,11 +1594,14 @@ mod tests {
         let mut model = entry("fixture", "UNUSED");
         model.adapter = "anthropic".into();
         for (profile, most) in [
-            (Value::Null, 8192),
-            (json!({"contextWindow": 200_000}), 8192),
-            (json!({"contextWindow": 32_768}), 4915),
+            (Value::Null, 4096),
+            (json!({"maxOutputTokens": 128_000}), 8192),
+            (
+                json!({"maxOutputTokens": 128_000, "contextWindow": 32_768}),
+                4915,
+            ),
             (json!({"contextWindow": 4096}), 1024),
-            (json!({"maxOutputTokens": 4096}), 4096),
+            (json!({"maxOutputTokens": 2048}), 2048),
         ] {
             model.profile = Some(profile.clone());
             assert_eq!(condenser_config(&model)["maxTokens"], most, "{profile}");

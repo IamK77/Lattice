@@ -62,7 +62,10 @@ fn classification_uses_cold_metadata_but_selected_bodies_still_fail() {
         disk.write_all_at(b"!", *offset).unwrap();
     }
     let gate = ContextGate::from_config(None);
-    assert_eq!(gate.last_main_usage(&log.reader()).unwrap().input, Some(19));
+    assert_eq!(
+        gate.last_main_usage(&log.reader()).unwrap()["input_tokens"],
+        19
+    );
     assert!(gate.condense_in_flight(&log.reader()).unwrap());
     assert!(gate.condensation_paused(&log.reader()).unwrap());
     append(
@@ -152,4 +155,62 @@ fn missing_tool_ids_and_multi_cause_interruptions_keep_their_meaning() {
     let index = crate::components::model_common::answer_index(&parts, &log.reader()).unwrap();
     assert_eq!(index["a"], 1);
     assert_eq!(index["b"], 1);
+}
+
+#[test]
+fn material_ends_with_an_answer_only_if_its_last_message_is_one() {
+    let mut log = EventLog::in_memory(ce::core_event_decls(), "ending");
+    let completed = ce::MODEL_CALL_COMPLETED;
+    let asked = append(&mut log, ce::USER_MESSAGE, &[], json!({"text":"hi"}));
+    let answer = append(
+        &mut log,
+        completed,
+        &[],
+        json!({"status":"ok","text":"hello"}),
+    );
+    let silent = append(&mut log, completed, &[], json!({"status":"error"}));
+    let begun = append(
+        &mut log,
+        ce::MODEL_CALL_STARTED,
+        &[],
+        json!({"model":"m","input":{"parts":[],"fingerprint":"sha256:test"}}),
+    );
+    let stopped = append(
+        &mut log,
+        ce::INTERRUPTED,
+        &[&begun.id],
+        json!({"by":"fixture"}),
+    );
+    let calls = json!([{"id":"a","tool":"look","arguments":{}}]);
+    let calling = append(
+        &mut log,
+        completed,
+        &[],
+        json!({"status":"ok","text":"let me look","toolCalls":calls}),
+    );
+    let run = append(
+        &mut log,
+        ce::TOOL_EXEC_STARTED,
+        &[],
+        json!({"call":"a","tool":"look","arguments":{}}),
+    );
+    let cut_off = append(
+        &mut log,
+        ce::INTERRUPTED,
+        &[&run.id],
+        json!({"by":"fixture"}),
+    );
+    for (segment, expected) in [
+        (vec![&asked, &answer], true),
+        // Neither of the two leaves a message.
+        (vec![&asked, &answer, &silent, &stopped], true),
+        (vec![&answer, &asked], false),
+        (vec![&asked, &silent], false),
+        (vec![&asked, &calling, &cut_off], false),
+        (vec![], false),
+    ] {
+        let ids: Vec<_> = segment.iter().map(|event| event.id.clone()).collect();
+        let ends = ends_with_an_answer(&ids, &log.reader()).unwrap();
+        assert_eq!(ends, expected, "{segment:?}");
+    }
 }

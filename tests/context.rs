@@ -1201,6 +1201,40 @@ fn over_budget_waits_for_compaction_and_reuses_the_accepted_summary() {
     );
 }
 
+/// Some services refuse a request that ends with an answer of the model, others
+/// one with two user messages in a row. Wherever the old turns are cut off, the
+/// request for their summary does neither.
+#[test]
+fn the_request_for_a_summary_ends_with_one_user_message() {
+    for keep in 1..=4 {
+        let turn = |text: &str, tokens: u64| json!({"status": "ok", "text": text, "usage": {"input_tokens": tokens}});
+        let mut kernel = condensing_kernel(
+            json!({"script": [{"status": "ok", "text": "Done: a\nState: b\nOpen: c\nFacts: d"}]}),
+            json!({"script": [turn("1", 10), turn("2", 10), turn("3", 900), turn("4", 10)]}),
+            json!({"profile": {"contextWindow": 1000, "usageFields": {"input": "input_tokens"}},
+                   "ratio": 0.5, "condense": true, "keepRecentParts": keep, "minCondense": 1}),
+        );
+        for text in ["one", "two", "three", "four"] {
+            say(&mut kernel, text);
+        }
+        let events = kernel.log().replay(1).unwrap();
+        let request = events
+            .iter()
+            .find(|e| e.payload["purpose"] == context_gate::CONDENSE_PURPOSE)
+            .expect("the fourth message is over budget");
+        let parts = request.payload["input"]["parts"].as_array().unwrap();
+        let reader = kernel.log().reader();
+        let messages = lattice::components::openai_model::materialize(parts, &reader, None);
+        let messages = messages.unwrap();
+        for (at, message) in messages.iter().enumerate() {
+            let expected = if at % 2 == 0 { "user" } else { "assistant" };
+            assert_eq!(message["role"], expected, "keeping {keep}: {messages:?}");
+        }
+        assert_eq!(messages.last().unwrap()["role"], "user", "keeping {keep}");
+        kernel.shutdown();
+    }
+}
+
 #[test]
 fn a_second_condensation_rolls_the_previous_summary_in() {
     let mut kernel = condensing_kernel(

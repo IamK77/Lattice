@@ -523,7 +523,7 @@ fn a_summary_of_turns_that_end_with_an_answer() {
         .map(|m| &m["role"])
         .collect();
     assert_eq!(roles, ["user", "assistant", "user"]);
-    // What asks for the summary is no part of what the summary replaces.
+    // Asked for once, and no part of what the summary replaces.
     let summary = &chat.recorded(context_gate::SUMMARY)[0];
     assert_eq!(summary.payload["covers"].as_array().unwrap().len(), 2);
 }

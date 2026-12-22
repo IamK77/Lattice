@@ -82,14 +82,15 @@ impl Refused {
     }
 
     /// What to tell the person about requests that change from `before` to this.
-    /// One text, because a frontend may show only the last of several.
+    /// One text of one or two lines, because a frontend may show only the last
+    /// of several notices.
     pub(super) fn note(self, before: Self) -> Option<String> {
         let thinks = (self.thinking_off && !before.thinking_off).then_some(THINKS_ANYWAY);
         let recorded = EarlierThinking::AsRecorded;
         let forgets = (self.earlier != recorded && before.earlier == recorded)
             .then_some(earlier_thinking::NOTE);
         let notes: Vec<_> = thinks.into_iter().chain(forgets).collect();
-        (!notes.is_empty()).then(|| notes.join(". "))
+        (!notes.is_empty()).then(|| notes.join("\n"))
     }
 }
 
