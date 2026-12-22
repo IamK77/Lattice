@@ -80,7 +80,7 @@ fn disabled_manual_compaction_reports_skip_without_clearing_an_existing_pause() 
             );
             assert_eq!(
                 matches[0].reason.as_deref(),
-                Some("Compaction is not enabled in this assembly")
+                Some("Compaction is turned off")
             );
         }
     }

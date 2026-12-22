@@ -54,23 +54,18 @@ impl CompactionObserver {
                     io::Error::other(format!("compaction failure event missing: {id}"))
                 })?;
                 let (code, message) = if event.event_type == DECISION {
-                    (
-                        "summary_rejected",
-                        event
-                            .reason
-                            .as_deref()
-                            .unwrap_or("Compaction result was not adopted"),
-                    )
+                    ("summary_rejected", event.reason.as_deref())
                 } else {
                     (
                         event.payload["error"]["code"]
                             .as_str()
                             .unwrap_or("compaction_failed"),
-                        event.payload["error"]["message"]
-                            .as_str()
-                            .unwrap_or("Compaction failed; inspect the recorded event for details"),
+                        event.payload["error"]["message"].as_str(),
                     )
                 };
+                let message = message
+                    .filter(|message| !message.trim().is_empty())
+                    .unwrap_or("no reason was recorded");
                 Some(CompactionFailure {
                     event: id,
                     code: bounded(code, 100),

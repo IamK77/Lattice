@@ -280,3 +280,82 @@ fn restart_after_compaction_completion_still_settles_the_unforwarded_main_reques
         reopened.shutdown();
     }
 }
+
+/// How the gate ended a request it had held back.
+fn held_back(kernel: &Kernel, ask: &str) -> Value {
+    let events = kernel.log().replay(1).unwrap();
+    let ended: Vec<_> = events.iter().filter(|e| ce::ends_call(e, ask)).collect();
+    assert_eq!(ended.len(), 1);
+    assert_eq!(ended[0].event_type, ce::INTERRUPTED);
+    assert_eq!(ended[0].payload["by"], "context");
+    ended[0].payload["cause"].clone()
+}
+
+fn last_ask(kernel: &Kernel) -> String {
+    let events = kernel.log().replay(1).unwrap();
+    let ask = events
+        .iter()
+        .rfind(|e| e.source == "loop" && e.event_type == ce::MODEL_CALL_STARTED);
+    ask.unwrap().id.clone()
+}
+
+#[test]
+fn a_held_request_says_what_kept_the_context_from_being_compacted() {
+    for (outcome, cause) in [
+        (
+            json!({"status":"error","error":{"code":"unavailable","message":"synthetic failure","blame":"provider"}}),
+            "failed",
+        ),
+        (json!({"status":"ok","text":"incomplete"}), "failed"),
+        (json!({"status":"cancelled"}), "ended"),
+    ] {
+        let mut kernel = fixture(None);
+        let (ask, compact) = pending(&mut kernel);
+        complete(&mut kernel, &compact, outcome);
+        assert_eq!(held_back(&kernel, &ask.id), cause);
+        if cause == "failed" {
+            // Still over the limit, and paused: the next one is not sent either.
+            say(&mut kernel, "again");
+            let next = last_ask(&kernel);
+            assert_ne!(next, ask.id);
+            assert_eq!(held_back(&kernel, &next), "failed");
+        }
+        kernel.shutdown();
+    }
+
+    let mut lost = fixture_with_compactor(None, true, true);
+    let (ask, _) = pending(&mut lost);
+    assert_eq!(held_back(&lost, &ask.id), "ended");
+    lost.shutdown();
+
+    let mut short = condensing_kernel_with(
+        json!({"script":[]}),
+        json!({"script":[{"status":"ok","text":"one","usage":{"input_tokens":900}}]}),
+        json!({"profile":{"contextWindow":1000},"ratio":0.5,"condense":true}),
+        true,
+        None,
+    );
+    say(&mut short, "one long message");
+    say(&mut short, "another");
+    assert_eq!(held_back(&short, &last_ask(&short)), "too_few");
+    short.shutdown();
+}
+
+#[test]
+fn a_person_who_ends_the_wait_is_not_told_that_compaction_did() {
+    let stop: fn(&mut Kernel) = |kernel| {
+        kernel.injector("ui").emit(
+            "interrupt",
+            EventDraft::new(ce::INTERRUPTED, &[], json!({"by":"user"})),
+        );
+        kernel.run_until_quiescent().unwrap();
+    };
+    let change: fn(&mut Kernel) = |kernel| command(kernel, context_gate::MODEL_CHANNEL);
+    for end in [stop, change] {
+        let mut kernel = fixture(None);
+        let (ask, _) = pending(&mut kernel);
+        end(&mut kernel);
+        assert_eq!(held_back(&kernel, &ask.id), Value::Null);
+        kernel.shutdown();
+    }
+}

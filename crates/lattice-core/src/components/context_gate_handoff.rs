@@ -38,9 +38,9 @@ impl ContextGate {
                         "scale":decision.payload["scale"], "action":"compact_skipped"
                     }),
                 )
-                .with_reason("Compaction was cancelled before submission"),
+                .with_reason("Compaction cancelled"),
             );
-            return self.reject_waiting("Compaction was cancelled before submission", ctx);
+            return self.reject_waiting("Compaction cancelled", None, ctx);
         }
         let submission = self.submission.as_mut().expect("submission was checked");
         let payload = submission
@@ -104,16 +104,25 @@ impl ContextGate {
         Ok(pending.requests().contains(&ask.id))
     }
 
-    pub(super) fn reject(ask: &EventEnvelope, reason: &str, ctx: &mut Ctx) {
+    /// `cause` names what kept the context from being compacted. A person who
+    /// stopped the turn or changed the model ended it themselves: no cause.
+    pub(super) fn reject(ask: &EventEnvelope, reason: &str, cause: Option<&str>, ctx: &mut Ctx) {
         // End the ordinary wait, not the compactor's unknown side effects.
         // An interruption also prevents queued user input from automatically
         // retrying the same audited compaction failure through the main loop.
-        ctx.emit("interrupted", EventDraft::new(ce::INTERRUPTED, &[&ask.id], json!({
-            "by":"context", "component":ctx.source()
-        })).with_reason(&format!("{reason}. Original context was retained; no ordinary model request was sent. Use /compact for an explicit attempt or change the model, then continue.")));
+        let mut payload = json!({"by":"context", "component":ctx.source()});
+        if let Some(cause) = cause {
+            payload["cause"] = json!(cause);
+        }
+        ctx.emit("interrupted", EventDraft::new(ce::INTERRUPTED, &[&ask.id], payload).with_reason(&format!("{reason}. Original context was retained; no ordinary model request was sent. Use /compact for an explicit attempt or change the model, then continue.")));
     }
 
-    pub(super) fn reject_waiting(&mut self, reason: &str, ctx: &mut Ctx) -> Result<(), String> {
+    pub(super) fn reject_waiting(
+        &mut self,
+        reason: &str,
+        cause: Option<&str>,
+        ctx: &mut Ctx,
+    ) -> Result<(), String> {
         // Validate before draining: a read failure must not lose ownership.
         let live: Vec<_> = self
             .waiting
@@ -122,7 +131,7 @@ impl ContextGate {
             .collect::<Result<_, _>>()?;
         for (ask, live) in std::mem::take(&mut self.waiting).into_iter().zip(live) {
             if live {
-                Self::reject(&ask, reason, ctx);
+                Self::reject(&ask, reason, cause, ctx);
             }
         }
         Ok(())
@@ -159,6 +168,7 @@ impl ContextGate {
         {
             return self.reject_waiting(
                 "The user stopped the turn while compaction was pending",
+                None,
                 ctx,
             );
         }
@@ -191,7 +201,12 @@ impl ContextGate {
                         Some("suspend" | "compact_skipped")
                     )))
         {
-            self.reject_waiting("Compaction ended without an accepted replacement", ctx)?;
+            let failed = event.event_type == DECISION && event.payload["action"] == "suspend";
+            self.reject_waiting(
+                "Compaction ended without an accepted replacement",
+                Some(if failed { "failed" } else { "ended" }),
+                ctx,
+            )?;
         }
         Ok(())
     }

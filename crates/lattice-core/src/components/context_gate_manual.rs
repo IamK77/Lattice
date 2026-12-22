@@ -91,19 +91,15 @@ impl ContextGate {
         ctx: &mut Ctx,
     ) -> Result<(), String> {
         if !self.condense {
-            self.manual_compact_skipped(event, "Compaction is not enabled in this assembly", ctx);
+            self.manual_compact_skipped(event, "Compaction is turned off", ctx);
             return Ok(());
         }
         if self.condense_in_flight(ctx.log())? {
-            self.manual_compact_skipped(event, "Compaction is already in progress", ctx);
+            self.manual_compact_skipped(event, "Already compacting", ctx);
             return Ok(());
         }
         let Some(id) = self.observation(ctx.log(), |state| state.forwarded_request.clone())? else {
-            self.manual_compact_skipped(
-                event,
-                "There is no conversation request to compact yet",
-                ctx,
-            );
+            self.manual_compact_skipped(event, "Nothing to compact yet", ctx);
             return Ok(());
         };
         let assembled = ctx
