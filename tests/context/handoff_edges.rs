@@ -392,3 +392,22 @@ fn a_stop_recorded_before_the_compaction_is_sent_ends_the_wait_without_a_cause()
     assert_eq!(held_back(&kernel, &last_ask(&kernel)), Value::Null);
     kernel.shutdown();
 }
+
+#[test]
+fn a_message_sent_before_a_stopped_compaction_has_ended_does_not_blame_it() {
+    let mut kernel = fixture(None);
+    let (_, compact) = pending(&mut kernel);
+    kernel.injector("ui").emit(
+        "interrupt",
+        EventDraft::new(ce::INTERRUPTED, &[], json!({"by":"user"})),
+    );
+    kernel.run_until_quiescent().unwrap();
+    // The compactor has not answered yet, so this has to wait for it.
+    say(&mut kernel, "something else");
+    let ask = last_ask(&kernel);
+    let events = kernel.log().replay(1).unwrap();
+    assert!(!events.iter().any(|e| ce::ends_call(e, &ask)));
+    complete(&mut kernel, &compact, json!({"status":"cancelled"}));
+    assert_eq!(held_back(&kernel, &ask), Value::Null);
+    kernel.shutdown();
+}

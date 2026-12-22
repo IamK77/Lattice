@@ -15,6 +15,23 @@ impl ContextGate {
             .map_err(|e| e.to_string())
     }
 
+    /// Did a person stop the compaction whose end this event reports? They may
+    /// have done it before the request that waits now was made.
+    fn stopped_by_person(event: &EventEnvelope, ctx: &Ctx) -> Result<bool, String> {
+        let mut cause = event.causes.first().cloned();
+        // The call itself, or its completion first.
+        for _ in 0..2 {
+            let Some(id) = cause else { break };
+            let header = ctx.log().header(&id).map_err(|e| e.to_string())?;
+            let header = header.ok_or_else(|| format!("compaction cause missing: {id}"))?;
+            if header.event_type == ce::MODEL_CALL_STARTED && recovery::condense(&header) {
+                return Self::stopped_since(header.seq, ctx);
+            }
+            cause = header.causes.first().cloned();
+        }
+        Ok(false)
+    }
+
     fn launch_compaction(&mut self, decision: &EventEnvelope, ctx: &mut Ctx) -> Result<(), String> {
         let Some(submission) = self.submission.as_ref().filter(|submission| {
             submission.prepared.is_some() && decision.causes.contains(&submission.origin)
@@ -201,12 +218,15 @@ impl ContextGate {
                         Some("suspend" | "compact_skipped")
                     )))
         {
-            let failed = event.event_type == DECISION && event.payload["action"] == "suspend";
-            self.reject_waiting(
-                "Compaction ended without an accepted replacement",
-                Some(if failed { "failed" } else { "ended" }),
-                ctx,
-            )?;
+            let cause = if event.event_type == DECISION && event.payload["action"] == "suspend" {
+                Some("failed")
+            } else if Self::stopped_by_person(event, ctx)? {
+                None
+            } else {
+                Some("ended")
+            };
+            let reason = "Compaction ended without an accepted replacement";
+            self.reject_waiting(reason, cause, ctx)?;
         }
         Ok(())
     }
