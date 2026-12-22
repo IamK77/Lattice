@@ -8,6 +8,9 @@ use lattice::{
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
+#[path = "common/own_home.rs"]
+mod own_home;
+
 struct Driver;
 impl Component for Driver {
     fn handle(&mut self, _: &str, _: &EventEnvelope, _: &mut Ctx) {}
@@ -114,6 +117,28 @@ fn standard_tool_envelope_keeps_original_source_and_version() {
         .count();
     assert_eq!(completions, 1);
     assert_eq!(std::fs::read(trace).unwrap(), before);
+}
+
+/// A language server may run the project's build scripts, and starts unasked.
+#[test]
+fn a_language_server_does_not_receive_the_keys_lattice_uses() {
+    if own_home::ran_in_own_home() {
+        return;
+    }
+    lattice::models::note_key_env("CHOSEN_AT_LAUNCH");
+    std::env::set_var("CHOSEN_AT_LAUNCH", "synthetic-launch");
+    std::env::set_var("ANTHROPIC_API_KEY", "synthetic-well-known");
+    std::env::set_var("PROJECT_SETTING", "the user's own");
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.rs"), "fn sample() {}\n").unwrap();
+    let seen = dir.path().join("seen");
+    let print = format!("env > '{}'; exit 1", seen.display());
+    let mut kernel = kernel(json!({"servers":{"rust":{"command":["sh","-c",print]}}}));
+    let args = json!({"workspace":dir.path(),"path":"a.rs"});
+    assert_eq!(call(&mut kernel, "env", args)["status"], "error");
+    let seen = std::fs::read_to_string(seen).unwrap();
+    assert!(seen.contains("the user's own"), "{seen}");
+    assert!(!seen.contains("synthetic-"), "{seen}");
 }
 
 #[test]

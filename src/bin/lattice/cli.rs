@@ -122,6 +122,7 @@ pub(super) fn print_help() {
          LATTICE_MODEL, LATTICE_BASE_URL, LATTICE_API_KEY_ENV\n  \
          LATTICE_THINKING=high|max|off  main-model thinking (saved preference or high;\n                              \
          empty = send no thinking parameter at all)\n  \
+         LATTICE_PASS_KEYS=NAMES     model or search key variables that commands may see\n  \
          LATTICE_SCRIPTED=1          keyless deterministic run (any value enables; unset to disable)\n  \
          prompt                      print the system prompt and tool list, then exit\n  \
          LATTICE_WORKSPACE=DIR       workspace for bundled tools; not an OS sandbox\n                              \

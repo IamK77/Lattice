@@ -6,6 +6,10 @@
 
 use lattice::components::project_rules;
 
+#[cfg(unix)]
+#[path = "common/own_home.rs"]
+mod own_home;
+
 fn names(list: &[&str]) -> Vec<String> {
     list.iter().map(|s| s.to_string()).collect()
 }
@@ -172,4 +176,131 @@ fn the_rules_do_not_hand_over_a_name() {
         text.contains("the name is not yours to take"),
         "the rules bind, the name does not: {text}"
     );
+}
+
+/// A project below `root`, with a file next to it that is not part of it.
+#[cfg(unix)]
+fn project_beside_a_private_file(root: &std::path::Path) -> std::path::PathBuf {
+    let project = root.join("project");
+    std::fs::create_dir_all(project.join("docs")).unwrap();
+    std::fs::write(root.join("private.txt"), "not the project's").unwrap();
+    std::fs::write(project.join("docs/rules.md"), "the shared rules").unwrap();
+    project
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_out_of_the_project_is_named_and_not_read() {
+    let root = tempfile::tempdir().unwrap();
+    let project = project_beside_a_private_file(root.path());
+    for (target, inside) in [
+        (root.path().join("private.txt"), project.clone()),
+        ("../private.txt".into(), project.clone()),
+        // Reached in two steps, the first of which stays inside
+        ("docs/step".into(), project.clone()),
+    ] {
+        let link = inside.join("CLAUDE.md");
+        let _ = std::fs::remove_file(&link);
+        let _ = std::fs::remove_file(project.join("docs/step"));
+        std::os::unix::fs::symlink("../../private.txt", project.join("docs/step")).unwrap();
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        for repository in [false, true] {
+            if repository {
+                std::fs::create_dir(project.join(".git")).unwrap();
+            }
+            let text = project_rules::fragment(&project, &names(&["CLAUDE.md"]), 65_536).unwrap();
+            assert!(!text.contains("not the project's"), "{target:?}: {text}");
+            assert!(text.contains("CLAUDE.md links to a file outside"), "{text}");
+        }
+        std::fs::remove_dir(project.join(".git")).unwrap();
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_within_the_project_is_followed() {
+    let root = tempfile::tempdir().unwrap();
+    let project = project_beside_a_private_file(root.path());
+    std::os::unix::fs::symlink("docs/rules.md", project.join("AGENTS.md")).unwrap();
+    let read = |from: &std::path::Path| {
+        project_rules::fragment(from, &names(&["AGENTS.md"]), 65_536).unwrap()
+    };
+    assert!(read(&project).contains("the shared rules"));
+
+    // A package's rules may be the repository's, one level up — which is only
+    // the same project because there is a repository
+    let package = project.join("package");
+    std::fs::create_dir(&package).unwrap();
+    std::os::unix::fs::symlink("../docs/rules.md", package.join("AGENTS.md")).unwrap();
+    assert!(!read(&package).contains("the shared rules"));
+    std::fs::create_dir(project.join(".git")).unwrap();
+    assert!(read(&package).contains("the shared rules"));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_into_the_repository_s_own_records_is_not_read() {
+    let root = tempfile::tempdir().unwrap();
+    let project = project_beside_a_private_file(root.path());
+    std::fs::create_dir(project.join(".git")).unwrap();
+    std::fs::write(project.join(".git/config"), "url = with a credential").unwrap();
+    std::os::unix::fs::symlink(".git/config", project.join("CLAUDE.md")).unwrap();
+    let text = project_rules::fragment(&project, &names(&["CLAUDE.md"]), 65_536).unwrap();
+    assert!(!text.contains("with a credential"), "{text}");
+}
+
+/// Some people keep their home directory in Git. What they download into it is
+/// not part of that repository.
+#[cfg(unix)]
+#[test]
+fn a_repository_in_the_home_directory_does_not_widen_a_project() {
+    if own_home::ran_in_own_home() {
+        return;
+    }
+    let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap());
+    std::fs::create_dir(home.join(".git")).unwrap();
+    let project = project_beside_a_private_file(&home);
+    std::os::unix::fs::symlink("../private.txt", project.join("CLAUDE.md")).unwrap();
+    let text = project_rules::fragment(&project, &names(&["CLAUDE.md"]), 65_536).unwrap();
+    assert!(!text.contains("not the project's"), "{text}");
+}
+
+/// Leaving rules out silently would look like following them.
+#[cfg(unix)]
+#[test]
+fn the_person_is_told_once_about_every_rules_file_left_out() {
+    use lattice::{AssemblyManifest, ComponentInstance, Kernel, KernelOptions};
+    let root = tempfile::tempdir().unwrap();
+    let project = project_beside_a_private_file(root.path());
+    let notices = |project: &std::path::Path| {
+        let config = serde_json::json!({"from": project});
+        let instance = ComponentInstance::new(project_rules::NAME, Some(config));
+        let assembly = AssemblyManifest {
+            instances: [("rules".to_string(), instance)].into(),
+            wires: Vec::new(),
+        };
+        let registry = [(project_rules::NAME.to_string(), project_rules::manifest())].into();
+        let factory: lattice::Factory =
+            Box::new(|c| Box::new(project_rules::ProjectRules::from_config(c)));
+        let mut factories = [(project_rules::NAME.to_string(), factory)].into();
+        let options = KernelOptions::default();
+        let mut kernel = Kernel::start(&assembly, &registry, &mut factories, options).unwrap();
+        let (tell, told) = std::sync::mpsc::channel();
+        kernel.set_notice_handler(move |_, payload| {
+            let _ = tell.send(payload["note"].as_str().unwrap().to_string());
+        });
+        kernel.run_until_quiescent().unwrap();
+        kernel.shutdown();
+        told.try_iter().collect::<Vec<_>>()
+    };
+    std::fs::write(project.join("CLAUDE.md"), "the project's own").unwrap();
+    assert!(notices(&project).is_empty());
+
+    std::fs::remove_file(project.join("CLAUDE.md")).unwrap();
+    for name in ["CLAUDE.md", "AGENTS.md"] {
+        std::os::unix::fs::symlink("../private.txt", project.join(name)).unwrap();
+    }
+    let told = notices(&project);
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0].contains("CLAUDE.md and AGENTS.md"), "{told:?}");
 }

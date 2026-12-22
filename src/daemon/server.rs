@@ -630,6 +630,7 @@ fn open_driver(
     // Where in the parent this sidechannel came from, remembered before the
     // stream opens so its very first event can point back at it.
     let mut provenance: Option<(String, String)> = None;
+    host.withhold(crate::models::withheld_from_components());
     let opened = match derive_from {
         Some(parent) => {
             let parent_reader = drivers

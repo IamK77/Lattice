@@ -44,7 +44,7 @@ Lattice opens setup when you first connect a model. Choose **Language / 语言**
 
 Press Esc to go back, or to exit from the first page. See [Returning and saving](model-configuration.md#language-navigation-and-saving) for more controls.
 
-**Looking after your key:** Prefer an environment-variable reference to reduce copies of the key in configuration files. Tools can read both files and environment variables; keys they read enter conversation records and may be sent to the model service with the conversation. Check for keys before committing code or sharing records.
+**Looking after your key:** Prefer an environment-variable reference to reduce copies of the key in configuration files. Commands and language servers start without the keys Lattice uses for models and web search. [Key storage](model-configuration.md#store-a-key) explains how to pass one on. This prevents accidents and is not isolation: a tool can still read a file or another program's environment, and keys it reads enter conversation records and may be sent to the model service with the conversation. Check for keys before committing code or sharing records.
 
 ### Manual configuration (optional)
 
@@ -87,7 +87,7 @@ Run the relevant tests and tell me the results.
 Discuss new dependencies with me before adding them.
 ```
 
-At startup, Lattice searches upward from the current directory and reads the nearest directory containing recognized rules files. Start a new session after editing them. Project guidance tells the model how to work; file access is governed by the system and tool configuration.
+At startup, Lattice searches upward from the current directory and reads the nearest directory containing recognized rules files. Start a new session after editing them. A rules file may be a link to another file in the same repository; Lattice does not read one that leads outside it, and tells you so. Project guidance tells the model how to work; file access is governed by the system and tool configuration.
 
 ## Optional tools
 
@@ -102,6 +102,8 @@ After your first conversation, prepare these tools as your tasks call for them:
 These details help you choose which work to share with Lattice:
 
 - **Conversation material.** Conversations, tool operations and attachments are stored locally and may be sent to your chosen model service. Browser and desktop screenshots are also retained and sent to the model.
+- **Files.** `Write` and `Edit` work without asking, including outside the project. They leave Lattice's own settings alone: `~/.lattice` and the configuration files you select with environment variables. To change those, edit them yourself or let Lattice use `Run`, which asks first unless you have already allowed it.
+- **Web pages.** `Fetch` reads public addresses without asking. For this machine or a private network Lattice uses `Run`, which asks first unless you have already allowed it. When a proxy looks up names, `Fetch` can only check what the URL itself says.
 - **Stopping work.** Existing changes and external sends remain in effect after cancellation. Programs started by a tool that run independently may continue; check files and running programs before retrying.
 - **Installing extensions.** Choose trusted sources. Approving an extension's installation and approving one of its actions are separate choices. An installation grant for a URL or path remains valid after its contents change. Permanent grants default to `~/.lattice/trust.json`; edit that record to revoke them. See the [grant file format](../../schemas/trust_grants.json) for its fields.
 

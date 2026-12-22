@@ -21,6 +21,9 @@ use lattice::{
     EventEnvelope, Factory, Kernel, KernelOptions, PortDecl, RuntimeKind, Wire,
 };
 
+#[path = "common/own_home.rs"]
+mod own_home;
+
 struct Driver;
 impl Component for Driver {
     fn handle(&mut self, _p: &str, _e: &EventEnvelope, _c: &mut Ctx) {}
@@ -259,7 +262,7 @@ fn fetch_stops_at_the_download_bound_and_identifies_its_client() {
         manifest,
         Box::new(|_| {
             Box::new(net_tools::NetTools::from_config(Some(
-                &json!({"maxDownloadBytes":8}),
+                &json!({"maxDownloadBytes":8,"allowPrivate":true}),
             )))
         }),
     );
@@ -287,13 +290,93 @@ fn fetch_returns_status_and_body() {
     let url = canned_server("200 OK", "hello from the server");
     let mut kernel = tool_kernel(
         net_tools::manifest(),
-        Box::new(|c| Box::new(net_tools::NetTools::from_config(c))),
+        Box::new(|_| {
+            Box::new(net_tools::NetTools::from_config(Some(
+                &json!({"allowPrivate":true}),
+            )))
+        }),
     );
     let outcome = call(&mut kernel, "f1", "Fetch", json!({"url": url}));
     assert_eq!(outcome["status"], "ok", "{outcome}");
     assert_eq!(outcome["result"]["http_status"], 200);
     assert_eq!(outcome["result"]["body"], "hello from the server");
     kernel.shutdown();
+}
+
+/// What listens on this machine often trusts whoever can connect to it, and
+/// `Fetch` does not ask.
+#[test]
+fn fetch_leaves_this_machine_to_run() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let mut kernel = tool_kernel(
+        net_tools::manifest(),
+        Box::new(|c| Box::new(net_tools::NetTools::from_config(c))),
+    );
+    for host in ["127.0.0.1", "localhost", "2130706433", "[::ffff:127.0.0.1]"] {
+        for method in ["GET", "DELETE"] {
+            let args = json!({"url": format!("http://{host}:{port}/"), "method": method});
+            let outcome = call(&mut kernel, &format!("{method} {host}"), "Fetch", args);
+            assert_eq!(
+                outcome["error"]["code"], "tool.address_refused",
+                "{outcome}"
+            );
+            assert_eq!(outcome["error"]["retryable"], false, "{outcome}");
+            let message = outcome["error"]["message"].as_str().unwrap();
+            assert!(message.contains("use Run"), "it says what to do: {message}");
+        }
+    }
+    kernel.shutdown();
+    let nobody = listener.accept().unwrap_err();
+    assert_eq!(nobody.kind(), std::io::ErrorKind::WouldBlock);
+}
+
+/// A proxy usually is on this machine, and may be set by name. It is not where
+/// the fetch goes, so it is reached; where the proxy leads is still checked.
+#[test]
+fn fetch_goes_through_a_local_proxy_and_checks_where_it_leads() {
+    if own_home::ran_in_own_home() {
+        return;
+    }
+    let private = TcpListener::bind("127.0.0.1:0").unwrap();
+    private.set_nonblocking(true).unwrap();
+    let away = format!("http://{}/", private.local_addr().unwrap());
+    let proxy = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = proxy.local_addr().unwrap().port();
+    std::env::set_var("HTTP_PROXY", format!("http://localhost:{port}"));
+    std::env::set_var("http_proxy", format!("http://localhost:{port}"));
+    let server = std::thread::spawn(move || {
+        for reply in [
+            "HTTP/1.1 200 OK\r\nContent-Length: 6\r\n".to_string(),
+            format!("HTTP/1.1 302 Found\r\nLocation: {away}\r\nContent-Length: 0\r\n"),
+        ] {
+            let (mut stream, _) = proxy.accept().unwrap();
+            let mut request = [0u8; 4096];
+            let read = stream.read(&mut request).unwrap();
+            assert!(request[..read].starts_with(b"GET http://site.example/"));
+            let body = if reply.contains("200") { "public" } else { "" };
+            write!(stream, "{reply}Connection: close\r\n\r\n{body}").unwrap();
+        }
+    });
+    let mut kernel = tool_kernel(
+        net_tools::manifest(),
+        Box::new(|c| Box::new(net_tools::NetTools::from_config(c))),
+    );
+    let mut fetch = |id: &str| {
+        let args = json!({"url": "http://site.example/"});
+        call(&mut kernel, id, "Fetch", args)
+    };
+    assert_eq!(fetch("page")["result"]["body"], "public");
+    let redirected = fetch("redirect");
+    assert_eq!(
+        redirected["error"]["code"], "tool.address_refused",
+        "{redirected}"
+    );
+    kernel.shutdown();
+    server.join().unwrap();
+    let nobody = private.accept().unwrap_err();
+    assert_eq!(nobody.kind(), std::io::ErrorKind::WouldBlock);
 }
 
 #[test]
@@ -422,6 +505,135 @@ fn allowed_under_policy(
         .any(|e| e.event_type == ce::TOOL_EXEC_STARTED && e.source == "policy");
     kernel.shutdown();
     forwarded
+}
+
+/// Everything a command can see of the environment, as it would print it.
+fn environment_of_a_command() -> String {
+    let mut kernel = tool_kernel(
+        shell_tools::manifest(),
+        Box::new(|c| Box::new(shell_tools::ShellTools::from_config(c))),
+    );
+    let outcome = call(&mut kernel, "env", "Run", json!({"command": "env"}));
+    kernel.shutdown();
+    assert_eq!(outcome["result"]["exit_code"], 0, "{outcome}");
+    outcome["result"]["stdout"].as_str().unwrap().to_string()
+}
+
+#[test]
+fn a_command_does_not_receive_the_keys_lattice_uses() {
+    if own_home::ran_in_own_home() {
+        return;
+    }
+    let catalog = std::path::PathBuf::from(std::env::var_os("HOME").unwrap()).join("models.json");
+    let entry = |key: &str, value: &str| json!({"adapter": "openai", "model": "m", "baseUrl": "https://api.example.invalid", key: value});
+    let models = json!({"models": {
+        "named": entry("apiKeyEnv", "NAMED_IN_CATALOG"),
+        "written": entry("apiKey", "synthetic-written-in-catalog"),
+        "skipped": {"apiKeyEnv": "NAMED_IN_SKIPPED_ENTRY"},
+    }});
+    std::fs::write(&catalog, models.to_string()).unwrap();
+    for (name, value) in [
+        ("LATTICE_MODELS", catalog.to_str().unwrap()),
+        ("LATTICE_MODEL", "chosen-at-launch"),
+        ("LATTICE_API_KEY_ENV", "CHOSEN_AT_LAUNCH"),
+        ("LATTICE_SEARCH_KEY_ENV", "CHOSEN_FOR_SEARCH"),
+        ("CHOSEN_AT_LAUNCH", "synthetic-launch"),
+        ("CHOSEN_FOR_SEARCH", "synthetic-search"),
+        ("NAMED_IN_CATALOG", "synthetic-named"),
+        ("NAMED_IN_SKIPPED_ENTRY", "synthetic-skipped"),
+        ("ANTHROPIC_API_KEY", "synthetic-well-known"),
+        ("ADDED_LATER", "synthetic-later"),
+        ("GITHUB_TOKEN", "not-one-of-lattice-s"),
+    ] {
+        std::env::set_var(name, value);
+    }
+    // What a start does: load the catalog, which also stages the written key in
+    // a variable, and build the assembly
+    let config = lattice::preset::PresetConfig::from_env();
+    lattice::preset::standard(&config).unwrap();
+    assert!(std::env::vars().any(|(_, value)| value == "synthetic-written-in-catalog"));
+
+    let seen = environment_of_a_command();
+    for key in [
+        "launch",
+        "search",
+        "named",
+        "skipped",
+        "well-known",
+        "written",
+    ] {
+        assert!(!seen.contains(&format!("synthetic-{key}")), "{key}: {seen}");
+    }
+    assert!(seen.contains("synthetic-later"), "no model uses it yet");
+    assert!(
+        seen.contains("not-one-of-lattice-s"),
+        "the rest is the user's"
+    );
+
+    // A model added while running counts once it is loaded, which is before it
+    // can be used
+    let more = json!({"models": {"new": entry("apiKeyEnv", "ADDED_LATER")}});
+    std::fs::write(&catalog, more.to_string()).unwrap();
+    lattice::models::load();
+    assert!(!environment_of_a_command().contains("synthetic-later"));
+
+    // And the person can pass chosen ones on
+    std::env::set_var("LATTICE_PASS_KEYS", "ANTHROPIC_API_KEY, ADDED_LATER");
+    let seen = environment_of_a_command();
+    assert!(seen.contains("synthetic-well-known") && seen.contains("synthetic-later"));
+    assert!(!seen.contains("synthetic-launch"), "only the named ones");
+}
+
+/// Web search has a default service, and an assembly can name keys of its own.
+#[test]
+fn a_command_does_not_receive_the_keys_an_assembly_uses() {
+    if own_home::ran_in_own_home() {
+        return;
+    }
+    let settings = std::path::PathBuf::from(std::env::var_os("HOME").unwrap()).join(".lattice");
+    std::fs::create_dir(&settings).unwrap();
+    let added = json!({"component": lattice::components::openai_model::NAME, "config": {
+        "model": "m", "baseUrl": "https://api.example.invalid", "apiKeyEnv": "NAMED_IN_ASSEMBLY",
+    }});
+    // This one reads its key itself, in a process of its own
+    let outside = json!({"name": "outside", "version": "0", "runtime": "process", "entry": "true"});
+    let own = json!({"component": "outside", "config": {"apiKeyEnv": "NAMED_FOR_A_PROCESS"}});
+    let installed = json!({
+        "components": [outside],
+        "instances": {"second-model": added, "outside": own},
+    });
+    std::fs::write(settings.join("assembly.json"), installed.to_string()).unwrap();
+    std::env::set_var("NAMED_IN_ASSEMBLY", "synthetic-assembly");
+    std::env::set_var("NAMED_FOR_A_PROCESS", "synthetic-process");
+    std::env::set_var("BRAVE_API_KEY", "synthetic-brave");
+    std::env::set_var("TAVILY_API_KEY", "synthetic-tavily");
+    let start = || {
+        let config = lattice::preset::PresetConfig::from_env();
+        let (_, _, assembly) = lattice::preset::standard(&config).unwrap();
+        assert!(assembly.instances.contains_key("outside"));
+        environment_of_a_command()
+    };
+    let seen = start();
+    assert!(!seen.contains("synthetic-assembly"), "{seen}");
+    assert!(!seen.contains("synthetic-process"), "{seen}");
+    assert!(!seen.contains("synthetic-brave"), "{seen}");
+    assert!(seen.contains("synthetic-tavily"), "not in use here");
+    std::env::set_var("LATTICE_SEARCH", "tavily");
+    assert!(!start().contains("synthetic-tavily"));
+
+    // Components in their own process are kept from the same variables, except
+    // the one that one of them needs
+    let withheld = lattice::models::key_env_names("");
+    for name in ["NAMED_IN_ASSEMBLY", "TAVILY_API_KEY"] {
+        assert!(withheld.contains(&name.to_string()), "{name}");
+    }
+    assert!(!withheld.contains(&"NAMED_FOR_A_PROCESS".to_string()));
+    lattice::models::note_key_env("NAMED_FOR_A_PROCESS");
+    let withheld = lattice::models::key_env_names("");
+    assert!(
+        withheld.contains(&"NAMED_FOR_A_PROCESS".to_string()),
+        "a key Lattice uses itself is not shared"
+    );
 }
 
 #[test]

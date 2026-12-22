@@ -215,6 +215,7 @@ fn swap_model(kernel: &mut Kernel, id: &str) -> Result<Swapped, String> {
 
     let supplement = entry.system_prompt_supplement()?;
     let component = crate::preset::brain_name(&entry.adapter);
+    kernel.withhold(crate::models::withheld_from_components());
     let reason = format!(
         "the user chose the model \"{}\" ({} at {})",
         entry.id, entry.model, entry.base_url

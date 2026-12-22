@@ -278,3 +278,78 @@ fn a_lazy_child_that_will_not_start_settles_the_call_that_woke_it() {
     );
     kernel.shutdown();
 }
+
+/// The host can learn of another secret while the kernel runs. A child started
+/// after that must not get it, whether it is new or was only waiting.
+#[test]
+fn a_variable_withheld_later_does_not_reach_children_started_after_that() {
+    let dir = tempfile::tempdir().unwrap();
+    let seen_by = |name: &str| dir.path().join(format!("{name}.env"));
+    let manifest = |name: &str| {
+        let script = dir.path().join(format!("{name}.sh"));
+        let probe = "exec python3 examples/components/lazy_probe.py";
+        let seen = seen_by(name);
+        // Renamed into place, so that whoever sees the file sees all of it
+        let body = format!(
+            "env > '{0}.part'; mv '{0}.part' '{0}'; {probe}",
+            seen.display()
+        );
+        std::fs::write(&script, body).unwrap();
+        ComponentManifest {
+            name: name.to_string(),
+            entry: format!("sh {}", script.display()),
+            ..probe_manifest(&seen)
+        }
+    };
+    let registry: HashMap<String, ComponentManifest> = [
+        ("driver".to_string(), driver_manifest()),
+        ("waiting".to_string(), manifest("waiting")),
+    ]
+    .into();
+    let mut factories: HashMap<String, Factory> = HashMap::new();
+    factories.insert("driver".to_string(), Box::new(|_| Box::new(Driver)));
+    let lazy = ComponentInstance::new("waiting", Some(json!({"lazy": true})));
+    let assembly = AssemblyManifest {
+        instances: [
+            ("driver".to_string(), ComponentInstance::new("driver", None)),
+            ("waiting".to_string(), lazy),
+        ]
+        .into(),
+        wires: vec![Wire::new("driver.out", "waiting.execute")],
+    };
+    let options = KernelOptions::default();
+    let mut kernel = Kernel::start(&assembly, &registry, &mut factories, options).unwrap();
+
+    std::env::set_var("LATTICE_TEST_ADDED_SECRET", "synthetic");
+    std::env::set_var("LATTICE_TEST_ADDED_SETTING", "ordinary");
+    kernel.withhold(vec!["LATTICE_TEST_ADDED_SECRET".to_string()]);
+    assert!(!seen_by("waiting").exists(), "nothing has started it yet");
+    call(&mut kernel, "wake", "hello");
+    let newcomer = ComponentManifest {
+        tools: Vec::new(),
+        implements: Vec::new(),
+        ..manifest("newcomer")
+    };
+    kernel
+        .install(newcomer, "newcomer", None, &[], "a test", &[])
+        .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !seen_by("newcomer").exists() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    kernel.shutdown();
+    std::env::remove_var("LATTICE_TEST_ADDED_SECRET");
+    std::env::remove_var("LATTICE_TEST_ADDED_SETTING");
+
+    for name in ["waiting", "newcomer"] {
+        let seen = std::fs::read_to_string(seen_by(name)).unwrap();
+        assert!(
+            !seen.contains("LATTICE_TEST_ADDED_SECRET"),
+            "{name}: {seen}"
+        );
+        assert!(
+            seen.contains("LATTICE_TEST_ADDED_SETTING"),
+            "{name}: {seen}"
+        );
+    }
+}

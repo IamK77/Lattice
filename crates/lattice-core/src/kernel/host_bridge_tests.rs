@@ -15,7 +15,7 @@ fn seat(entry: &str) -> BridgeSeat {
         config: None,
         stream: "test".into(),
         lazy: false,
-        env_deny: vec![],
+        env_deny: Arc::default(),
         ledger_closed: Arc::default(),
         overheard: None,
         history: None,

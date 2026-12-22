@@ -145,6 +145,7 @@ impl Execution {
         options.stream = Some(stream.into());
         options.log_file = ledger;
         for name in &self.credential_names {
+            crate::models::note_key_env(name);
             if !options.child_env_deny.contains(name) {
                 options.child_env_deny.push(name.clone());
             }

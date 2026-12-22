@@ -52,7 +52,9 @@ pub fn tool_decls() -> Vec<Value> {
             'kill -TERM -<pid>' (the negative pid kills its whole process group). \
             Every result carries the `cwd` it ran in, and each call starts fresh there — \
             a `cd` inside a command does not survive to the next one. To run somewhere \
-            else, pass `cwd` rather than prefixing `cd`.",
+            else, pass `cwd` rather than prefixing `cd`. The API keys Lattice itself \
+            uses, and ANTHROPIC_API_KEY and DEEPSEEK_API_KEY, are not in the environment; a program that needs one gets it if the \
+            user starts Lattice with LATTICE_PASS_KEYS=<variable name>.",
         "parameters": {
             "type": "object",
             "properties": {
@@ -407,6 +409,9 @@ fn spawn(command: &str, cwd: &str) -> std::io::Result<Child> {
         .current_dir(cwd)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    for name in super::child_env::withheld() {
+        cmd.env_remove(name);
+    }
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
