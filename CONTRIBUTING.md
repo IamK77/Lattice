@@ -17,6 +17,7 @@ Do not attach an entire conversation history or dump the environment. Tool resul
 - Add a regression test for new behavior or a bug fix. Show that the test detects the incorrect behavior, then restore the intended implementation precisely.
 - Run the affected tests, not the full suite by default. Do not run multiple Cargo builds against the same target directory at once.
 - Use observable synchronization in tests instead of sleeps. Report ignored tests and unverified integrations explicitly.
+- Keep tests out of `~/.lattice`, which holds real conversations. Give the code a temporary path; where it only looks at `HOME`, start the test with `ran_in_own_home` from `tests/common/own_home.rs`. CI runs the suite through `python3 scripts/check_test_home.py`, which fails when a test reads or changes a default file. The same command works locally and uses a synthetic home.
 - Do not submit real credentials, personal conversation records, local runtime directories, or internal experiments. Use synthetic fixtures and preserve third-party attribution.
 
 Typical checks, run from the repository root:
