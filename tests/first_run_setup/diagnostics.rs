@@ -55,7 +55,10 @@ fn request_error_survives_resize_failure_without_retry_or_configuration_side_eff
         unsafe { libc::ioctl(terminal.master.as_raw_fd(), libc::TIOCSWINSZ, &size) },
         0
     );
-    terminal.parser.screen_mut().set_size(10, 30);
+    terminal
+        .parser
+        .screen_mut()
+        .set_size(nonzero(size.ws_row), nonzero(size.ws_col));
     release.send(()).unwrap();
     // Wait for the terminal failure first: the old implementation does exit,
     // but silently loses the queued network error on that path.

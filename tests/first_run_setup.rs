@@ -3,6 +3,7 @@
 use std::{
     fs::File,
     io::{Read, Write},
+    num::NonZeroU16,
     os::fd::{AsRawFd, FromRawFd},
     os::unix::process::CommandExt,
     process::{Child, Command, Stdio},
@@ -50,6 +51,8 @@ impl Terminal {
         cols: u16,
         redirect_stderr: bool,
     ) -> Self {
+        // Reject an empty terminal before spawning anything into it.
+        let parser = vt100::Parser::new(nonzero(rows), nonzero(cols), 100);
         let (mut master, mut slave) = (-1, -1);
         let mut size = libc::winsize {
             ws_row: rows,
@@ -124,7 +127,7 @@ impl Terminal {
             bytes: vec![],
             mark: 0,
             original,
-            parser: vt100::Parser::new(rows, cols, 100),
+            parser,
         }
     }
     fn wait(&mut self, text: &str) {
@@ -209,6 +212,10 @@ impl Terminal {
             "terminal output flags must be restored"
         );
     }
+}
+/// The emulator rejects zero dimensions; fail the test instead of clamping them.
+fn nonzero(dimension: u16) -> NonZeroU16 {
+    NonZeroU16::new(dimension).expect("terminal dimensions must be nonzero")
 }
 impl Drop for Terminal {
     fn drop(&mut self) {
