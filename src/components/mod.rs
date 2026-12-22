@@ -2,6 +2,7 @@
 //! milestone runs a full user → model → tool → output loop through them,
 //! deterministically, as the CI regression for the whole kernel.
 
+pub mod agent_loop;
 pub mod anthropic_model;
 pub mod browser_driver;
 pub mod browser_tools;
