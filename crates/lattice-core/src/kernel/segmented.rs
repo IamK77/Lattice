@@ -5,10 +5,16 @@
 #[path = "segmented_tests.rs"]
 mod tests;
 
+#[path = "segmented_base.rs"]
+mod base;
 #[path = "segmented_index.rs"]
 mod index;
+#[path = "segmented_notes.rs"]
+mod notes;
 #[path = "segmented_pages.rs"]
 mod pages;
+pub use base::BranchPoint;
+use base::{new_id, steps, walk, Base};
 pub(crate) use index::IndexWindow;
 use index::{IndexRecord, IndexSeal};
 
@@ -54,7 +60,22 @@ struct Catalog {
     format: String,
     version: u32,
     stream: String,
+    /// Where the history before the first segment is, in a branch
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    base: Option<Base>,
     segments: Vec<Segment>,
+}
+
+impl Catalog {
+    /// Written as 3 only when there is a base, so that a version of Lattice that
+    /// knows no branches opens every other ledger, and refuses this one.
+    fn current_version(&self) -> u32 {
+        if self.base.is_some() {
+            3
+        } else {
+            2
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -91,14 +112,22 @@ enum OpenMode {
     Append,
     Verify,
     Snapshot,
+    /// The part of an ancestor up to this event, which a branch shares. It takes
+    /// no lock and writes nothing, because the ancestor may be open and growing:
+    /// what lies before the branch point no longer changes.
+    Prefix(u64),
 }
 
 #[derive(Debug)]
 pub struct Ledger {
     root: PathBuf,
     lease: Option<File>,
+    /// The history before this ledger's own first event, in a branch
+    base: Option<Box<Ledger>>,
     catalog: Catalog,
-    active: File,
+    /// None in the shared part of an ancestor: branches can be many levels deep,
+    /// and every level would hold a file open.
+    active: Option<File>,
     active_bytes: u64,
     active_hash: Sha256,
     prefix_hash: [u8; 32],
@@ -116,6 +145,8 @@ pub struct Ledger {
     failed: bool,
     repair: bool,
     preview: bool,
+    /// The branch point, in the shared part of an ancestor
+    until: Option<u64>,
     #[cfg(test)]
     fail_at: Option<RotationStep>,
     pub recovery: Recovery,
@@ -137,13 +168,19 @@ fn read_catalog(root: &Path) -> io::Result<Catalog> {
     }
     let catalog: Catalog = serde_json::from_reader(input).map_err(|e| invalid(e.to_string()))?;
     if catalog.format != "lattice-segmented"
-        || !matches!(catalog.version, 1 | 2)
+        || !matches!(
+            (catalog.version, &catalog.base),
+            (1 | 2, None) | (3, Some(_))
+        )
         || catalog.stream.is_empty()
         || catalog.segments.is_empty()
     {
         return Err(invalid("unsupported or incomplete segment catalog"));
     }
-    let mut expected_first = 1;
+    let mut expected_first = match &catalog.base {
+        Some(base) => base.first()?,
+        None => 1,
+    };
     for (index, segment) in catalog.segments.iter().enumerate() {
         if segment.number != index as u64 || segment.first != expected_first {
             return Err(invalid("discontinuous segment catalog"));
@@ -168,6 +205,12 @@ fn read_catalog(root: &Path) -> io::Result<Catalog> {
 
 fn prefix_seed(stream: &str) -> [u8; 32] {
     Sha256::digest(format!("lattice-record-prefix-v1:{}:{stream}", stream.len()).as_bytes()).into()
+}
+
+/// Where the prefix hash of a ledger's own events starts. A branch goes on from
+/// its ancestor, so the two agree on every position they share.
+fn seed(stream: &str, base: Option<&Ledger>) -> [u8; 32] {
+    base.map_or_else(|| prefix_seed(stream), |base| base.prefix_hash)
 }
 
 fn extend_prefix(previous: [u8; 32], record: [u8; 32]) -> [u8; 32] {
@@ -227,6 +270,15 @@ fn publish_catalog(root: &Path) -> io::Result<()> {
 
 impl Ledger {
     pub fn create(root: &Path, stream: &str, limit: u64) -> io::Result<Self> {
+        Self::create_on(root, stream, limit, None)
+    }
+
+    fn create_on(
+        root: &Path,
+        stream: &str,
+        limit: u64,
+        base: Option<(Base, Box<Ledger>)>,
+    ) -> io::Result<Self> {
         if limit == 0 || stream.is_empty() {
             return Err(invalid("invalid ledger options"));
         }
@@ -245,31 +297,36 @@ impl Ledger {
             .open(segment_path(root, 0))?;
         active.sync_all()?;
         sync_directory(root)?;
-        let catalog = Catalog {
+        let (link, base) = base.unzip();
+        let first = base.as_ref().map_or(0, |base| base.count()) + 1;
+        let mut catalog = Catalog {
             format: "lattice-segmented".into(),
-            version: 2,
+            version: 0,
             stream: stream.into(),
+            base: link,
             segments: vec![Segment {
                 number: 0,
-                first: 1,
+                first,
                 seal: None,
             }],
         };
+        catalog.version = catalog.current_version();
         prepare_catalog(root, &catalog)?;
         publish_catalog(root)?;
-        let prefix_hash = prefix_seed(stream);
+        let prefix_hash = seed(stream, base.as_deref());
         Ok(Self {
             root: root.into(),
             lease: Some(guard),
+            base,
             catalog,
-            active,
+            active: Some(active),
             active_bytes: 0,
             active_hash: Sha256::new(),
             prefix_hash,
             segment_prefixes: vec![prefix_hash],
             active_index: Vec::new(),
             open_stats: OpenStats::default(),
-            next_seq: 1,
+            next_seq: first,
             active_locations: HashMap::new(),
             page_cache: RefCell::new(pages::PageCache::default()),
             directories: HashMap::new(),
@@ -280,6 +337,7 @@ impl Ledger {
             failed: false,
             repair: true,
             preview: false,
+            until: None,
             #[cfg(test)]
             fail_at: None,
             recovery: Recovery::default(),
@@ -376,12 +434,46 @@ impl Ledger {
                 }
             }
         }
+        let base = Self::open_base(root, &catalog, verify)?;
+        let mut ledger = Self::open_catalog(root, catalog, Some(guard), base, limit, mode, verify)?;
+        if mode == OpenMode::Append {
+            // Without it the parent might be deleted, but this one can be used.
+            if let Err(error) = ledger.renew_note() {
+                eprintln!(
+                    "warning: {} could not note this branch in its parent: {error}",
+                    root.display()
+                );
+            }
+        }
+        Ok(ledger)
+    }
+
+    /// Read what the catalog lists. `full` reads every event instead of trusting
+    /// the indexes.
+    fn open_catalog(
+        root: &Path,
+        catalog: Catalog,
+        lease: Option<File>,
+        base: Option<Box<Ledger>>,
+        limit: u64,
+        mode: OpenMode,
+        full: bool,
+    ) -> io::Result<Self> {
+        let until = match mode {
+            OpenMode::Prefix(through) => Some(through),
+            _ => None,
+        };
         let last = catalog.segments.last().unwrap().number;
-        let active = open_segment(root, last, !read_only)?;
-        let prefix_hash = prefix_seed(&catalog.stream);
+        let active = match until {
+            Some(_) => None,
+            None => Some(open_segment(root, last, mode == OpenMode::Append)?),
+        };
+        let prefix_hash = seed(&catalog.stream, base.as_deref());
+        let first = catalog.segments[0].first;
         let mut ledger = Self {
             root: root.into(),
-            lease: Some(guard),
+            lease,
+            base,
             catalog,
             active,
             active_bytes: 0,
@@ -390,33 +482,36 @@ impl Ledger {
             segment_prefixes: vec![prefix_hash],
             active_index: Vec::new(),
             open_stats: OpenStats::default(),
-            next_seq: 1,
+            next_seq: first,
             active_locations: HashMap::new(),
             page_cache: RefCell::new(pages::PageCache::default()),
             directories: HashMap::new(),
             native_ids: true,
-            verification_ids: None,
+            verification_ids: (mode == OpenMode::Verify).then(HashSet::new),
             identities: HashMap::new(),
             limit,
             failed: false,
-            repair: true,
-            preview: false,
+            repair: mode == OpenMode::Append,
+            preview: mode == OpenMode::Snapshot,
+            until,
             #[cfg(test)]
             fail_at: None,
             recovery: Recovery::default(),
         };
-        ledger.repair = !read_only;
-        ledger.preview = mode == OpenMode::Snapshot;
-        ledger.verification_ids = verify.then(HashSet::new);
         for segment in ledger.catalog.segments.clone() {
             if segment.number > 0 {
                 ledger.segment_prefixes.push(ledger.prefix_hash);
             }
-            ledger.active_index.clear();
-            ledger.active_locations.clear();
-            if verify || !ledger.try_index(&segment)? {
+            // An ancestor's missing index must not be written here. What was read
+            // in its place stays in memory, and so does all that follows.
+            let kept = until.is_some() && !ledger.active_index.is_empty();
+            if !kept {
+                ledger.active_index.clear();
+                ledger.active_locations.clear();
+            }
+            if full || kept || !ledger.try_index(&segment)? {
                 ledger.scan(&segment)?;
-                if segment.seal.is_some() && !verify {
+                if segment.seal.is_some() && !full && until.is_none() {
                     ledger.rebuild_index(segment.number)?;
                 }
             }
@@ -458,7 +553,12 @@ impl Ledger {
         let mut bytes = Vec::new();
         let mut offset = 0;
         let mut hash = Sha256::new();
+        let until = self.until.filter(|_| segment.seal.is_none());
         loop {
+            // Beyond the branch point an ancestor may be in the middle of a write.
+            if until.is_some_and(|until| self.next_seq > until) {
+                break;
+            }
             bytes.clear();
             if input.read_until(b'\n', &mut bytes)? == 0 {
                 break;
@@ -482,7 +582,7 @@ impl Ledger {
                 Err(error) => return Err(invalid(format!("invalid committed event: {error}"))),
             };
             self.validate_event(&event)?;
-            if !(terminated || writable || self.preview && segment.seal.is_none()) {
+            if !terminated && !writable && (segment.seal.is_some() || !self.preview) {
                 return Err(invalid("sealed segment has an incomplete boundary"));
             }
             let header = Header::from_event(&event);
@@ -528,13 +628,12 @@ impl Ledger {
     }
 
     pub fn byte_len(&self) -> u64 {
-        self.catalog
-            .segments
-            .iter()
-            .filter_map(|segment| segment.seal.as_ref())
-            .map(|seal| seal.bytes)
-            .sum::<u64>()
-            + self.active_bytes
+        let own = |ledger: &Self| {
+            let segments = ledger.catalog.segments.iter();
+            let seals = segments.filter_map(|segment| segment.seal.as_ref());
+            seals.map(|seal| seal.bytes).sum::<u64>() + ledger.active_bytes
+        };
+        self.levels().map(own).sum()
     }
 
     pub fn metadata_at(&self, seq: u64) -> io::Result<Option<(Header, u64)>> {
@@ -551,7 +650,8 @@ impl Ledger {
         Ok(read_catalog(root)?.stream)
     }
 
-    /// A read-only catalog snapshot, not a writer or a full source verifier.
+    /// A read-only catalog snapshot, not a writer or a full source verifier. For
+    /// a branch these are only its own files, not those of its ancestors.
     pub fn source_paths(root: &Path) -> io::Result<Vec<PathBuf>> {
         Ok(read_catalog(root)?
             .segments
@@ -576,13 +676,13 @@ impl Ledger {
     #[cfg(test)]
     pub fn get(&self, id: &str) -> io::Result<Option<EventEnvelope>> {
         self.record_id(id)?
-            .map(|record| self.read_record(record))
+            .map(|record| self.owner(record.header.seq).read_record(record))
             .transpose()
     }
 
     pub fn get_at(&self, seq: u64) -> io::Result<Option<EventEnvelope>> {
         self.record_at(seq)?
-            .map(|record| self.read_record(record))
+            .map(|record| self.owner(seq).read_record(record))
             .transpose()
     }
 
@@ -590,14 +690,16 @@ impl Ledger {
         let location = record.location;
         let file = open_segment(&self.root, location.segment, false)?;
         let meta = file.metadata()?;
-        let expected = if location.segment == self.catalog.segments.last().unwrap().number {
-            let active = self.active.metadata()?;
-            (active.dev(), active.ino())
-        } else {
-            *self
+        let last = self.catalog.segments.last().unwrap().number;
+        let expected = match &self.active {
+            Some(active) if location.segment == last => {
+                let active = active.metadata()?;
+                (active.dev(), active.ino())
+            }
+            _ => *self
                 .identities
                 .get(&location.segment)
-                .ok_or_else(|| invalid("missing segment identity"))?
+                .ok_or_else(|| invalid("missing segment identity"))?,
         };
         if (meta.dev(), meta.ino()) != expected {
             return Err(invalid("indexed segment identity changed"));
@@ -618,10 +720,15 @@ impl Ledger {
         serde_json::from_slice(&bytes).map_err(|e| invalid(e.to_string()))
     }
 
+    fn active(&self) -> io::Result<&File> {
+        let active = self.active.as_ref();
+        active.ok_or_else(|| invalid("the shared history of a branch cannot be written"))
+    }
+
     fn check_active(&self) -> io::Result<()> {
         let number = self.catalog.segments.last().unwrap().number;
         let path = segment_path(&self.root, number).symlink_metadata()?;
-        let opened = self.active.metadata()?;
+        let opened = self.active()?.metadata()?;
         if !path.is_file()
             || path.dev() != opened.dev()
             || path.ino() != opened.ino()
@@ -649,13 +756,13 @@ impl Ledger {
 
     fn rotate(&mut self) -> io::Result<()> {
         self.check_active()?;
-        self.active.sync_all()?;
+        self.active()?.sync_all()?;
         let mut hash = Sha256::new();
         let mut offset = 0;
         let mut buffer = [0u8; 8192];
         while offset < self.active_bytes {
             let count = (self.active_bytes - offset).min(buffer.len() as u64) as usize;
-            self.active.read_exact_at(&mut buffer[..count], offset)?;
+            self.active()?.read_exact_at(&mut buffer[..count], offset)?;
             hash.update(&buffer[..count]);
             offset += count as u64;
         }
@@ -686,7 +793,7 @@ impl Ledger {
         #[cfg(test)]
         self.boundary(RotationStep::NextFileSynced)?;
         let mut catalog = self.catalog.clone();
-        catalog.version = 2;
+        catalog.version = catalog.current_version();
         let sealed = catalog.segments.last_mut().unwrap();
         sealed.seal = Some(Seal {
             through: self.next_seq - 1,
@@ -716,11 +823,11 @@ impl Ledger {
         publish_catalog(&self.root)?;
         #[cfg(test)]
         self.boundary(RotationStep::CatalogPublished)?;
-        let old = self.active.metadata()?;
+        let old = self.active()?.metadata()?;
         self.identities.insert(number - 1, (old.dev(), old.ino()));
         self.directories.insert(number - 1, directory);
         self.catalog = catalog;
-        self.active = next;
+        self.active = Some(next);
         self.active_bytes = 0;
         self.active_hash = Sha256::new();
         self.segment_prefixes.push(self.prefix_hash);
@@ -763,8 +870,9 @@ impl Ledger {
                 digest: Sha256::digest(&bytes).into(),
             };
             bytes.push(b'\n');
-            self.active.write_all(&bytes)?;
-            self.active.sync_all()?;
+            let mut active = self.active()?;
+            active.write_all(&bytes)?;
+            active.sync_all()?;
             self.active_hash.update(&bytes);
             self.active_bytes += bytes.len() as u64;
             self.remember(IndexRecord {

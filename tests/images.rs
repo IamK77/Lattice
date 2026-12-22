@@ -45,9 +45,12 @@ fn an_attached_image_reaches_each_wire_in_its_own_shape() {
     let expected = base64::engine::general_purpose::STANDARD.encode(png);
 
     // Anthropic: a typed image block carrying its own source
-    let m =
-        lattice::components::anthropic_model::materialize(&parts, &log.reader(), Some(dir.path()))
-            .unwrap();
+    let m = lattice::components::anthropic_model::materialize(
+        &parts,
+        &log.reader(),
+        Some(&dir.path().into()),
+    )
+    .unwrap();
     let content = m[0]["content"].as_array().unwrap();
     assert_eq!(content[0]["type"], "image");
     assert_eq!(content[0]["source"]["media_type"], "image/png");
@@ -58,8 +61,12 @@ fn an_attached_image_reaches_each_wire_in_its_own_shape() {
     );
 
     // OpenAI: a data URI under image_url
-    let m = lattice::components::openai_model::materialize(&parts, &log.reader(), Some(dir.path()))
-        .unwrap();
+    let m = lattice::components::openai_model::materialize(
+        &parts,
+        &log.reader(),
+        Some(&dir.path().into()),
+    )
+    .unwrap();
     let content = m[0]["content"].as_array().unwrap();
     assert_eq!(content[0]["type"], "image_url");
     assert_eq!(
@@ -120,10 +127,18 @@ fn an_unreadable_attachment_is_skipped_and_the_text_still_goes() {
         .unwrap();
     let parts = [json!({"event": said.id})];
     for m in [
-        lattice::components::anthropic_model::materialize(&parts, &log.reader(), Some(dir.path()))
-            .unwrap(),
-        lattice::components::openai_model::materialize(&parts, &log.reader(), Some(dir.path()))
-            .unwrap(),
+        lattice::components::anthropic_model::materialize(
+            &parts,
+            &log.reader(),
+            Some(&dir.path().into()),
+        )
+        .unwrap(),
+        lattice::components::openai_model::materialize(
+            &parts,
+            &log.reader(),
+            Some(&dir.path().into()),
+        )
+        .unwrap(),
     ] {
         let rendered = serde_json::to_string(&m).unwrap();
         assert!(rendered.contains("still ask this"), "{rendered}");
@@ -165,7 +180,8 @@ fn tool_screenshots_reach_all_dialects_without_splitting_parallel_answers() {
     }
     let reader = log.reader();
     let chat =
-        lattice::components::openai_model::materialize(&parts, &reader, Some(dir.path())).unwrap();
+        lattice::components::openai_model::materialize(&parts, &reader, Some(&dir.path().into()))
+            .unwrap();
     assert_eq!(chat.len(), 3);
     assert_eq!(chat[0]["role"], "tool");
     assert_eq!(chat[1]["role"], "tool");
@@ -179,30 +195,38 @@ fn tool_screenshots_reach_all_dialects_without_splitting_parallel_answers() {
             .count(),
         2
     );
-    let anthropic =
-        lattice::components::anthropic_model::materialize(&parts, &reader, Some(dir.path()))
-            .unwrap();
+    let anthropic = lattice::components::anthropic_model::materialize(
+        &parts,
+        &reader,
+        Some(&dir.path().into()),
+    )
+    .unwrap();
     assert_eq!(anthropic.len(), 1);
     for answer in anthropic[0]["content"].as_array().unwrap() {
         assert_eq!(answer["content"][1]["type"], "image");
     }
     let responses = lattice::components::responses_media::restore_input(
         vec![json!({"type":"function_call_output","output":result.to_string()})],
-        Some(dir.path()),
+        Some(&dir.path().into()),
     )
     .unwrap();
     assert_eq!(responses[0]["output"][1]["type"], "input_image");
     std::fs::write(dir.path().join(&image.file), b"replaced").unwrap();
-    assert!(
-        lattice::components::openai_model::materialize(&parts, &reader, Some(dir.path())).is_err()
-    );
-    assert!(
-        lattice::components::anthropic_model::materialize(&parts, &reader, Some(dir.path()))
-            .is_err()
-    );
+    assert!(lattice::components::openai_model::materialize(
+        &parts,
+        &reader,
+        Some(&dir.path().into())
+    )
+    .is_err());
+    assert!(lattice::components::anthropic_model::materialize(
+        &parts,
+        &reader,
+        Some(&dir.path().into())
+    )
+    .is_err());
     assert!(lattice::components::responses_media::restore_input(
         vec![json!({"type":"function_call_output","output":result.to_string()})],
-        Some(dir.path())
+        Some(&dir.path().into())
     )
     .is_err());
 }

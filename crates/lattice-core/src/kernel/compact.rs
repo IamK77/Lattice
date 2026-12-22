@@ -123,6 +123,12 @@ pub struct Exported {
 /// That is the right trade for reading it — a document beside the ledger has
 /// lines, and inside a JSON string it has none — but it is the wrong shape for
 /// handing one to somebody or putting it in an archive. This turns it back.
+///
+/// A branch is written with the history it shares, so that the file needs no
+/// other ledger. All its events then carry the branch's own stream id; their own
+/// ids, numbers and causes stay as they are.
+///
+/// Pictures are not text. They stay where they are, and the file refers to them.
 pub fn export(
     ledger: &Path,
     out: &mut impl Write,
@@ -133,48 +139,78 @@ pub fn export(
         .filter(|t| !t.documents.is_empty())
         .map(|t| (t.event_type.as_str(), t.documents.as_slice()))
         .collect();
-    let dir = crate::contracts::document::documents_dir(ledger);
-
     let mut report = Exported::default();
-    for line in crate::ledgers::lines(ledger)? {
-        let line = line?;
-        if line.trim().is_empty() {
-            continue;
+    // A branch begins with what it shares with its ancestors, oldest first.
+    let mut parts = Vec::new();
+    let mut stream = None;
+    if ledger.is_dir() {
+        for (path, _, through) in super::segmented::Ledger::ancestors_of(ledger)? {
+            parts.insert(0, (path, through));
         }
-        report.events += 1;
-        let restored = match serde_json::from_str::<Value>(&line) {
-            Ok(mut event) => {
-                let fields = event["type"]
-                    .as_str()
-                    .and_then(|t| documents.get(t))
-                    .copied()
-                    .unwrap_or(&[]);
-                let mut changed = false;
-                for field in fields {
-                    let carried = event["payload"][field.as_str()].clone();
-                    let Some(reference) = crate::contracts::document::DocRef::of(&carried) else {
-                        continue;
-                    };
-                    match crate::contracts::document::resolve(&carried, Some(&dir)) {
-                        Ok(whole) => {
-                            event["payload"][field.as_str()] = whole;
-                            report.inlined += 1;
-                            changed = true;
+        if !parts.is_empty() {
+            stream = Some(super::segmented::Ledger::stream_of(ledger)?);
+        }
+    }
+    parts.push((ledger.to_path_buf(), u64::MAX));
+    // An event may refer to a document that an ancestor keeps.
+    let mut above = Vec::new();
+    for (part, through) in parts {
+        let dir = crate::contracts::document::documents_dir(&part);
+        let shelves = crate::contracts::document::Shelves::new(dir.clone(), above.clone());
+        above.insert(0, (dir, through));
+        for line in crate::ledgers::lines(&part)? {
+            let line = line?;
+            if line.trim().is_empty() {
+                continue;
+            }
+            let parsed = serde_json::from_str::<Value>(&line);
+            report.events += 1;
+            let restored = match parsed {
+                Ok(mut event) => {
+                    let mut changed = false;
+                    // One file holds one stream, and this one is the branch's.
+                    if let Some(stream) = &stream {
+                        changed = event["stream"] != stream.as_str();
+                        event["stream"] = Value::from(stream.as_str());
+                    }
+                    let fields = event["type"]
+                        .as_str()
+                        .and_then(|t| documents.get(t))
+                        .copied()
+                        .unwrap_or(&[]);
+                    for field in fields {
+                        let carried = event["payload"][field.as_str()].clone();
+                        let Some(reference) = crate::contracts::document::DocRef::of(&carried)
+                        else {
+                            continue;
+                        };
+                        match crate::contracts::document::resolve(&carried, Some(&shelves)) {
+                            Ok(whole) => {
+                                event["payload"][field.as_str()] = whole;
+                                report.inlined += 1;
+                                changed = true;
+                            }
+                            Err(_) => report.missing.push(reference.file),
                         }
-                        Err(_) => report.missing.push(reference.file),
+                    }
+                    if changed {
+                        serde_json::to_string(&event).unwrap_or(line)
+                    } else {
+                        line
                     }
                 }
-                if changed {
-                    serde_json::to_string(&event).unwrap_or(line)
-                } else {
-                    line
-                }
+                // Unreadable to this pass is still part of the record
+                Err(_) => line,
+            };
+            report.bytes += restored.len() as u64 + 1;
+            writeln!(out, "{restored}")?;
+            // Not one line more. An ancestor may be in the middle of a write
+            // there, or damaged. Counted, because events are numbered from 1
+            // without gaps, and this very line may be unreadable.
+            if report.events as u64 >= through {
+                break;
             }
-            // Unreadable to this pass is still part of the record
-            Err(_) => line,
-        };
-        report.bytes += restored.len() as u64 + 1;
-        writeln!(out, "{restored}")?;
+        }
     }
     Ok(report)
 }

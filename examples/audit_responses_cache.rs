@@ -1,6 +1,6 @@
 //! Offline comparison using the production Responses materializer; no HTTP.
 use lattice::components::{responses_model, responses_wire};
-use lattice::contracts::document::{documents_dir, resolve};
+use lattice::contracts::document::{documents_dir, resolve, Shelves};
 use lattice::kernel::log::EventLog;
 use lattice::EventEnvelope;
 use serde_json::{json, Value};
@@ -43,7 +43,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     std::fs::write(&copy, text)?;
     let log = EventLog::open(vec![], &snapshot[0].stream, Some(copy))?;
     let reader = log.reader();
-    let docs = documents_dir(&path);
+    let docs: Option<Shelves> = Some(documents_dir(&path).as_path().into());
     let mut previous: Option<(u64, Vec<Value>)> = None;
     for seq in sequences {
         let done = snapshot
@@ -76,9 +76,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .as_ref()
             .and_then(|v| v["baseUrl"].as_str())
             .unwrap_or("");
-        let input = responses_model::materialize(parts, &reader, Some(&docs), model, endpoint)?;
-        let tools = resolve(&request.payload["tools"], Some(&docs))?;
-        let system = resolve(&request.payload["system"], Some(&docs))?;
+        let input = responses_model::materialize(parts, &reader, docs.as_ref(), model, endpoint)?;
+        let tools = resolve(&request.payload["tools"], docs.as_ref())?;
+        let system = resolve(&request.payload["system"], docs.as_ref())?;
         let normalized_tools =
             responses_wire::request("audit", vec![], tools.as_array().ok_or("missing tools")?, 1)
                 ["tools"]

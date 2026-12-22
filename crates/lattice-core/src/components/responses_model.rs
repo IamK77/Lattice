@@ -28,7 +28,7 @@ pub fn manifest() -> ComponentManifest {
 pub fn materialize(
     parts: &[Value],
     log: &crate::kernel::log::LogReader,
-    docs: Option<&std::path::Path>,
+    docs: Option<&crate::contracts::document::Shelves>,
     model: &str,
     base_url: &str,
 ) -> Result<Vec<Value>, String> {
@@ -38,7 +38,7 @@ pub fn materialize(
 fn materialize_observed(
     parts: &[Value],
     log: &crate::kernel::log::LogReader,
-    docs: Option<&std::path::Path>,
+    docs: Option<&crate::contracts::document::Shelves>,
     model: &str,
     base_url: &str,
     mut trace: Option<&mut PhaseTimer>,
@@ -103,13 +103,11 @@ impl ResponsesModel {
             .ok_or("missing input parts")?;
         model_common::verify_fingerprint(parts, event.payload["input"]["fingerprint"].as_str())?;
         trace.checkpoint("fingerprint_verified");
-        let documents = ctx
-            .ledger_path()
-            .map(crate::contracts::document::documents_dir);
+        let documents = ctx.log().shelves();
         let input = materialize_observed(
             parts,
             ctx.log(),
-            documents.as_deref(),
+            documents.as_ref(),
             self.config["model"].as_str().ok_or("missing model")?,
             self.config["baseUrl"].as_str().ok_or("missing base URL")?,
             Some(trace),

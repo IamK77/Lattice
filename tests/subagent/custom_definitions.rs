@@ -286,11 +286,17 @@ impl Fixture {
             .collect();
         assert!(!requests.is_empty());
         for request in requests {
-            let system =
-                lattice::document::resolve(&request.payload["system"], Some(&documents)).unwrap();
+            let system = lattice::document::resolve(
+                &request.payload["system"],
+                Some(&documents.as_path().into()),
+            )
+            .unwrap();
             assert!(system.as_str().unwrap().contains("STANDING_INSTRUCTIONS_A"));
-            let tools =
-                lattice::document::resolve(&request.payload["tools"], Some(&documents)).unwrap();
+            let tools = lattice::document::resolve(
+                &request.payload["tools"],
+                Some(&documents.as_path().into()),
+            )
+            .unwrap();
             assert_eq!(
                 tools
                     .as_array()

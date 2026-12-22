@@ -16,7 +16,7 @@ mod receipts;
 fn responses(
     parts: &[Value],
     log: &lattice::LogReader,
-    docs: Option<&std::path::Path>,
+    docs: Option<&lattice::contracts::document::Shelves>,
 ) -> Vec<Value> {
     lattice::components::responses_model::materialize(
         parts,

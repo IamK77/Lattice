@@ -9,7 +9,8 @@ pub fn reference_for_event(
     event: &EventEnvelope,
     through: u64,
 ) -> io::Result<Option<Reference>> {
-    if event.seq > through || through > reader.snapshot_end() || event.stream != reader.stream() {
+    let held = reader.holds(&event.stream, event.seq)?;
+    if event.seq > through || through > reader.snapshot_end() || !held {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "background reference is outside its committed view",

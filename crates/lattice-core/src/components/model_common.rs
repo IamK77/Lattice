@@ -238,12 +238,15 @@ pub fn thinking_from_config(value: Option<&Value>) -> Option<Thinking> {
 ///
 /// Shared, because what to read is the same question for every dialect; only
 /// how to spell the block differs.
-pub fn attached_images(payload: &Value, docs: Option<&std::path::Path>) -> Vec<(String, String)> {
+pub fn attached_images(
+    payload: &Value,
+    docs: Option<&crate::contracts::document::Shelves>,
+) -> Vec<(String, String)> {
     use base64::Engine;
     let Some(list) = payload.get("images").and_then(Value::as_array) else {
         return Vec::new();
     };
-    let Some(dir) = docs else {
+    let Some(shelves) = docs else {
         return Vec::new();
     };
     let mut out = Vec::new();
@@ -254,7 +257,7 @@ pub fn attached_images(payload: &Value, docs: Option<&std::path::Path>) -> Vec<(
         let Some(reference) = crate::contracts::document::DocRef::of(item) else {
             continue;
         };
-        let Ok(bytes) = reference.read_bytes(dir) else {
+        let Ok(bytes) = std::fs::read(shelves.find(&reference)) else {
             continue;
         };
         out.push((

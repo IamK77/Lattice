@@ -441,3 +441,72 @@ fn pending_checkpoint_plus_tail_matches_full_recovery_without_emitting_work() {
     assert_eq!(checkpoint.through, before as u64);
     assert!(checkpoint.cold_reason.is_none());
 }
+
+#[test]
+fn a_branch_starts_from_what_its_ancestors_saved_within_the_shared_history() {
+    let directory = tempfile::tempdir().unwrap();
+    let at = |name: &str| directory.path().join(format!("{name}.ledger"));
+    let open = |name: &str| {
+        let types = vec![crate::EventTypeDecl::new("note", "")];
+        crate::EventLog::open(types, name, Some(at(name))).unwrap()
+    };
+    let grow = |log: &mut crate::EventLog, count: usize| {
+        for _ in 0..count {
+            let draft = crate::EventDraft::new("note", &[], serde_json::json!({}));
+            log.append(draft, "me").unwrap();
+        }
+    };
+    let load = |log: &crate::EventLog, consumer: &str| {
+        let found = log
+            .reader()
+            .load_shared_checkpoint::<String>(consumer, 1, log.len() as u64);
+        let found = found.unwrap();
+        assert_eq!(found.cold_reason, None);
+        found.state.map(|state| (found.through, state))
+    };
+    let save = |log: &crate::EventLog, consumer: &str, through, state: &str| {
+        assert!(log
+            .reader()
+            .save_checkpoint(consumer, 1, through, &state)
+            .unwrap());
+    };
+    let mut parent = open("parent");
+    grow(&mut parent, 6);
+    save(&parent, "early", 3, "from the parent");
+    save(&parent, "late", 6, "after the branch point");
+    crate::EventLog::fork(&at("parent"), 4, &at("branch"), "branch").unwrap();
+    let mut branch = open("branch");
+    grow(&mut branch, 4);
+    crate::EventLog::fork(&at("branch"), 6, &at("deeper"), "deeper").unwrap();
+    for log in [&branch, &open("deeper")] {
+        assert_eq!(load(log, "early"), Some((3, "from the parent".into())));
+        assert_eq!(load(log, "late"), None);
+    }
+    // Once it has saved its own, that is the one it uses, and only there.
+    save(&branch, "early", 7, "from the branch");
+    assert_eq!(load(&branch, "early"), Some((7, "from the branch".into())));
+    assert_eq!(load(&parent, "early"), Some((3, "from the parent".into())));
+    assert_eq!(
+        load(&open("deeper"), "early"),
+        Some((3, "from the parent".into()))
+    );
+    // Only for consumers that say their state is fit for it.
+    let own = open("deeper").reader();
+    let own = own.load_checkpoint::<String>("early", 1, 6).unwrap();
+    assert_eq!((own.through, own.state, own.cold_reason), (0, None, None));
+
+    // What is wrong is said, even if there is something else to start from.
+    let deeper = open("deeper");
+    let reason = |consumer: &str, version| {
+        let reader = deeper.reader();
+        let found = reader.load_shared_checkpoint::<String>(consumer, version, 6);
+        let found = found.unwrap();
+        (found.state, found.cold_reason.unwrap_or_default())
+    };
+    let (state, why) = reason("early", 2);
+    assert!(state.is_none() && why.contains("version"), "{why}");
+    fs::write(path(&at("deeper"), "early"), "{").unwrap();
+    let (state, why) = reason("early", 1);
+    assert_eq!(state.as_deref(), Some("from the parent"));
+    assert!(!why.is_empty());
+}

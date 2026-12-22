@@ -22,7 +22,7 @@ use crate::contracts::assembly::AssemblyManifest;
 use crate::contracts::component::ComponentManifest;
 use crate::contracts::event::EventDraft;
 use crate::kernel::host::{ForeignReaders, Injector, Kernel, KernelError, KernelOptions};
-use crate::kernel::log::LogReader;
+use crate::kernel::log::{EventLog, LogReader};
 
 /// A named recipe for building a stream: the same registry + factories +
 /// assembly, instantiated fresh (its own component instances) per stream.
@@ -173,6 +173,37 @@ impl StreamHost {
         configure: impl FnOnce(&mut Kernel),
     ) -> Result<(), KernelError> {
         self.open_inner(stream_id, template, ForeignReaders::new(foreign), configure)
+    }
+
+    /// Open a new stream that branches from another one: it begins with the
+    /// parent's events up to number `through` and goes on by itself (see
+    /// [`EventLog::fork`]). The parent may be open, closed, or running; it is not
+    /// affected. Both need a ledger on disk.
+    ///
+    /// If the branch exists but its kernel cannot start, `open` tries again.
+    pub fn fork(
+        &mut self,
+        parent: &str,
+        through: u64,
+        stream_id: &str,
+        template: &str,
+    ) -> Result<(), KernelError> {
+        // Whatever is wrong with these would only show once the branch exists.
+        if self.streams.contains_key(stream_id) || !self.templates.contains_key(template) {
+            return self.open(stream_id, template);
+        }
+        let ledger = |stream: &str| {
+            (self.ledger_path)(stream).ok_or_else(|| {
+                let problem = format!("stream {stream} has no ledger on disk to branch from or to");
+                KernelError::Io(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    problem,
+                ))
+            })
+        };
+        let (from, to) = (ledger(parent)?, ledger(stream_id)?);
+        EventLog::fork(&from, through, &to, stream_id).map_err(KernelError::Io)?;
+        self.open(stream_id, template)
     }
 
     /// Hand a freshly opened stream's kernel to the caller, forgetting the

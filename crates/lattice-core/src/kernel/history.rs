@@ -230,6 +230,16 @@ impl History {
             .transpose()
     }
 
+    /// See [`super::segmented::Ledger::ancestors`].
+    pub fn ancestors(&self) -> io::Result<Vec<(std::path::PathBuf, String, u64)>> {
+        let Some(ledger) = &self.segmented else {
+            return Ok(Vec::new());
+        };
+        let ledger = ledger.lock();
+        let ledger = ledger.map_err(|_| io::Error::other("segmented ledger lock poisoned"))?;
+        Ok(ledger.ancestors())
+    }
+
     pub fn len(&self) -> usize {
         self.count
     }

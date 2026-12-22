@@ -151,11 +151,7 @@ impl Ctx {
     /// what makes this safe to call on every field and on every ledger,
     /// including ones written before documents existed.
     pub fn document(&self, value: &Value) -> Result<Value, String> {
-        let dir = self
-            .ledger_path
-            .as_deref()
-            .map(crate::contracts::document::documents_dir);
-        crate::contracts::document::resolve(value, dir.as_deref())
+        crate::contracts::document::resolve(value, self.log.shelves().as_ref())
     }
 
     /// Where this stream's ledger is written, if it is written at all.
