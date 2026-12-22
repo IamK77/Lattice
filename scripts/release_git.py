@@ -4,7 +4,7 @@ import re
 import subprocess
 import tomllib
 
-from release_plan import Version, prepare_files, propose, release_version
+from release_plan import Version, left_out, prepare_files, propose, release_version
 
 FILES = ("Cargo.toml", "Cargo.lock", "CHANGELOG.md")
 RECORD = ".release-candidate.json"
@@ -66,6 +66,10 @@ def candidate(root, source, previous, source_branch="main"):
     record = {"schema": 1, "source": source, "source_branch": source_branch, "previous": previous, "version": version}
     updated[RECORD] = json.dumps(record, indent=2, sort_keys=True) + "\n"
     return updated
+
+
+def commits_left_out(root, source, previous):
+    return left_out(file_at(root, source, "CHANGELOG.md"), commits_since(root, source, previous))
 
 
 def verify_candidate(root, head):
