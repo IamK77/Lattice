@@ -76,8 +76,7 @@ release. Published artifacts and their publication dates are recorded in
   pressed Esc. The event behind it, `core.control.interrupted`, says why in a new
   field, `cause`.
 - The notice that automatic compaction is paused stays in the status bar of a
-  narrow terminal. Before, it was the first thing dropped next to a long model
-  name.
+  narrow terminal. Before, a long model name could push it out.
 
 ## [0.1.0]
 
