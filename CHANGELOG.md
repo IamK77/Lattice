@@ -24,6 +24,9 @@ release. Published artifacts and their publication dates are recorded in
 - While a turn runs and you have scrolled up, Esc goes to the bottom first, as the bottom line says, and interrupts when pressed again. While the command list is open, Esc does not interrupt. Before, it interrupted at once in both cases. Ctrl+C still does.
 - A message that is not sent because the context could not be compacted ends as `Stopped`, with the reason. Before, it ended as `Interrupted`, as if you had pressed Esc. The event behind it, `core.control.interrupted`, says why in a new field, `cause`.
 - The notice that automatic compaction is paused stays in the status bar of a narrow terminal. Before, a long model name could push it out.
+- Long conversations with Claude models are compacted. Before, automatic compaction almost never started with them, because Lattice did not count input that came from the prompt cache, and the conversation grew until the API refused it. The same was true for other services used through the Anthropic format. `/usage` counts that input too; its share of cache hits could be above 100%.
+- Claude models that always think, such as Opus 5.6 and Sonnet 5.6, no longer refuse to write the summary for a compaction. This was the known limit named in 0.2.0. If you turn thinking off for such a model, it now thinks at `low` effort and a notice says so, instead of every message failing.
+- With Claude, a tool call that the model makes without thinking first no longer makes every later message fail with `thinking.signature: Field required`. Neither does a conversation that began with another service.
 
 ## [0.2.0]
 
