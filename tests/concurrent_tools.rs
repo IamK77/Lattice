@@ -76,9 +76,6 @@ fn kernel_with(workers: Option<usize>, cwd: &std::path::Path, deadline_ms: u64) 
         Box::new(move |_| {
             Box::new(shell_tools::ShellTools::from_config(Some(&json!({
                 "cwd": cwd,
-                // Test mailbox concurrency, not automatic process handoff.
-                // Keep ownership until each test's watchdog ends the delivery.
-                "yieldAfterMs": 30_000,
             }))))
         }),
     );

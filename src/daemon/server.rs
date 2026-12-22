@@ -32,7 +32,7 @@ use super::history::{self, Projection};
 use crate::contracts::core_events as ce;
 use crate::contracts::event::EventDraft;
 use crate::daemon::protocol::{AttachmentHistory, ClientMessage, HistoryCursor, ServerMessage};
-use crate::kernel::host::{Injector, Kernel, KernelError};
+use crate::kernel::host::{Injector, Kernel, KernelError, StopHandle};
 use crate::kernel::log::LogReader;
 use crate::kernel::stream_host::StreamHost;
 
@@ -82,6 +82,7 @@ enum DriverCmd {
 /// onto its driver thread.
 struct StreamDriver {
     cmd: mpsc::Sender<DriverCmd>,
+    stop: StopHandle,
     reader: LogReader,
     injector: Injector,
     bindings: Watchers,
@@ -570,12 +571,17 @@ fn core_loop(
             }
         }
     }
+    // All of them first: a stream's thread does not read commands while a turn
+    // is running, and no stream should run on while another winds down.
+    for driver in drivers.values() {
+        driver.bindings.close_all();
+        driver.stop.request("the daemon is stopping".into(), None);
+    }
     // Dropping a driver's command sender is what tells its thread to leave
     // its loop and shut its kernel down; joining is what makes "stopped"
     // mean it has finished rather than that it was told to.
     for (_, mut driver) in drivers.drain() {
         let thread = driver.thread.take();
-        driver.bindings.close_all();
         let _ = driver.cmd.send(DriverCmd::Stop);
         drop(driver);
         if let Some(thread) = thread {
@@ -671,6 +677,7 @@ fn open_driver(
         .insert(stream.to_string(), kernel.injector("ui"));
     let injector = kernel.injector("ui");
     let reader = kernel.log().reader();
+    let stop = kernel.stop_handle();
     let (cmd_tx, cmd_rx) = mpsc::channel::<DriverCmd>();
 
     // The push loop: every injection into this stream fires a wake; forward
@@ -702,6 +709,7 @@ fn open_driver(
     });
     Ok(StreamDriver {
         cmd: cmd_tx,
+        stop,
         reader,
         injector,
         bindings,
@@ -874,7 +882,12 @@ fn drive_stream(
                     }
                 }
             }
-            DriverCmd::Stop => break,
+            DriverCmd::Stop => {
+                // Also consume the stop on an idle stream, where no wake ran it.
+                let _ = kernel.run_until_quiescent();
+                kernel.drain_stopped_inputs();
+                break;
+            }
             DriverCmd::Wake => {
                 // Same moment, same reason as the session behind the terminal
                 // UI: an install rewires the kernel, so only its host can do it

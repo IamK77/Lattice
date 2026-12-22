@@ -60,36 +60,48 @@ impl View for StatusView {
 }
 
 #[test]
-fn compaction_pause_and_progress_remain_visible_without_an_occupancy_measurement() {
+fn a_compaction_pause_is_visible_with_and_without_an_occupancy_measurement() {
     use lattice::components::context_gate::{CompactionFailure, CompactionStatus};
     let failure = CompactionFailure {
         event: "failed-call".into(),
         code: "transport.failed".into(),
         message: "fixture failure".into(),
     };
-    let mut view = StatusView::default();
-    for (in_flight, failed, label) in [
-        (false, true, "compact paused · /compact"),
-        (true, true, "compacting · auto paused"),
-        (true, false, "compacting"),
-    ] {
-        view.compaction = Some(CompactionStatus {
+    let status = |in_flight, failed: bool| {
+        Some(CompactionStatus {
             in_flight,
             failure: failed.then(|| failure.clone()),
-        });
+        })
+    };
+    let mut view = StatusView::default();
+    // An attempt under way does not end the pause.
+    for in_flight in [false, true] {
+        view.compaction = status(in_flight, true);
         let segments = shown(&view);
         assert_eq!(segments.len(), 1);
-        assert_eq!(segments[0].text, label);
+        assert_eq!(segments[0].text, "auto-compact paused · /compact");
         assert_eq!(segments[0].style.fg, Some(WARM));
         assert_eq!(segments[0].opens, Opens::Context);
     }
-    view.compaction = Some(CompactionStatus {
-        in_flight: false,
-        failure: None,
-    });
-    assert!(shown(&view).is_empty());
-    view.models = full_bar().models;
-    view.usage = full_bar().usage;
+    // That something is being compacted is on the activity line, not here.
+    for in_flight in [false, true] {
+        view.compaction = status(in_flight, false);
+        assert!(shown(&view).is_empty());
+    }
+    // Occupancy is a separate fact. The pause comes first whatever the order of
+    // the others, because a narrow bar drops readouts from the end.
+    view = full_bar();
+    view.compaction = status(false, true);
+    for names in [
+        vec![],
+        vec!["cwd".to_string(), "model".into(), "context".into()],
+    ] {
+        view.names = names;
+        let texts: Vec<_> = shown(&view).into_iter().map(|s| s.text).collect();
+        assert_eq!(texts[0], "auto-compact paused · /compact");
+        assert!(texts.contains(&"ctx 90%".to_string()), "{texts:?}");
+    }
+    view.compaction = status(false, false);
     assert!(shown(&view).iter().any(|segment| segment.text == "ctx 90%"));
 }
 

@@ -97,10 +97,12 @@ Responses 适配件以 `responsesOutput` 保留原始输出项，以推理零件
 
 | 类型 | 含义 | payload 要点 |
 |---|---|---|
-| `core.control.interrupted` | 被打断 | `by`（谁发起） |
+| `core.control.interrupted` | 被打断 | `by`（谁发起）；上下文闸（`by: context`）因为没压成而结束扣住的请求时，另带 `cause`，见下 |
 | `core.control.error` | 没有部件接住的错误 | `message`、`detail` |
 | `core.control.turn_started` / `turn_completed` | 一轮工作的边界（**纯边界，不携带内容**——内容走输出类） | — |
 | `core.control.component_crashed` | 部件崩溃，由核心代记 | `component`、`processing`（崩溃时正在处理的事件 id，保证因果链不断） |
+
+`cause` 的取值：`failed`，压缩失败，或者因为之前的失败暂停着；`too_few`，已经超出预算，但可以压缩的旧内容太少；`ended`，压缩没有给出摘要就结束了，例如压缩部件中途退出。人停止了这一轮，或者换了模型，不带 `cause`。旧流水没有这个字段，读的一方按普通打断处理。
 
 ## 扩展规则
 

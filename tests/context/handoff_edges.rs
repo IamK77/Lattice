@@ -10,7 +10,7 @@ fn command(kernel: &mut Kernel, channel: &str) {
 
 #[test]
 fn manual_retry_cannot_overtake_the_previous_failure_handoff() {
-    let mut kernel = fixture_controlled(None, true, false, true);
+    let mut kernel = fixture_controlled(None, true, false, Delay::Outcomes);
     let (ask, first) = pending(&mut kernel);
     complete(
         &mut kernel,
@@ -103,6 +103,11 @@ fn late_success_from_a_settled_attempt_cannot_replace_a_newer_outcome() {
                 .collect::<Vec<_>>(),
             summaries,
             "a settled older call must not publish a replacement"
+        );
+        assert_eq!(after.last().unwrap().event_type, context_gate::DECISION);
+        assert_eq!(
+            after.last().unwrap().payload,
+            json!({"scale":"window","action":"compact_skipped","late":true})
         );
         assert_eq!(
             context_gate::CompactionObserver::default()
@@ -279,4 +284,130 @@ fn restart_after_compaction_completion_still_settles_the_unforwarded_main_reques
         assert!(!after.iter().any(|e| e.event_type == ce::ERROR));
         reopened.shutdown();
     }
+}
+
+/// How the gate ended a request it had held back.
+fn held_back(kernel: &Kernel, ask: &str) -> Value {
+    let events = kernel.log().replay(1).unwrap();
+    let ended: Vec<_> = events.iter().filter(|e| ce::ends_call(e, ask)).collect();
+    assert_eq!(ended.len(), 1);
+    assert_eq!(ended[0].event_type, ce::INTERRUPTED);
+    assert_eq!(ended[0].payload["by"], "context");
+    ended[0].payload["cause"].clone()
+}
+
+fn last_ask(kernel: &Kernel) -> String {
+    let events = kernel.log().replay(1).unwrap();
+    let ask = events
+        .iter()
+        .rfind(|e| e.source == "loop" && e.event_type == ce::MODEL_CALL_STARTED);
+    ask.unwrap().id.clone()
+}
+
+#[test]
+fn a_held_request_says_what_kept_the_context_from_being_compacted() {
+    for (outcome, cause) in [
+        (
+            json!({"status":"error","error":{"code":"unavailable","message":"synthetic failure","blame":"provider"}}),
+            "failed",
+        ),
+        (json!({"status":"ok","text":"incomplete"}), "failed"),
+        (json!({"status":"cancelled"}), "ended"),
+    ] {
+        let mut kernel = fixture(None);
+        let (ask, compact) = pending(&mut kernel);
+        complete(&mut kernel, &compact, outcome);
+        assert_eq!(held_back(&kernel, &ask.id), cause);
+        if cause == "failed" {
+            // Still over the limit, and paused: the next one is not sent either.
+            say(&mut kernel, "again");
+            let next = last_ask(&kernel);
+            assert_ne!(next, ask.id);
+            assert_eq!(held_back(&kernel, &next), "failed");
+        }
+        kernel.shutdown();
+    }
+
+    let mut lost = fixture_with_compactor(None, true, true);
+    let (ask, _) = pending(&mut lost);
+    assert_eq!(held_back(&lost, &ask.id), "ended");
+    lost.shutdown();
+
+    let mut short = condensing_kernel_with(
+        json!({"script":[]}),
+        json!({"script":[{"status":"ok","text":"one","usage":{"input_tokens":900}}]}),
+        json!({"profile":{"contextWindow":1000},"ratio":0.5,"condense":true}),
+        true,
+        None,
+    );
+    say(&mut short, "one long message");
+    say(&mut short, "another");
+    assert_eq!(held_back(&short, &last_ask(&short)), "too_few");
+    short.shutdown();
+}
+
+#[test]
+fn a_person_who_ends_the_wait_is_not_told_that_compaction_did() {
+    let stop: fn(&mut Kernel) = |kernel| {
+        kernel.injector("ui").emit(
+            "interrupt",
+            EventDraft::new(ce::INTERRUPTED, &[], json!({"by":"user"})),
+        );
+        kernel.run_until_quiescent().unwrap();
+    };
+    let change: fn(&mut Kernel) = |kernel| command(kernel, context_gate::MODEL_CHANNEL);
+    for end in [stop, change] {
+        let mut kernel = fixture(None);
+        let (ask, _) = pending(&mut kernel);
+        end(&mut kernel);
+        assert_eq!(held_back(&kernel, &ask.id), Value::Null);
+        kernel.shutdown();
+    }
+}
+
+#[test]
+fn a_stop_recorded_before_the_compaction_is_sent_ends_the_wait_without_a_cause() {
+    // The gate hears of its own decision before it hears of the stop, but the
+    // stop is on the ledger by then.
+    let mut kernel = fixture_controlled(None, true, false, Delay::LaunchUntilStop);
+    let ui = kernel.injector("ui");
+    let mut stopped = false;
+    kernel.subscribe_log(move |event| {
+        if event.payload["action"] == "condense" && !std::mem::replace(&mut stopped, true) {
+            ui.emit(
+                "interrupt",
+                EventDraft::new(ce::INTERRUPTED, &[], json!({"by":"user"})),
+            );
+        }
+    });
+    say(&mut kernel, "read source and two more results");
+    let events = kernel.log().replay(1).unwrap();
+    assert!(!events
+        .iter()
+        .any(|e| e.payload["purpose"] == context_gate::CONDENSE_PURPOSE));
+    assert!(events.iter().any(|e| {
+        e.payload["action"] == "compact_skipped"
+            && e.reason.as_deref() == Some("Compaction cancelled")
+    }));
+    assert_eq!(held_back(&kernel, &last_ask(&kernel)), Value::Null);
+    kernel.shutdown();
+}
+
+#[test]
+fn a_message_sent_before_a_stopped_compaction_has_ended_does_not_blame_it() {
+    let mut kernel = fixture(None);
+    let (_, compact) = pending(&mut kernel);
+    kernel.injector("ui").emit(
+        "interrupt",
+        EventDraft::new(ce::INTERRUPTED, &[], json!({"by":"user"})),
+    );
+    kernel.run_until_quiescent().unwrap();
+    // The compactor has not answered yet, so this has to wait for it.
+    say(&mut kernel, "something else");
+    let ask = last_ask(&kernel);
+    let events = kernel.log().replay(1).unwrap();
+    assert!(!events.iter().any(|e| ce::ends_call(e, &ask)));
+    complete(&mut kernel, &compact, json!({"status":"cancelled"}));
+    assert_eq!(held_back(&kernel, &ask), Value::Null);
+    kernel.shutdown();
 }

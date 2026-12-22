@@ -262,6 +262,7 @@ fn main() {
             Wire::new("workshop.outcome", "loop.tools"),
             Wire::new("loop.out", "ui.display"),
             Wire::new("ui.interrupt", "model.control"),
+            Wire::new("ui.interrupt", "shell.control"),
         ],
     };
 

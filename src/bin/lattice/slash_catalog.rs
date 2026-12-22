@@ -37,7 +37,7 @@ pub(super) const SLASH: &[Slash] = &[
     },
     Slash {
         name: "/compact",
-        summary: "request one compaction attempt, including when automatic compaction is paused",
+        summary: "summarize older messages now (uses tokens)",
     },
     Slash {
         name: "/background",

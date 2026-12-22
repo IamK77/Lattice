@@ -21,13 +21,6 @@ use lattice::{
 /// loop's input — the assembly shape that makes a background command a wake
 /// source. Returns the kernel and the displayed replies buffer.
 fn start(script: serde_json::Value) -> (Kernel, Arc<Mutex<Vec<String>>>) {
-    start_with_config(script, None)
-}
-
-fn start_with_config(
-    script: serde_json::Value,
-    shell_config: Option<serde_json::Value>,
-) -> (Kernel, Arc<Mutex<Vec<String>>>) {
     let registry: HashMap<String, lattice::ComponentManifest> = [
         (silent_ui::NAME.to_string(), silent_ui::manifest()),
         (minimal_loop::NAME.to_string(), minimal_loop::manifest()),
@@ -85,7 +78,7 @@ fn start_with_config(
                 ComponentInstance {
                     component: shell_tools::NAME.to_string(),
                     requires: Vec::new(),
-                    config: shell_config,
+                    config: None,
                 },
             ),
         ]
@@ -145,114 +138,49 @@ impl Drop for CommandGate {
         let _ = self.file.write_all(b"go\n");
     }
 }
-fn model_calls(kernel: &Kernel) -> usize {
-    kernel
-        .log()
-        .replay(1)
-        .unwrap()
-        .iter()
-        .filter(|e| e.event_type == ce::MODEL_CALL_STARTED)
-        .count()
-}
-fn start_waiting(gate: &CommandGate) -> (Kernel, Arc<Mutex<Vec<String>>>) {
-    start_with_config(
-        json!({"script": [
-            {"status":"ok", "toolCalls":[{"id":"waiting", "tool":"Run", "arguments":{"command":gate.command}}]},
-            {"status":"ok", "text":"resumed"},
-            {"status":"ok", "text":"finished"}
-        ]}),
-        Some(json!({"yieldAfterMs":0})),
-    )
-}
-
+/// The turn waits for the command, and its result, good or bad, is what the
+/// model is asked about next. Nothing is parked and nothing has to wake it.
 #[test]
-fn waiting_receipt_does_not_call_the_model_until_completion_even_on_failure() {
+fn the_model_is_asked_again_when_the_command_has_finished_even_if_it_failed() {
     for code in [0, 7] {
         let mut gate = CommandGate::new(code);
-        let (mut kernel, _) = start_waiting(&gate);
-        let receiver = kernel.take_wake_receiver().unwrap();
+        let (mut kernel, displayed) = start(json!({"script": [
+            {"status": "ok", "toolCalls": [
+                {"id": "waiting", "tool": "Run", "arguments": {"command": gate.command}}]},
+            {"status": "ok", "text": "read the result"},
+        ]}));
+        let mut asked_before_release = None;
+        let mut asked = 0;
+        let (seen, released) = std::sync::mpsc::channel();
+        kernel.subscribe_log(move |event| match event.event_type.as_str() {
+            ce::MODEL_CALL_STARTED => asked += 1,
+            shell_tools::COMMAND_STARTED => {
+                asked_before_release = Some(asked);
+                gate.release();
+            }
+            ce::TOOL_EXEC_COMPLETED => seen.send(asked_before_release).unwrap(),
+            _ => {}
+        });
         kernel.injector("ui").emit(
             "user",
-            EventDraft::new(ce::USER_MESSAGE, &[], json!({"text":"test"})),
+            EventDraft::new(ce::USER_MESSAGE, &[], json!({"text": "test"})),
         );
         kernel.run_until_quiescent().unwrap();
-        for _ in 0..3 {
-            kernel.run_until_quiescent().unwrap();
-            assert_eq!(
-                model_calls(&kernel),
-                1,
-                "a running process is not new information"
-            );
-        }
+        assert_eq!(released.recv().unwrap(), Some(1));
         let events = kernel.log().replay(1).unwrap();
-        assert_eq!(
-            events
-                .iter()
-                .filter(|e| e.event_type == minimal_loop::WAITING)
-                .count(),
-            1
-        );
-        assert!(!events.iter().any(|e| e.event_type == ce::TURN_COMPLETED));
-        let ack = events
-            .iter()
-            .find(|e| e.event_type == ce::TOOL_EXEC_COMPLETED)
-            .unwrap();
-        assert_eq!(ack.payload["continuation"], "wait");
-        gate.release();
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while model_calls(&kernel) < 2 {
-            receiver
-                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-                .unwrap();
-            kernel.run_until_quiescent().unwrap();
-        }
-        let events = kernel.log().replay(1).unwrap();
-        let wakes: Vec<_> = events.iter().filter(|e| e.event_type == ce::WAKE).collect();
-        assert_eq!(wakes.len(), 1);
-        assert_eq!(wakes[0].payload["body"]["exit_code"], code);
-        assert!(wakes[0].payload["summary"]
-            .as_str()
-            .unwrap()
-            .contains("read -r line"));
-        assert_eq!(model_calls(&kernel), 2);
+        let of = |kind: &str| -> Vec<&EventEnvelope> {
+            events.iter().filter(|e| e.event_type == kind).collect()
+        };
+        let outcome = of(ce::TOOL_EXEC_COMPLETED)[0];
+        assert_eq!(outcome.payload["result"]["exit_code"], code);
+        let asks = of(ce::MODEL_CALL_STARTED);
+        assert_eq!(asks.len(), 2);
+        assert_eq!(asks[1].causes, std::slice::from_ref(&outcome.id));
+        assert!(of(minimal_loop::WAITING).is_empty());
+        assert!(of(ce::WAKE).is_empty());
+        assert_eq!(*displayed.lock().unwrap(), ["read the result"]);
         kernel.shutdown();
     }
-}
-
-#[test]
-fn a_person_can_resume_a_waiting_conversation_without_stopping_the_process() {
-    let mut gate = CommandGate::new(0);
-    let (mut kernel, displayed) = start_waiting(&gate);
-    let receiver = kernel.take_wake_receiver().unwrap();
-    kernel.injector("ui").emit(
-        "user",
-        EventDraft::new(ce::USER_MESSAGE, &[], json!({"text":"start"})),
-    );
-    kernel.run_until_quiescent().unwrap();
-    assert_eq!(model_calls(&kernel), 1);
-    kernel.injector("ui").emit(
-        "user",
-        EventDraft::new(ce::USER_MESSAGE, &[], json!({"text":"do not commit"})),
-    );
-    kernel.run_until_quiescent().unwrap();
-    assert_eq!(model_calls(&kernel), 2);
-    assert_eq!(*displayed.lock().unwrap(), ["resumed"]);
-    assert!(!kernel
-        .log()
-        .replay(1)
-        .unwrap()
-        .iter()
-        .any(|e| e.event_type == ce::WAKE));
-    gate.release();
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while model_calls(&kernel) < 3 {
-        receiver
-            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-            .unwrap();
-        kernel.run_until_quiescent().unwrap();
-    }
-    assert_eq!(*displayed.lock().unwrap(), ["resumed", "finished"]);
-    kernel.shutdown();
 }
 
 #[test]

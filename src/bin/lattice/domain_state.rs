@@ -7,6 +7,7 @@ use super::{
     background_state::{self, Background, Mutation},
     event_inputs::EventInputs,
     model_state::ModelState,
+    running_commands::RunningCommands,
     turns::{self, Turns},
     unseen::Unseen,
 };
@@ -97,6 +98,8 @@ pub(super) struct Domain<T: TurnState, B: BackgroundState<T::Clock>> {
     pub(super) turns: T,
     pub(super) turn_summary: super::turn_summary::Summary,
     pub(super) background: B,
+    /// Read back from the ledger on its own; not a snapshot field.
+    pub(super) commands: RunningCommands,
     pub(super) expert_dir: Option<PathBuf>,
     pub(super) stream_id: String,
 }
@@ -115,6 +118,7 @@ impl<T: TurnState, B: BackgroundState<T::Clock>> Default for Domain<T, B> {
             turns: T::default(),
             turn_summary: Default::default(),
             background: B::default(),
+            commands: RunningCommands::default(),
             expert_dir: None,
             stream_id: String::new(),
         }
@@ -173,6 +177,8 @@ impl<T: TurnState, B: BackgroundState<T::Clock>> Domain<T, B> {
             self.note_usage(event);
         });
         measure!(Stage::Background, self.note_background(event, clock));
+        self.commands
+            .observe(event, self.event_inputs.background_reference.as_ref());
         new_turn
     }
 

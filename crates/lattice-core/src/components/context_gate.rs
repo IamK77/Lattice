@@ -183,8 +183,42 @@ impl CondenseTrigger<'_> {
 
 enum CondenseOutcome {
     Started,
-    Skipped(&'static str),
+    Skipped(Skip),
 }
+
+/// A result nobody waits for any more: its call ended before, by a deadline say.
+const LATE: &str = "A late compaction result was not used";
+
+/// Why no compaction was started.
+#[derive(Clone, Copy)]
+enum Skip {
+    Off,
+    Running,
+    /// By an earlier failure
+    Paused,
+    TooFew,
+}
+
+impl Skip {
+    fn reason(self) -> &'static str {
+        match self {
+            Self::Off => "Compaction is turned off",
+            Self::Running => "Already compacting",
+            Self::Paused => "Automatic compaction is paused",
+            Self::TooFew => "Too few older messages to compact",
+        }
+    }
+
+    /// The `cause` of a held request that ends because of this.
+    fn cause(self) -> &'static str {
+        match self {
+            Self::Paused => "failed",
+            Self::TooFew => "too_few",
+            Self::Off | Self::Running => "ended",
+        }
+    }
+}
+
 /// What a provider is assumed to call its usage numbers when nothing says.
 /// Anthropic's names, because those are what this gate was first written
 /// against; a model whose profile names them says so and this is not used.
@@ -299,6 +333,7 @@ pub fn manifest() -> ComponentManifest {
                     "threshold": {"type": "integer"},
                     "digested": {"type": "array", "items": {"type": "string"}},
                     "promoted": {"type": "array", "items": {"type": "string"}},
+                    "late": {"type": "boolean"},
                 },
             })),
             EventTypeDecl::new(
@@ -726,7 +761,7 @@ impl Component for ContextGate {
             "dial" => {
                 self.on_dial(event);
                 if event.payload["channel"] == MODEL_CHANNEL {
-                    self.reject_waiting("The model changed while compaction was pending; continue explicitly with the new configuration", ctx)
+                    self.reject_waiting("The model changed while compaction was pending; continue explicitly with the new configuration", None, ctx)
                 } else {
                     Ok(())
                 }
@@ -1078,11 +1113,12 @@ impl ContextGate {
                     self.hold(event);
                     return Ok(());
                 }
-                CondenseOutcome::Skipped(reason) if self.condense => {
-                    Self::reject(event, reason, ctx);
+                // Without compaction, shortening old results is all there is.
+                CondenseOutcome::Skipped(Skip::Off) => {}
+                CondenseOutcome::Skipped(skip) => {
+                    Self::reject(event, skip.reason(), Some(skip.cause()), ctx);
                     return Ok(());
                 }
-                CondenseOutcome::Skipped(_) => {}
             }
         }
         let mut causes = vec![event.id.as_str()];
@@ -1210,17 +1246,13 @@ impl ContextGate {
         ctx: &mut Ctx,
     ) -> Result<CondenseOutcome, String> {
         if !self.condense {
-            return Ok(CondenseOutcome::Skipped(
-                "Compaction is not enabled in this assembly",
-            ));
+            return Ok(CondenseOutcome::Skipped(Skip::Off));
         }
         if self.condense_in_flight(ctx.log())? {
-            return Ok(CondenseOutcome::Skipped(
-                "Compaction is already in progress",
-            ));
+            return Ok(CondenseOutcome::Skipped(Skip::Running));
         }
         if !trigger.manual() && self.condensation_paused(ctx.log())? {
-            return Ok(CondenseOutcome::Skipped("Automatic compaction is paused"));
+            return Ok(CondenseOutcome::Skipped(Skip::Paused));
         }
         // The segment: original pointers old enough to give up, not yet
         // covered by a summary. The recent tail stays out.
@@ -1237,9 +1269,7 @@ impl ContextGate {
             .map(|id| id.to_string())
             .collect();
         if segment.len() < self.min_condense {
-            return Ok(CondenseOutcome::Skipped(
-                "Not enough older context is available to compact safely",
-            ));
+            return Ok(CondenseOutcome::Skipped(Skip::TooFew));
         }
 
         let (decision, reason) = trigger.decision(&segment);
@@ -1289,27 +1319,21 @@ impl ContextGate {
         if !self.observation(ctx.log(), |state| {
             state.condense_completion.as_deref() == Some(&event.id)
         })? {
-            return self.compact_without_summary(event, false,
-                "Compaction result belongs to an older configuration or attempt; no summary was applied", ctx);
+            return self.compact_without_summary(event, false, LATE, ctx);
         }
         if event.payload["status"] != "ok" {
             return self.compact_without_summary(event, event.payload["status"] == "error",
                 if event.payload["status"] == "error" {
                     "Background compaction failed; automatic attempts are paused. Use /compact to request one retry, or change the model"
                 } else {
-                    "Compaction was cancelled; no summary was applied and any existing pause is unchanged"
+                    "Compaction cancelled"
                 }, ctx);
         }
         if matches!(
             event.payload["stopReason"].as_str(),
             Some("length" | "max_tokens")
         ) {
-            return self.compact_without_summary(
-                event,
-                true,
-                "Compaction reached its output limit; the incomplete result was not applied and automatic attempts are paused",
-                ctx,
-            );
+            return self.compact_without_summary(event, true, "the summary was cut short", ctx);
         }
         let native = event.payload.get("nativeCompaction").filter(|value| {
             self.native_compaction
@@ -1318,7 +1342,7 @@ impl ContextGate {
         });
         let text = event.payload["text"].as_str().unwrap_or_default();
         if native.is_none() && !SUMMARY_MARKERS.iter().all(|marker| text.contains(marker)) {
-            return self.compact_without_summary(event, true, "Compaction returned no valid native result or complete four-section summary; automatic attempts are paused", ctx);
+            return self.compact_without_summary(event, true, "the summary was not usable", ctx);
         }
         // What it covers: the pointer parts of the condense request this
         // completion answers — plus, when the request folded a previous
@@ -1357,7 +1381,7 @@ impl ContextGate {
             return self.compact_without_summary(
                 event,
                 true,
-                "Compaction result covers no recorded context; automatic attempts are paused",
+                "the summary covers no messages",
                 ctx,
             );
         }

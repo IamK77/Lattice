@@ -310,3 +310,14 @@ fn compaction_failure_details_are_bounded_and_do_not_leak_between_readers() {
         "a later state cannot masquerade as an earlier prefix"
     );
 }
+
+#[test]
+fn a_failure_without_a_reason_says_so_instead_of_showing_nothing() {
+    for message in ["", " \n"] {
+        let mut log = EventLog::in_memory(ce::core_event_decls(), "fixture");
+        let failure = failed(&mut log, message);
+        let status = CompactionObserver::default().status_at(&log.reader(), failure.seq);
+        let failure = status.unwrap().unwrap().failure.unwrap();
+        assert_eq!(failure.message, "no reason was recorded");
+    }
+}

@@ -91,19 +91,15 @@ impl ContextGate {
         ctx: &mut Ctx,
     ) -> Result<(), String> {
         if !self.condense {
-            self.manual_compact_skipped(event, "Compaction is not enabled in this assembly", ctx);
+            self.manual_compact_skipped(event, Skip::Off.reason(), ctx);
             return Ok(());
         }
         if self.condense_in_flight(ctx.log())? {
-            self.manual_compact_skipped(event, "Compaction is already in progress", ctx);
+            self.manual_compact_skipped(event, Skip::Running.reason(), ctx);
             return Ok(());
         }
         let Some(id) = self.observation(ctx.log(), |state| state.forwarded_request.clone())? else {
-            self.manual_compact_skipped(
-                event,
-                "There is no conversation request to compact yet",
-                ctx,
-            );
+            self.manual_compact_skipped(event, "Nothing to compact yet", ctx);
             return Ok(());
         };
         let assembled = ctx
@@ -154,11 +150,15 @@ impl ContextGate {
             ctx,
         )? {
             CondenseOutcome::Started => {}
-            CondenseOutcome::Skipped(reason) => self.manual_compact_skipped(event, reason, ctx),
+            CondenseOutcome::Skipped(skip) => {
+                self.manual_compact_skipped(event, skip.reason(), ctx)
+            }
         }
         Ok(())
     }
 
+    /// `reason` is what ended the current attempt. A result of an older one
+    /// changes nothing and says only that.
     pub(super) fn compact_without_summary(
         &self,
         event: &EventEnvelope,
@@ -166,16 +166,19 @@ impl ContextGate {
         reason: &str,
         ctx: &mut Ctx,
     ) -> Result<(), String> {
-        let current = self.observation(ctx.log(), |state| {
-            state.condense_completion.as_deref() == Some(&event.id)
+        let (current, epoch) = self.observation(ctx.log(), |state| {
+            let current = state.condense_completion.as_deref() == Some(&event.id);
+            (current, state.epoch)
         })?;
         let mut manual = false;
+        let mut model_changed = false;
         if let Some(request_id) = event.causes.first() {
             if let Some(request) = ctx
                 .log()
                 .get(request_id)
                 .map_err(|error| error.to_string())?
             {
+                model_changed = request.seq <= epoch;
                 if let Some(cause) = request.causes.first() {
                     let mut origin = ctx
                         .log()
@@ -197,22 +200,21 @@ impl ContextGate {
             }
         }
         let suspend = reject && current;
-        let reason = if reject && !current {
-            "Compaction result belongs to an older configuration or attempt; the current pause is unchanged"
-        } else {
+        let mut payload = json!({
+            "scale": if manual { "manual" } else { "window" },
+            "action": if suspend { "suspend" } else { "compact_skipped" },
+        });
+        let reason = if current {
             reason
+        } else if model_changed {
+            "The model changed during compaction"
+        } else {
+            payload["late"] = json!(true);
+            LATE
         };
         ctx.emit(
             "decision",
-            EventDraft::new(
-                DECISION,
-                &[&event.id],
-                json!({
-                    "scale": if manual { "manual" } else { "window" },
-                    "action": if suspend { "suspend" } else { "compact_skipped" },
-                }),
-            )
-            .with_reason(reason),
+            EventDraft::new(DECISION, &[&event.id], payload).with_reason(reason),
         );
         Ok(())
     }

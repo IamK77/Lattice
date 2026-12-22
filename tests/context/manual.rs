@@ -393,7 +393,7 @@ fn queued_manual_compaction_commands_submit_only_one_attempt() {
                     .reason
                     .as_deref()
                     .unwrap_or_default()
-                    .contains("Not enough older context")));
+                    .contains("Too few older messages")));
     }
 }
 
@@ -467,7 +467,7 @@ fn explicit_compaction_does_not_duplicate_in_flight_work_and_explains_skipped_re
                 .reason
                 .as_deref()
                 .unwrap_or("")
-                .contains("no conversation")));
+                .contains("Nothing to compact")));
     say(&mut kernel, "one");
     manual(&mut kernel);
     assert_eq!(requests(&kernel), 0, "the recent tail remains protected");
@@ -487,5 +487,5 @@ fn explicit_compaction_does_not_duplicate_in_flight_work_and_explains_skipped_re
                 .reason
                 .as_deref()
                 .unwrap_or("")
-                .contains("already in progress")));
+                .contains("Already compacting")));
 }

@@ -41,6 +41,17 @@ fn late_successful_compaction_from_the_previous_model_is_not_adopted() {
                 .unwrap(),
             "a late successful result cannot change the new configuration's view"
         );
+        let said = kernel
+            .log()
+            .find_back(|event| event.payload["action"] == "compact_skipped")
+            .unwrap()
+            .unwrap();
+        let reason = "The model changed during compaction";
+        assert_eq!(said.reason.as_deref(), Some(reason));
+        assert!(
+            said.payload.get("late").is_none(),
+            "it ends the attempt now"
+        );
         say(&mut kernel, "new configuration");
         assert_eq!(
             requests(&kernel),

@@ -29,6 +29,7 @@ use crate::contracts::core_events as ce;
 use crate::contracts::event::EventEnvelope;
 
 pub mod activity;
+pub mod commands;
 pub mod expert_panel;
 pub mod facts;
 pub mod history;
@@ -372,6 +373,40 @@ pub struct UserFiles {
     pub catalog: Option<std::path::PathBuf>,
 }
 
+/// A provider's error on one line, for a place with room for a sentence.
+///
+/// An HTTP failure is recorded as `API error 400: ` and the whole response
+/// body. When that body is JSON and says `error.message`, this is that sentence;
+/// anything else is shown as recorded, because guessing which part of an unknown
+/// body is the reason could hide the reason. That includes `error.metadata`,
+/// where a router puts what the provider behind it said.
+pub fn error_text(message: &str) -> String {
+    const LIMIT: usize = 2_000;
+    let body = message
+        .strip_prefix("API error ")
+        .and_then(|rest| rest.split_once(": "))
+        .filter(|(status, _)| status.parse::<u16>().is_ok())
+        .and_then(|(_, body)| serde_json::from_str::<Value>(body).ok())
+        .filter(|body| body["error"]["metadata"].is_null());
+    let sentence = body
+        .as_ref()
+        .and_then(|body| body["error"]["message"].as_str())
+        .filter(|sentence| !sentence.trim().is_empty())
+        .unwrap_or(message);
+    // JSON can spell a control character that the recorded text did not have.
+    let visible: String = sentence
+        .chars()
+        .filter(|c| c.is_whitespace() || !c.is_control())
+        .collect();
+    let line = visible.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut chars = line.chars();
+    let mut out: String = chars.by_ref().take(LIMIT).collect();
+    if chars.next().is_some() {
+        out.push('…');
+    }
+    out
+}
+
 /// An app, a ledger replay, or a per-stream selector can feed the same draw.
 pub trait View {
     /// The title bar text (model, endpoint, …)
@@ -453,6 +488,19 @@ pub trait View {
     /// positive). Absent locations retain the distance-from-bottom interface.
     fn transcript_position(&self) -> Option<(TranscriptPosition, isize)> {
         None
+    }
+    /// The commands this turn is waiting for, in the order they started.
+    fn commands(&self) -> &[commands::Command] {
+        &[]
+    }
+    /// The command selected in the list for moving one to the background, by
+    /// its request, while that list is open. It may have ended meanwhile.
+    fn command_choice(&self) -> Option<&str> {
+        None
+    }
+    /// Epoch milliseconds, to tell how long a command has been running.
+    fn now(&self) -> i64 {
+        jiff::Timestamp::now().as_millisecond()
     }
     /// Which item is highlighted in the input's completion menu (the slash
     /// candidate list). Defaults to the first — a frontend without a selectable
@@ -611,6 +659,10 @@ pub trait View {
     /// None means this view has not loaded a compaction observation.
     fn compaction_status(&self) -> Option<&crate::components::context_gate::CompactionStatus> {
         None
+    }
+    /// Is a compaction running, whoever asked for it?
+    fn compacting(&self) -> bool {
+        self.compaction_status().is_some_and(|s| s.in_flight)
     }
 
     /// The add-a-model form while it is open. `None` — the usual state —
@@ -1106,6 +1158,58 @@ fn readable(v: &Value) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// Only a body that plainly says `error.message` is replaced by it.
+    #[test]
+    fn a_provider_error_is_its_sentence_or_what_was_recorded() {
+        for (recorded, shown) in [
+            (
+                r#"API error 400: {"error": {"message": "not now", "type": "x"}}"#,
+                "not now",
+            ),
+            // One line, and nothing a terminal would act on.
+            (
+                "API error 503: {\"error\":{\"message\":\"two\\nlines \\u001b[31mred\\u0007\"}}",
+                "two lines [31mred",
+            ),
+            ("plain\n  text\u{7}", "plain text"),
+            // Everything else stays, whatever it looks like.
+            (
+                "API error 502: <html>bad</html>",
+                "API error 502: <html>bad</html>",
+            ),
+            (
+                r#"API error 400: {"error": {"message": "cut"#,
+                r#"API error 400: {"error": {"message": "cut"#,
+            ),
+            (
+                r#"API error 400: {"error": "no"}"#,
+                r#"API error 400: {"error": "no"}"#,
+            ),
+            (
+                r#"API error 400: {"error": {"message": " "}}"#,
+                r#"API error 400: {"error": {"message": " "}}"#,
+            ),
+            // The router only says that somebody else refused, and who and why.
+            (
+                r#"API error 400: {"error": {"message": "Provider returned error", "metadata": {"raw": "too long"}}}"#,
+                r#"API error 400: {"error": {"message": "Provider returned error", "metadata": {"raw": "too long"}}}"#,
+            ),
+            (
+                r#"could not read {"error": {"message": "inner"}}"#,
+                r#"could not read {"error": {"message": "inner"}}"#,
+            ),
+            (
+                r#"API error odd: {"error": {"message": "inner"}}"#,
+                r#"API error odd: {"error": {"message": "inner"}}"#,
+            ),
+        ] {
+            assert_eq!(error_text(recorded), shown);
+        }
+        let long = error_text(&"界".repeat(5_000));
+        assert_eq!(long.chars().count(), 2_001);
+        assert!(long.ends_with('…'));
+    }
 
     /// A minimal envelope; `ingest` only reads `type` and `payload`.
     fn ev(event_type: &str, payload: Value) -> EventEnvelope {

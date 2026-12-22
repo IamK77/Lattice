@@ -9,6 +9,8 @@ pub enum Outcome {
     Done,
     Interrupted,
     TimedOut,
+    /// The context could not be compacted, so the model was not asked
+    Stopped,
 }
 
 impl Outcome {
@@ -17,6 +19,7 @@ impl Outcome {
             Self::Done => "Done",
             Self::Interrupted => "Interrupted",
             Self::TimedOut => "Timed out",
+            Self::Stopped => "Stopped",
         }
     }
 }
@@ -83,6 +86,8 @@ impl Completion {
             let outcome = if event.event_type == ce::INTERRUPTED {
                 if event.payload["by"] == "deadline" {
                     Outcome::TimedOut
+                } else if event.payload["by"] == "context" && event.payload["cause"].is_string() {
+                    Outcome::Stopped
                 } else {
                     Outcome::Interrupted
                 }

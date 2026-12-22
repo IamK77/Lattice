@@ -114,6 +114,8 @@ mod initialization;
 mod modal_key_tests;
 #[path = "recovery.rs"]
 mod recovery;
+#[path = "running_commands.rs"]
+mod running_commands;
 #[path = "shutdown.rs"]
 mod shutdown;
 #[path = "status.rs"]
@@ -214,6 +216,9 @@ pub(super) use debug::{run_debug_frame, run_debug_tui};
 /// as history: a "Done" line whose age is zero renders as still working.
 /// Used by the debug renderer and by a continued conversation alike.
 const SETTLED_TICK: usize = 10_000;
+
+/// The receipt for a compaction that nobody could give a reason for.
+const NO_SUMMARY: &str = "Compaction ended without a summary";
 
 #[path = "lifecycle.rs"]
 mod lifecycle;
@@ -378,6 +383,15 @@ impl View for Ui {
             .unwrap_or(self.domain.background.rows())
     }
 
+    fn commands(&self) -> &[view::commands::Command] {
+        self.domain.commands.waiting()
+    }
+    fn command_choice(&self) -> Option<&str> {
+        self.domain.commands.choice()
+    }
+    fn now(&self) -> i64 {
+        self.domain.commands.now()
+    }
     fn skills(&self) -> &[(String, String)] {
         &self.domain.skills
     }
@@ -696,10 +710,16 @@ impl Ui {
             self.domain.event_inputs.release();
             return Err(error);
         }
+        let was_compacting = self.compacting();
         if let Some(recovered) = self.recovery.as_ref() {
             self.domain.compaction = recovered.compaction_status().cloned();
         }
         self.absorb_profiled(event, tick, trace);
+        // It crashed, was missing or ran out of time: the gate, which reports
+        // every other end, has no result to report.
+        if was_compacting && !self.compacting() && event.event_type == core_events::INTERRUPTED {
+            self.flash = Some(NO_SUMMARY.to_string());
+        }
         if let (Some(cards), Some(source)) = (&self.cards, reading) {
             self.browsing
                 .remap_entry(cards.borrow().display_position(source));
@@ -744,6 +764,7 @@ impl Ui {
             trace,
         )?;
         recovered.apply(self)?;
+        self.domain.commands.recover(reader, through)?;
         if let Some(reason) = &recovered.cold_reason {
             eprintln!("slow recovery for terminal state: {reason}");
         }
@@ -760,12 +781,45 @@ impl Ui {
         if self.domain.absorb(event, tick, trace) {
             self.flash = None;
         }
+        if let Some(note) = self.domain.commands.take_note() {
+            self.flash = Some(note);
+        }
         self.turn_clock
             .observe(&self.domain.turn_summary, event, std::time::Instant::now());
-        if event.event_type == lattice::components::context_gate::DECISION
-            && event.payload["action"] == "compact_skipped"
-        {
-            self.flash = event.reason.clone();
+        self.note_compaction(event);
+    }
+
+    /// Say once what became of a compaction. What still holds afterwards is in
+    /// the status bar and the context panel.
+    fn note_compaction(&mut self, event: &lattice::EventEnvelope) {
+        use lattice::components::context_gate::{DECISION, SUMMARY};
+        let failed = || {
+            let failure = self.domain.compaction.as_ref()?.failure.as_ref()?;
+            let reason = view::error_text(&failure.message);
+            Some(format!("Compaction failed: {reason}"))
+        };
+        let payload = &event.payload;
+        let note = match event.event_type.as_str() {
+            // How that compaction ended was said when it did.
+            DECISION if payload["late"] == true => None,
+            DECISION if payload["action"] == "compact_skipped" => event.reason.clone(),
+            DECISION if payload["action"] == "suspend" => failed(),
+            core_events::INTERRUPTED if payload["by"] == "context" => {
+                match payload["cause"].as_str() {
+                    None => None,
+                    Some("failed") => failed(),
+                    Some("too_few") => Some("Too few older messages to compact".to_string()),
+                    Some(_) => Some(NO_SUMMARY.to_string()),
+                }
+            }
+            // A turn that is running, or waits for results, goes on by itself.
+            SUMMARY if self.domain.turns.busy() => None,
+            SUMMARY if self.domain.turns.waiting() => Some("Compacted".to_string()),
+            SUMMARY => Some("Compacted. Send a message to continue.".to_string()),
+            _ => None,
+        };
+        if note.is_some() {
+            self.flash = note;
         }
     }
 
@@ -933,7 +987,11 @@ fn panel_lines(at: (usize, usize), view: &dyn View, width: usize) -> Vec<Line<'s
         return panels::grants::lines(view, width);
     }
     let picture = match at {
-        AT_CONTEXT => context_picture(view, width),
+        AT_CONTEXT => {
+            let mut top = panels::context::summary(view, width);
+            top.extend(context_picture(view, width));
+            top
+        }
         // Keep the calendar read separate and before the totals read.
         AT_USAGE => panels::usage::calendar(&usage_by_day(view), width),
         _ => Vec::new(),
@@ -1051,7 +1109,6 @@ fn run_slash(ui: &mut Ui, line: &str, session: Option<&Session>) -> bool {
         Intent::Compact => match session {
             Some(session) => {
                 session.request_compaction();
-                ack(ui, "Compaction requested — see /context for status");
             }
             None => ack(ui, "no session to compact"),
         },
@@ -1215,6 +1272,7 @@ fn animating(ui: &Ui) -> bool {
     // Match the rendered busy state: unanswered authorization still animates
     // even when the runtime has no work it can execute until the user answers.
     ui.busy()
+        || ui.compacting()
         || matches!(ui.domain.turns.done_at(), Some(at) if ui.tick.wrapping_sub(at) <= DONE_SETTLE)
 }
 
@@ -1312,6 +1370,8 @@ fn fold_render(ui: &mut Ui, render: RenderEvent) -> std::io::Result<()> {
         RenderEvent::LedgerFailed(msg) => {
             ui.push_local_card(Entry::Error(format!("{msg}. This conversation has ended.")));
             ui.domain.turns.abandon();
+            ui.domain.commands.abandon();
+            ui.domain.compaction = None;
             ui.domain.authorizations.restore(Vec::new());
             ui.ended = Some(msg);
         }
@@ -1397,6 +1457,7 @@ fn on_key(
     if ui.pending_auth().is_some() {
         // Authorization owns the keyboard, including modified edit/submit keys.
         // Details scroll inside the transient panel, not in the transcript.
+        ui.domain.commands.forget_closed_list();
         if permission_actions::is_shortcut(key) {
             ack(ui, permission_actions::toggle_permission(session));
             return false;
@@ -1437,6 +1498,9 @@ fn on_key(
         }
         return false;
     }
+    if running_commands::key(ui, session, key) {
+        return false;
+    }
     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
     // A newline can be inserted while the slash menu is closed; the menu is only
     // open when the input is a partial slash, so this never conflicts.
@@ -1453,8 +1517,9 @@ fn on_key(
         _ if permission_actions::is_shortcut(key) => {
             ack(ui, permission_actions::toggle_permission(session));
         }
-        // Ctrl-D quits. Ctrl-C interrupts a running turn, else clears the input
-        // line. Esc interrupts, else drops back to the latest when scrolled up.
+        // Ctrl-D quits. Ctrl-C interrupts a running turn wherever the reader is,
+        // else clears the input line. Esc drops back to the latest when scrolled
+        // up, else interrupts a turn or a compaction.
         KeyCode::Char('d') if ctrl => return true,
         KeyCode::Char('c') if ctrl => {
             if ui.domain.turns.busy() {
@@ -1472,12 +1537,17 @@ fn on_key(
             ui.browsing.pin();
         }
         KeyCode::Esc => {
-            if ui.domain.turns.busy() {
+            // What the bar says it does, in the bar's order. A command may have
+            // been running for an hour: nobody loses it by going to the bottom.
+            let scrolled = ui.browsing.offset() > 0;
+            let listing = || !slash_matches(&ui.input(), ui.skills(), &ui.effort()).is_empty();
+            let running = ui.domain.turns.busy() || ui.compacting();
+            if scrolled && (hit.more_below || !running) {
+                ui.browsing.pin();
+            } else if running && !listing() {
                 if let Some(session) = session {
                     session.interrupt();
                 }
-            } else if ui.browsing.offset() > 0 {
-                ui.browsing.pin();
             }
         }
 
@@ -1692,6 +1762,13 @@ impl FrameSnapshot {
     }
 }
 
+/// What a key or a click meets on a screen of this size.
+#[cfg(test)]
+fn drawn(view: &dyn View, w: u16, h: u16) -> Hit {
+    let backend = ratatui::backend::TestBackend::new(w, h);
+    draw(&mut Terminal::new(backend).unwrap(), view).unwrap()
+}
+
 /// Render `view` at `w`×`h` on a headless backend and capture the frame — the
 /// heart of the visual-test and `debug-frame` machinery.
 fn snapshot(view: &dyn View, w: u16, h: u16) -> FrameSnapshot {
@@ -1896,12 +1973,10 @@ where
     let sel = view.hint_sel().min(hint.len().saturating_sub(1));
     // Rendering and cursor navigation use the same wrapped screen rows.
     let input = view.input();
-    let input_width = term
+    let size = term
         .size()
-        .map_err(backend_error::IntoIoError::into_io_error)?
-        .width
-        .saturating_sub(4)
-        .max(1) as usize;
+        .map_err(backend_error::IntoIoError::into_io_error)?;
+    let input_width = size.width.saturating_sub(4).max(1) as usize;
     let input_layout = lattice::editor::InputLayout::new(&input, input_width);
     let input_h = if mode_h > 0 {
         mode_h
@@ -1913,7 +1988,8 @@ where
     // — through tool runs too, so it never blinks out mid-work — and stays put
     // after the turn ends, settling into "Done" rather than vanishing. It only
     // hides before the very first turn.
-    let show_line = view.busy() || view.waiting() || view.done_at().is_some();
+    let show_line =
+        !view.commands().is_empty() || view.busy() || view.waiting() || view.done_at().is_some();
     // Input submitted while busy waits beside the editor until an ordinary
     // request includes it. Idle submissions go straight into the transcript.
     let queued = view.unseen();
@@ -1925,10 +2001,29 @@ where
     // The receipt brings its own leading blank, so it counts as "something
     // waits below" for the same reason the queued lines do — otherwise two
     // blanks stack up between the line and the receipt.
-    let think_h: u16 = match (show_line, queued_h > 0 || flash_h > 0) {
-        (false, _) => 0,
-        (true, true) => 2,
-        (true, false) => 3,
+    //
+    // While commands are waited for, their rows take that line's place, in as
+    // much room as everything else leaves. The transcript gives way to a list
+    // to choose from, and the blank rows give way to both.
+    let transcript_h = match view.command_choice() {
+        Some(_) if authorization.is_none() => 0,
+        _ => 3,
+    };
+    let tabs_h = u16::from(!view.tabs().is_empty());
+    let taken = tabs_h + transcript_h + queued_h + hint_h + flash_h + input_h + 2 + 1;
+    let room = size.height.saturating_sub(taken);
+    let above = u16::from(view.commands().is_empty() || room > 1);
+    let mut status = running_commands::lines(view, input_width, (room - above.min(room)) as usize);
+    let status_h = status.len().max(1) as u16;
+    let below = match (status.is_empty(), queued_h > 0 || flash_h > 0) {
+        (_, true) => 0,
+        (true, false) => 1,
+        (false, false) => u16::from(room > above + status_h),
+    };
+    let think_h: u16 = if show_line {
+        above + status_h + below
+    } else {
+        0
     };
     // The transcript is full-width with one column of padding a side, and the
     // card heads have to be built to fit it — a head is one line by design, so
@@ -1954,7 +2049,7 @@ where
         // thinking line), so the menu hugs the box the user is typing in
         // rather than floating up by the "Done" line.
         let areas = Layout::vertical([
-            Constraint::Min(3),              // transcript
+            Constraint::Min(transcript_h),   // transcript
             Constraint::Length(think_h),     // thinking line + blank (0 when idle)
             Constraint::Length(queued_h),    // said but not yet in front of the model
             Constraint::Length(hint_h),      // slash candidates (0 when not typing /)
@@ -2121,12 +2216,14 @@ where
         // a tool, else thinking); finished → the dot settles and the phrase is
         // wiped and typed over to "Done".
         if think_h > 0 {
-            let think = activity::line(view, areas[1].width as usize);
+            if status.is_empty() {
+                status.push(activity::line(view, areas[1].width as usize));
+            }
             frame.render_widget(
-                Paragraph::new(think),
+                Paragraph::new(std::mem::take(&mut status)),
                 ratatui::layout::Rect {
-                    y: areas[1].y + 1,
-                    height: 1,
+                    y: areas[1].y + above,
+                    height: areas[1].height.saturating_sub(above).clamp(1, status_h),
                     ..areas[1]
                 },
             );
@@ -2165,11 +2262,13 @@ where
         // stays blank, setting it off from whatever the transcript ended with.
         // Dim, because it is the frontend talking, not the conversation.
         if let Some(text) = flash {
+            let mut at = areas[4];
+            let room = (at.width as usize).saturating_sub(2);
             let rows: Vec<Line> = text
                 .split('\n')
-                .map(|l| Line::from(Span::styled(format!("  {l}"), Style::default().fg(DIM))))
+                .map(|l| format!("  {}", clip(l, room)))
+                .map(|l| Line::from(Span::styled(l, Style::default().fg(DIM))))
                 .collect();
-            let mut at = areas[4];
             at.y += 1;
             at.height = at.height.saturating_sub(1);
             frame.render_widget(Paragraph::new(rows), at);
@@ -2236,6 +2335,11 @@ where
         // half of the bar is not configurable.
         let (keys, mode): (Vec<Span>, bool) = if authorization.is_some() {
             (vec![Span::styled(authorization_panel::KEYS, dimmed)], true)
+        } else if view.command_choice().is_some() {
+            (
+                vec![Span::styled(running_commands::LIST_KEYS, dimmed)],
+                true,
+            )
         } else if view.panel() == Some(AT_COMPONENTS) {
             (
                 vec![Span::styled(
@@ -2300,7 +2404,7 @@ where
                 )],
                 true,
             )
-        } else if view.busy() {
+        } else if view.busy() || view.compacting() {
             (vec![Span::styled("Esc interrupt", dimmed)], false)
         } else if !view.input().is_empty() {
             (

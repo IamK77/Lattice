@@ -360,6 +360,7 @@ pub struct Session {
     interrupter: Injector,
     interface_id: Option<String>,
     operation_authorization: bool,
+    moves_commands: bool,
     authorization_sources: crate::components::operation_policy::AuthorizationSources,
     stop: crate::kernel::host::StopHandle,
     startup_cost: crate::startup::Timings,
@@ -421,6 +422,7 @@ impl Session {
                     Vec<crate::Assembled>,
                     Option<String>,
                     bool,
+                    bool,
                     crate::components::operation_policy::AuthorizationSources,
                 ),
                 String,
@@ -461,6 +463,8 @@ impl Session {
             let operations = answer_service(crate::components::operation_policy::STATE);
             let interfaces = answer_service(crate::components::interface_permissions::STATE);
             let operation_authorization = operations.is_some();
+            let moves_commands =
+                answer_service(crate::components::shell_tools::COMMAND_STARTED).is_some();
             let interface_id = interfaces.as_ref().map(|_| {
                 crate::components::interface_permissions::new_instance_id(&kernel.log().reader())
             });
@@ -528,6 +532,7 @@ impl Session {
                     parts.clone(),
                     interface_id.clone(),
                     operation_authorization,
+                    moves_commands,
                     authorization_sources,
                 )))
                 .is_err()
@@ -780,10 +785,12 @@ impl Session {
                 initial_parts,
                 interface_id,
                 operation_authorization,
+                moves_commands,
                 authorization_sources,
             ))) => Ok(Self {
                 interface_id,
                 operation_authorization,
+                moves_commands,
                 authorization_sources,
                 stop,
                 initial_parts,
@@ -827,6 +834,36 @@ impl Session {
                 }),
             ),
         );
+    }
+
+    /// Ask for a command the conversation is waiting for to go on in the
+    /// background. `started` is the request it runs for, the first cause of its
+    /// `shell.command_started`.
+    ///
+    /// The outcome of that request says what became of this: a background
+    /// receipt with the event of this one in `result.movedBy`, or the ordinary
+    /// result if the command was done first. Asking twice, or for a command
+    /// that has ended, changes nothing.
+    pub fn move_to_background(&self, started: &str) -> Result<(), String> {
+        use crate::components::shell_tools::MOVE_CHANNEL;
+        if self.stopping.load(Ordering::Acquire) {
+            return Err("This interface is closing".into());
+        }
+        // The wire is how an assembly says that its shell takes these requests.
+        if !self.moves_commands {
+            return Err("This assembly does not support moving commands".into());
+        }
+        self.interrupter.emit(
+            "answer",
+            EventDraft::new(
+                ce::EXTERNAL_INPUT,
+                &[],
+                json!({
+                    "channel": MOVE_CHANNEL, "started": started, "interface": self.interface_id,
+                }),
+            ),
+        );
+        Ok(())
     }
 
     /// Run one expert-management operation through the ordinary provider and

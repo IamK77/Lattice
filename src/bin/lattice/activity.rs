@@ -7,6 +7,7 @@ use ratatui::text::{Line, Span};
 
 #[path = "activity/summary.rs"]
 mod summary;
+pub(super) use summary::elapsed;
 
 /// Only the displayed second can require a new frame during a quiet wait.
 pub(super) fn clock_second(view: &dyn View) -> Option<u64> {
@@ -25,11 +26,12 @@ pub(super) fn spinner(tick: usize) -> char {
 pub(super) fn line(view: &dyn View, width: usize) -> Line<'static> {
     let working = !view.streaming().is_empty() || view.last_tool_running();
     let phrase = state_phrase(view.turn(), working);
-    let (g, word) = if view.waiting() {
+    let (g, word) = if view.compacting() {
+        (pulse(view.tick()), "Compacting".to_string())
+    } else if view.waiting() {
         ('·', "Waiting for results — you can still type".to_string())
     } else if view.busy() {
-        let g = THINK_SPIN[(view.tick() / THINK_DIV) % THINK_SPIN.len()];
-        (g, phrase.to_string())
+        (pulse(view.tick()), phrase.to_string())
     } else if view.turn_status() != "Done" {
         ('·', view.turn_status().to_string())
     } else {
@@ -43,13 +45,17 @@ pub(super) fn line(view: &dyn View, width: usize) -> Line<'static> {
         String::new()
     };
     let budget = width.saturating_sub(summary::cells(&prefix));
-    let (word, suffix) = if let Some(measured) = view.turn_summary() {
+    // A finished turn's totals say nothing about a compaction asked for after it.
+    let measured = view
+        .turn_summary()
+        .filter(|turn| turn.running || !view.compacting());
+    let (word, suffix) = if let Some(measured) = measured {
         summary::fit(&word, view.turn_status(), measured, budget)
     } else {
         (summary::clip(&word, budget), String::new())
     };
     let mut spans = vec![Span::styled(prefix, Style::default().fg(ACCENT))];
-    if view.busy() {
+    if view.busy() || view.compacting() {
         spans.extend(sweep_arc(&word, view.tick(), RULE, DIM));
     } else {
         spans.push(Span::styled(
@@ -65,6 +71,23 @@ pub(super) fn line(view: &dyn View, width: usize) -> Line<'static> {
         ));
     }
     Line::from(spans)
+}
+
+/// The same line while the turn waits for commands: what it waits for and how
+/// long, in place of the phrase and the turn's own totals.
+pub(super) fn running(view: &dyn View, words: &str, elapsed: &str) -> Line<'static> {
+    let glyph = format!(" {} ", pulse(view.tick()));
+    let mut spans = vec![Span::styled(glyph, Style::default().fg(ACCENT))];
+    spans.extend(sweep_arc(words, view.tick(), RULE, DIM));
+    if !elapsed.is_empty() {
+        let elapsed = format!(" · {elapsed}");
+        spans.push(Span::styled(elapsed, Style::default().fg(DIM)));
+    }
+    Line::from(spans)
+}
+
+fn pulse(tick: usize) -> char {
+    THINK_SPIN[(tick / THINK_DIV) % THINK_SPIN.len()]
 }
 
 pub(super) const SPINNER: [char; 10] = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];

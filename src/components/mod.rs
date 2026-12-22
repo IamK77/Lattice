@@ -23,6 +23,7 @@ pub mod expert_ui;
 pub mod fs_tools;
 pub mod fs_watch;
 pub mod interface_permissions;
+mod interruption;
 pub mod net_tools;
 pub mod operation_policy;
 mod own_settings;
