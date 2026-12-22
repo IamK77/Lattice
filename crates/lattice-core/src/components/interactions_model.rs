@@ -20,7 +20,7 @@ pub fn manifest() -> ComponentManifest {
 pub fn materialize(
     parts: &[Value],
     log: &crate::kernel::log::LogReader,
-    docs: Option<&std::path::Path>,
+    docs: Option<&crate::contracts::document::Shelves>,
 ) -> Result<Vec<Value>, String> {
     let messages = openai_model::materialize_with_reasoning(parts, log, docs, true)?;
     let mut steps = interactions_wire::input_steps(&messages)?;
@@ -78,10 +78,8 @@ impl InteractionsModel {
             .as_array()
             .ok_or("missing input parts")?;
         model_common::verify_fingerprint(parts, event.payload["input"]["fingerprint"].as_str())?;
-        let documents = ctx
-            .ledger_path()
-            .map(crate::contracts::document::documents_dir);
-        let input = materialize(parts, ctx.log(), documents.as_deref())?;
+        let documents = ctx.log().shelves();
+        let input = materialize(parts, ctx.log(), documents.as_ref())?;
         let tools = ctx.document(&event.payload["tools"])?;
         let mut body = interactions_wire::request(
             self.config["model"].as_str().ok_or("missing model")?,

@@ -138,7 +138,7 @@ impl BrowserTools {
             .decode(encoded)
             .map_err(|_| format!("{completed} actions completed, {attempted} attempted; invalid browser screenshot encoding. Do not repeat the batch."))?;
         let reference = store_bytes(&directory, &pixels, "png")
-            .and_then(|reference| { super::media_document::read_png(&reference, &directory)?; Ok(reference) })
+            .and_then(|reference| { super::media_document::read_png(&reference, &directory.as_path().into())?; Ok(reference) })
             .map_err(|error| format!("{completed} actions completed, {attempted} attempted; screenshot storage failed: {error}. Do not repeat the batch."))?;
         Ok(
             json!({"completedActions":completed,"attemptedActions":attempted,"uncertainAction":if attempted > completed {Some(completed)} else {None},"requestedActions":actions.len(),"problem":problem,

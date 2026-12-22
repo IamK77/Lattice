@@ -432,3 +432,15 @@ fn conformance_exams() {
         conformance::examine_frontend,
     ];
 }
+
+#[test]
+fn branches() {
+    let _: fn(&Path, u64, &Path, &str) -> io::Result<()> = EventLog::fork;
+    let point: fn(&Path) -> io::Result<Option<BranchPoint>> = EventLog::branch_point;
+    let read = |point: BranchPoint| -> (String, PathBuf, u64) {
+        (point.stream, point.path, point.through)
+    };
+    assert!(point(Path::new("no-such-ledger"))
+        .map(|point| point.map(read))
+        .is_err());
+}

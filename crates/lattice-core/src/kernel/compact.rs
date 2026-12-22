@@ -134,7 +134,15 @@ pub fn export(
         .map(|t| (t.event_type.as_str(), t.documents.as_slice()))
         .collect();
     let dir = crate::contracts::document::documents_dir(ledger);
+    let shelves = crate::contracts::document::Shelves::from(dir.as_path());
 
+    if ledger.is_dir() && crate::EventLog::branch_point(ledger)?.is_some() {
+        // The file would lack the shared events, and nobody would notice.
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "a branch cannot be exported yet",
+        ));
+    }
     let mut report = Exported::default();
     for line in crate::ledgers::lines(ledger)? {
         let line = line?;
@@ -155,7 +163,7 @@ pub fn export(
                     let Some(reference) = crate::contracts::document::DocRef::of(&carried) else {
                         continue;
                     };
-                    match crate::contracts::document::resolve(&carried, Some(&dir)) {
+                    match crate::contracts::document::resolve(&carried, Some(&shelves)) {
                         Ok(whole) => {
                             event["payload"][field.as_str()] = whole;
                             report.inlined += 1;

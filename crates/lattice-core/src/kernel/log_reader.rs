@@ -344,6 +344,46 @@ impl LogReader {
         Ok((start, end))
     }
 
+    /// Whether an event of `stream` with this number is part of this history:
+    /// its own, or one that a branch shares with an ancestor.
+    pub(crate) fn holds(&self, stream: &str, seq: u64) -> io::Result<bool> {
+        let history = self.history.read();
+        let history = history.map_err(|_| io::Error::other("log history lock poisoned"))?;
+        if seq == 0 || seq > history.len() as u64 {
+            return Ok(false);
+        }
+        // Nearest first, so each holds what lies between the next one's end and
+        // its own.
+        let ancestors = history.ancestors()?;
+        if ancestors
+            .first()
+            .is_none_or(|(_, _, through)| seq > *through)
+        {
+            return Ok(stream == self.stream);
+        }
+        let owner = ancestors
+            .iter()
+            .rev()
+            .find(|(_, _, through)| seq <= *through);
+        Ok(owner.is_some_and(|(_, owner, _)| owner == stream))
+    }
+
+    /// Where the documents of this history are. None if it is only in memory.
+    #[doc(hidden)]
+    pub fn shelves(&self) -> Option<crate::contracts::document::Shelves> {
+        use crate::contracts::document::{documents_dir, Shelves};
+        let own = documents_dir(self.path.as_deref()?);
+        // An unreadable history shows when its events are read, not here.
+        let shared = self
+            .history
+            .read()
+            .ok()
+            .and_then(|history| history.ancestors().ok());
+        let shared = shared.unwrap_or_default().into_iter();
+        let shared = shared.map(|(root, _, through)| (documents_dir(&root), through));
+        Some(Shelves::new(own, shared.collect()))
+    }
+
     pub fn path(&self) -> Option<&std::path::Path> {
         self.path.as_deref()
     }

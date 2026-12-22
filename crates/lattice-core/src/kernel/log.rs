@@ -290,6 +290,7 @@ impl Drop for EventLog {
 }
 
 pub(crate) use super::documents::Documents;
+pub use super::segmented::BranchPoint;
 
 /// Move a payload's documents out to files, leaving references. Answers with
 /// how many moved.
@@ -363,6 +364,9 @@ pub const REDACTED: &str = "[redacted]";
 /// neither is worth paying for a few hundred bytes.
 const DOCUMENT_THRESHOLD: usize = 4096;
 
+/// How large a segment grows before the next one is started.
+const SEGMENT_BYTES: u64 = 64 * 1024 * 1024;
+
 /// How much of a document the reference shows without opening it.
 const PREVIEW_CHARS: usize = 200;
 
@@ -381,7 +385,7 @@ impl EventLog {
             types,
             stream.into(),
             file,
-            segmented.then_some(64 * 1024 * 1024),
+            segmented.then_some(SEGMENT_BYTES),
             false,
         )
     }
@@ -408,7 +412,7 @@ impl EventLog {
             types,
             stream.into(),
             Some(path.clone()),
-            Some(64 * 1024 * 1024),
+            Some(SEGMENT_BYTES),
             true,
         )
         .map_err(|error| {
@@ -426,7 +430,7 @@ impl EventLog {
     /// adopted, even when it contains an otherwise valid ledger.
     #[doc(hidden)]
     pub fn initialize_segmented(path: &std::path::Path, stream: &str) -> std::io::Result<()> {
-        super::segmented::Ledger::create(path, stream, 64 * 1024 * 1024).map(|_| ())
+        super::segmented::Ledger::create(path, stream, SEGMENT_BYTES).map(|_| ())
     }
 
     /// Open a segmented ledger with a soft per-segment byte limit.
@@ -668,6 +672,41 @@ impl EventLog {
         }
     }
 
+    /// Start a branch of a stream: a new ledger at `path`, for a stream of its
+    /// own, that begins with the events of the ledger at `parent` up to number
+    /// `through`. Open it like any other ledger, under its own stream id.
+    ///
+    /// Nothing is copied. The branch reads those events from `parent`, which must
+    /// therefore not be deleted, and must keep its place relative to the branch: a
+    /// directory that holds both can be moved. `parent` may be open, may go on
+    /// growing, and does not change. Branches can have branches.
+    ///
+    /// Only segmented ledgers can have branches. If this fails, there is nothing
+    /// at `path`.
+    pub fn fork(
+        parent: &std::path::Path,
+        through: u64,
+        path: &std::path::Path,
+        stream: &str,
+    ) -> std::io::Result<()> {
+        if !parent.metadata()?.is_dir() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("{} is not a segmented ledger", parent.display()),
+            ));
+        }
+        super::segmented::Ledger::fork(parent, through, path, stream, SEGMENT_BYTES)
+    }
+
+    /// Where the ledger at `path` branches from. None if it is no branch; an
+    /// error if there is no ledger that can be read.
+    pub fn branch_point(path: &std::path::Path) -> std::io::Result<Option<BranchPoint>> {
+        if !path.metadata()?.is_dir() {
+            return Ok(None);
+        }
+        super::segmented::Ledger::branch_point(path)
+    }
+
     /// Memory only (for tests)
     pub fn in_memory(types: Vec<EventTypeDecl>, stream: impl Into<String>) -> Self {
         Self::open(types, stream, None).expect("in-memory log cannot fail on IO")
@@ -684,7 +723,9 @@ impl EventLog {
     }
 
     /// Explicitly verify every segment of an open segmented ledger, including
-    /// the active prefix. This performs no repair or cache rewrite.
+    /// the active prefix. This performs no repair or cache rewrite. For a branch
+    /// it covers its own segments; `verify_segmented_path` also reads the events
+    /// that it shares.
     #[doc(hidden)]
     pub fn verify_segments(&self) -> std::io::Result<()> {
         let ledger = self.segmented.as_ref().ok_or_else(|| {

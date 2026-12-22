@@ -1,7 +1,6 @@
 //! Content-addressed media reads verify identity, not merely a valid encoding.
-use crate::contracts::document::DocRef;
+use crate::contracts::document::{DocRef, Shelves};
 use std::io::Read;
-use std::path::Path;
 
 pub const MAX_IMAGE_BYTES: usize = 20 * 1024 * 1024;
 
@@ -38,7 +37,7 @@ pub fn validate_png(bytes: &[u8]) -> Result<(), String> {
 /// acting on an old image. All model dialects read the same verified pixels.
 pub fn tool_pngs(
     result: &serde_json::Value,
-    directory: Option<&Path>,
+    shelves: Option<&Shelves>,
 ) -> Result<Vec<String>, String> {
     use base64::Engine;
     let Some(images) = result.get("latticeImages") else {
@@ -56,7 +55,7 @@ pub fn tool_pngs(
         let reference = DocRef::of(image).ok_or("tool screenshot reference is invalid")?;
         let bytes = read_png(
             &reference,
-            directory.ok_or("tool screenshots require their ledger directory")?,
+            shelves.ok_or("tool screenshots require their ledger directory")?,
         )?;
         validate_png(&bytes)?;
         encoded.push(base64::engine::general_purpose::STANDARD.encode(bytes));
@@ -64,11 +63,11 @@ pub fn tool_pngs(
     Ok(encoded)
 }
 
-pub fn read_png(reference: &DocRef, directory: &Path) -> Result<Vec<u8>, String> {
+pub fn read_png(reference: &DocRef, shelves: &Shelves) -> Result<Vec<u8>, String> {
     if DocRef::of(&serde_json::json!({"file":reference.file})).is_none() {
         return Err("unsafe image document name".into());
     }
-    let path = directory.join(&reference.file);
+    let path = shelves.find(reference);
     let metadata =
         std::fs::symlink_metadata(&path).map_err(|e| format!("image {}: {e}", reference.file))?;
     if !metadata.file_type().is_file() || metadata.file_type().is_symlink() {
@@ -113,9 +112,12 @@ mod tests {
     fn replacing_an_image_does_not_silently_change_its_identity() {
         let dir = tempfile::tempdir().unwrap();
         let reference = store_bytes(dir.path(), b"original", "png").unwrap();
-        assert_eq!(read_png(&reference, dir.path()).unwrap(), b"original");
+        assert_eq!(
+            read_png(&reference, &dir.path().into()).unwrap(),
+            b"original"
+        );
         std::fs::write(dir.path().join(&reference.file), b"replaced").unwrap();
-        assert!(read_png(&reference, dir.path())
+        assert!(read_png(&reference, &dir.path().into())
             .unwrap_err()
             .contains("identity"));
     }
@@ -124,7 +126,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut reference = store_bytes(dir.path(), b"original", "png").unwrap();
         reference.bytes += 1;
-        assert!(read_png(&reference, dir.path())
+        assert!(read_png(&reference, &dir.path().into())
             .unwrap_err()
             .contains("byte count"));
         std::fs::OpenOptions::new()
@@ -133,7 +135,7 @@ mod tests {
             .unwrap()
             .set_len(MAX_IMAGE_BYTES as u64 + 1)
             .unwrap();
-        assert!(read_png(&reference, dir.path())
+        assert!(read_png(&reference, &dir.path().into())
             .unwrap_err()
             .contains("20 MiB"));
     }
@@ -146,6 +148,6 @@ mod tests {
         std::fs::write(&other, b"original").unwrap();
         std::fs::remove_file(dir.path().join(&reference.file)).unwrap();
         std::os::unix::fs::symlink(&other, dir.path().join(&reference.file)).unwrap();
-        assert!(read_png(&reference, dir.path()).is_err());
+        assert!(read_png(&reference, &dir.path().into()).is_err());
     }
 }

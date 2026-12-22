@@ -37,7 +37,9 @@ pub use kernel::host::{
     StopHandle, KERNEL_SOURCE,
 };
 pub use kernel::inspect::{inspect_assembly, InspectionIssue};
-pub use kernel::log::{AuditViolation, Checkpoint, EventLog, LogReader, Nearby, Redactor};
+pub use kernel::log::{
+    AuditViolation, BranchPoint, Checkpoint, EventLog, LogReader, Nearby, Redactor,
+};
 pub use kernel::stream_driver::{
     DriverEnd, DriverError, DriverEvent, StreamDriver, TurnEnd, TurnOutcome,
 };

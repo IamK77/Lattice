@@ -42,7 +42,7 @@ impl IndexWindow {
         let record = self
             .record(seq)
             .ok_or_else(|| invalid("index window omitted committed position"))?;
-        ledger.read_record(record.clone())
+        ledger.owner(seq).read_record(record.clone())
     }
 }
 
@@ -139,7 +139,7 @@ impl Ledger {
         // This sealed volume has passed source verification. Publish its derived
         // cache independently; a later rejected volume never changes this source.
         let mut catalog = self.catalog.clone();
-        catalog.version = 2;
+        catalog.version = catalog.current_version();
         let segment = &mut catalog.segments[number as usize];
         let stamp = pages::write(
             &self.root,
@@ -177,17 +177,31 @@ impl Ledger {
 
     pub(super) fn exists(&self, id: &str) -> io::Result<bool> {
         if let Some(ids) = &self.verification_ids {
-            return Ok(ids.contains(id));
+            return match &self.base {
+                Some(base) if !ids.contains(id) => base.exists(id),
+                _ => Ok(ids.contains(id)),
+            };
         }
         Ok(self.record_id(id)?.is_some())
     }
 
     pub(super) fn record_id(&self, id: &str) -> io::Result<Option<IndexRecord>> {
+        for level in self.levels() {
+            // A sealed segment can go on beyond the branch point.
+            let found = level.own_record_id(id)?;
+            if let Some(record) = found.filter(|record| record.header.seq < level.next_seq) {
+                return Ok(Some(record));
+            }
+        }
+        Ok(None)
+    }
+
+    fn own_record_id(&self, id: &str) -> io::Result<Option<IndexRecord>> {
         if let Some(&at) = self.active_locations.get(id) {
             return Ok(Some(self.active_index[at].clone()));
         }
         if let Some(seq) = native_sequence(id) {
-            if let Some(record) = self.record_at(seq)? {
+            if let Some(record) = self.own_record_at(seq)? {
                 if record.header.id == id {
                     return Ok(Some(record));
                 }
@@ -196,13 +210,11 @@ impl Ledger {
                 return Ok(None);
             }
         }
-        let active_number = self
-            .active_index
-            .first()
-            .map(|record| record.location.segment);
+        let in_memory = self.active_index.first();
+        let in_memory = in_memory.map_or(u64::MAX, |record| record.location.segment);
         for segment in self.catalog.segments.iter().rev() {
             if segment.first >= self.next_seq
-                || Some(segment.number) == active_number
+                || segment.number >= in_memory
                 || segment.seal.is_none()
             {
                 continue;
@@ -219,7 +231,11 @@ impl Ledger {
     }
 
     pub(super) fn record_at(&self, seq: u64) -> io::Result<Option<IndexRecord>> {
-        if seq == 0 || seq >= self.next_seq {
+        self.owner(seq).own_record_at(seq)
+    }
+
+    pub(super) fn own_record_at(&self, seq: u64) -> io::Result<Option<IndexRecord>> {
+        if seq < self.first() || seq >= self.next_seq {
             return Ok(None);
         }
         if let Some(first) = self.active_index.first() {
@@ -250,6 +266,10 @@ impl Ledger {
     /// Binds a recovery state to the complete committed prefix, not merely
     /// its last identity. Rotation and appending a suffix do not change it.
     pub fn prefix_digest(&self, through: u64) -> io::Result<[u8; 32]> {
+        self.owner(through).own_prefix_digest(through)
+    }
+
+    pub(super) fn own_prefix_digest(&self, through: u64) -> io::Result<[u8; 32]> {
         if through >= self.next_seq {
             return Err(invalid("checkpoint boundary exceeds committed history"));
         }
@@ -265,8 +285,10 @@ impl Ledger {
             .partition_point(|segment| segment.first <= through)
             - 1;
         let segment = &self.catalog.segments[at];
-        let mut hash = self.segment_prefixes[at];
-        if segment.seal.is_none() {
+        let in_memory = self.active_index.first();
+        let mut hash;
+        if let Some(first) = in_memory.filter(|first| first.header.seq <= through) {
+            hash = self.segment_prefixes[first.location.segment as usize];
             for record in &self.active_index {
                 if record.header.seq > through {
                     break;
@@ -285,6 +307,10 @@ impl Ledger {
         if seq == 0 || seq >= self.next_seq {
             return Err(invalid("index window outside committed history"));
         }
+        self.owner(seq).own_index_window(seq)
+    }
+
+    fn own_index_window(&self, seq: u64) -> io::Result<IndexWindow> {
         if let Some(first) = self.active_index.first() {
             if seq >= first.header.seq {
                 let at = ((seq - first.header.seq) as usize / 64) * 64;
@@ -313,6 +339,7 @@ impl Ledger {
 
     /// Explicit full verification. No repair, cache rewrite, or event emission.
     /// Normal reads instead verify only the selected record's committed digest.
+    /// For a branch this covers its own segments; each ancestor has its own.
     pub fn verify(&self) -> io::Result<()> {
         self.check_active()?;
         for segment in &self.catalog.segments {

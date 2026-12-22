@@ -186,7 +186,7 @@ fn unanswered_native_calls_are_left_out_and_screenshots_ride_with_their_result()
             json!({"event":outcome.id}),
         ],
         &log.reader(),
-        Some(directory.path()),
+        Some(&directory.path().into()),
     )
     .unwrap();
     let kinds: Vec<_> = input.iter().map(|step| step["type"].clone()).collect();

@@ -170,9 +170,7 @@ impl Component for AnthropicModel {
         let messages = match materialize_for_endpoint(
             &parts,
             ctx.log(),
-            ctx.ledger_path()
-                .map(crate::contracts::document::documents_dir)
-                .as_deref(),
+            ctx.log().shelves().as_ref(),
             &self.base_url,
         ) {
             Ok(messages) => messages,
@@ -476,7 +474,7 @@ fn push_tool_result(
     messages: &mut Vec<Value>,
     part: &Value,
     log: &LogReader,
-    docs: Option<&std::path::Path>,
+    docs: Option<&crate::contracts::document::Shelves>,
     background_refs: &mut super::model_common::BackgroundReferences<'_>,
 ) -> Result<(), String> {
     let (id, note) = match (part["event"].as_str(), part["digest"]["of"].as_str()) {
@@ -548,7 +546,7 @@ fn push_tool_result(
 pub fn materialize(
     parts: &[Value],
     log: &LogReader,
-    docs: Option<&std::path::Path>,
+    docs: Option<&crate::contracts::document::Shelves>,
 ) -> Result<Vec<Value>, String> {
     materialize_inner(parts, log, docs, false)
 }
@@ -556,7 +554,7 @@ pub fn materialize(
 pub fn materialize_for_endpoint(
     parts: &[Value],
     log: &LogReader,
-    docs: Option<&std::path::Path>,
+    docs: Option<&crate::contracts::document::Shelves>,
     base: &str,
 ) -> Result<Vec<Value>, String> {
     materialize_inner(
@@ -570,7 +568,7 @@ pub fn materialize_for_endpoint(
 fn materialize_inner(
     parts: &[Value],
     log: &LogReader,
-    docs: Option<&std::path::Path>,
+    docs: Option<&crate::contracts::document::Shelves>,
     compatible: bool,
 ) -> Result<Vec<Value>, String> {
     // Where each call's answer sits, so an assistant turn is followed
