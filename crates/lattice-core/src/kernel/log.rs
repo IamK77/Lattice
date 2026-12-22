@@ -207,7 +207,7 @@ impl Redactor {
     }
 
     /// The same for a plain string (a reason line).
-    pub fn apply_text(&self, text: &mut String) {
+    pub(crate) fn apply_text(&self, text: &mut String) {
         for secret in &self.secrets {
             if text.contains(secret.as_str()) {
                 *text = text.replace(secret.as_str(), REDACTED);
@@ -368,6 +368,7 @@ const PREVIEW_CHARS: usize = 200;
 
 impl EventLog {
     /// Open the ledger of one stream; if the file exists, load its events (JSONL)
+    #[doc(hidden)]
     pub fn open(
         types: Vec<EventTypeDecl>,
         stream: impl Into<String>,
@@ -388,6 +389,7 @@ impl EventLog {
     /// Exclusively create a segmented ledger and retain its writer lease.
     /// Only a nonempty `.ledger` path is supported; occupied paths are never
     /// opened, repaired, or adopted. Later failures may leave creation evidence.
+    #[doc(hidden)]
     pub fn create_new(
         types: Vec<EventTypeDecl>,
         stream: impl Into<String>,
@@ -422,11 +424,13 @@ impl EventLog {
 
     /// Reserve a fresh, empty logical ledger. An existing path is never
     /// adopted, even when it contains an otherwise valid ledger.
+    #[doc(hidden)]
     pub fn initialize_segmented(path: &std::path::Path, stream: &str) -> std::io::Result<()> {
         super::segmented::Ledger::create(path, stream, 64 * 1024 * 1024).map(|_| ())
     }
 
     /// Open a segmented ledger with a soft per-segment byte limit.
+    #[doc(hidden)]
     pub fn open_segmented(
         types: Vec<EventTypeDecl>,
         stream: impl Into<String>,
@@ -637,6 +641,7 @@ impl EventLog {
     /// with. Anyone continuing a conversation has to ask this first; a fresh
     /// id would be refused by the check above, and correctly — the ledger IS
     /// the stream, and two ids in one file would make its numbering a lie.
+    #[doc(hidden)]
     pub fn stream_of(path: &std::path::Path) -> Option<String> {
         if path.is_dir() {
             return super::segmented::Ledger::stream_of(path).ok();
@@ -650,6 +655,7 @@ impl EventLog {
     /// Original JSONL files in logical order, from a read-only catalog snapshot.
     /// This never repairs files, builds caches, or acquires a writer. It does
     /// not verify source seals; callers needing that use the verification API.
+    #[doc(hidden)]
     pub fn source_paths(path: &std::path::Path) -> std::io::Result<Vec<PathBuf>> {
         if path.is_dir() {
             super::segmented::Ledger::source_paths(path)
@@ -672,12 +678,14 @@ impl EventLog {
     }
 
     /// Verify an offline segmented ledger without repairing or starting it.
+    #[doc(hidden)]
     pub fn verify_segmented_path(path: &std::path::Path) -> std::io::Result<()> {
         super::segmented::Ledger::verify_path(path)
     }
 
     /// Explicitly verify every segment of an open segmented ledger, including
     /// the active prefix. This performs no repair or cache rewrite.
+    #[doc(hidden)]
     pub fn verify_segments(&self) -> std::io::Result<()> {
         let ledger = self.segmented.as_ref().ok_or_else(|| {
             std::io::Error::new(
@@ -693,7 +701,7 @@ impl EventLog {
 
     /// Register additional letter types after opening (hot install).
     /// Conflicts are inspection's job; this only compiles the validators.
-    pub fn register_types(&mut self, types: &[EventTypeDecl]) -> std::io::Result<()> {
+    pub(crate) fn register_types(&mut self, types: &[EventTypeDecl]) -> std::io::Result<()> {
         for decl in types {
             if let Some(schema) = &decl.schema {
                 let validator = jsonschema::validator_for(schema).map_err(|e| {
@@ -920,12 +928,14 @@ impl EventLog {
     }
 
     /// What looking back at this ledger has cost so far (see [`ReadCost`]).
+    #[doc(hidden)]
     pub fn cost(&self) -> &ReadCost {
         &self.cost
     }
 
     /// Strings this ledger must never record (see [`Redactor`]). Set before
     /// the first append; the ledger cannot clean up what it already wrote.
+    #[doc(hidden)]
     pub fn redact(&mut self, redactor: Redactor) {
         self.redactor = redactor;
     }
@@ -941,6 +951,7 @@ impl EventLog {
         self.reader().scan_back(pick)
     }
 
+    #[doc(hidden)]
     pub fn find_back(
         &self,
         pick: impl Fn(&EventEnvelope) -> bool,
@@ -952,14 +963,8 @@ impl EventLog {
         self.reader().any(pred)
     }
 
-    pub fn collect_where(
-        &self,
-        keep: impl Fn(&EventEnvelope) -> bool,
-    ) -> std::io::Result<Vec<EventEnvelope>> {
-        self.reader().collect_where(keep)
-    }
-
     /// Subscribe to events appended after this point; returns a subscription id
+    #[doc(hidden)]
     pub fn subscribe(&mut self, handler: impl FnMut(&EventEnvelope) + Send + 'static) -> u64 {
         let id = self.next_handler_id;
         self.next_handler_id += 1;
@@ -967,6 +972,7 @@ impl EventLog {
         id
     }
 
+    #[doc(hidden)]
     pub fn unsubscribe(&mut self, subscription: u64) {
         self.handlers.retain(|(id, _)| *id != subscription);
     }
@@ -976,6 +982,7 @@ impl EventLog {
     /// walks it breadth-first, visits each ancestor once, and returns the
     /// result sorted by descending seq — which is a topological order, since
     /// a cause always precedes its effect in the stream.
+    #[doc(hidden)]
     pub fn trace_back(&self, id: &str) -> std::io::Result<Vec<EventEnvelope>> {
         let mut visited = std::collections::HashSet::new();
         let mut queue = std::collections::VecDeque::new();

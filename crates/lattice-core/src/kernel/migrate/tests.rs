@@ -1,5 +1,5 @@
 use super::*;
-use crate::{core_events as ce, EventDraft, EventLog};
+use crate::{contracts::core_events as ce, EventDraft, EventLog};
 use serde_json::json;
 
 fn fixture(home: &Path) -> (PathBuf, Vec<EventEnvelope>) {

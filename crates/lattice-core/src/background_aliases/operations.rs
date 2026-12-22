@@ -106,7 +106,7 @@ pub fn receipt_identity(
     reader: &LogReader,
     event: &crate::EventEnvelope,
 ) -> std::io::Result<Option<super::Identity>> {
-    if event.event_type != crate::core_events::TOOL_EXEC_COMPLETED {
+    if event.event_type != crate::contracts::core_events::TOOL_EXEC_COMPLETED {
         return Ok(None);
     }
     for cause in &event.causes {
@@ -116,7 +116,7 @@ pub fn receipt_identity(
                 format!("background operation cause is absent: {cause}"),
             ));
         };
-        if header.event_type != crate::core_events::TOOL_EXEC_STARTED {
+        if header.event_type != crate::contracts::core_events::TOOL_EXEC_STARTED {
             continue;
         }
         let Some((kind, field)) = header.tool.as_deref().and_then(target) else {

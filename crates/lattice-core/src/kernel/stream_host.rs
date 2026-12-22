@@ -63,18 +63,21 @@ impl StreamHost {
     }
 
     /// Variables no component subprocess of any stream may inherit.
+    #[doc(hidden)]
     pub fn withholding(mut self, names: Vec<String>) -> Self {
         self.child_env_deny = names;
         self
     }
 
     /// Strings no stream's ledger may record (see `KernelOptions::redact`).
+    #[doc(hidden)]
     pub fn redacting(mut self, secrets: Vec<String>) -> Self {
         self.redact = secrets;
         self
     }
 
     /// Choose where each stream's ledger file goes (default: memory only)
+    #[doc(hidden)]
     pub fn with_ledger_path(mut self, f: impl Fn(&str) -> Option<PathBuf> + 'static) -> Self {
         self.ledger_path = Box::new(f);
         self
@@ -83,6 +86,7 @@ impl StreamHost {
     /// What this host says about itself on every stream it opens — which
     /// program, which model (see `KernelOptions::stream_note`). The kernel
     /// records what it can see; this is what only the host knows.
+    #[doc(hidden)]
     pub fn noting(mut self, note: Value) -> Self {
         self.stream_note = Some(note);
         self
@@ -97,6 +101,7 @@ impl StreamHost {
     /// Like `open`, but runs `configure` on the freshly built kernel before it
     /// starts serving — the daemon uses this to wire log subscribers and the
     /// notice handler for broadcasting.
+    #[doc(hidden)]
     pub fn open_with(
         &mut self,
         stream_id: &str,
@@ -122,7 +127,7 @@ impl StreamHost {
 
     /// Like `open_derived`, with a `configure` hook on the fresh kernel (the
     /// daemon uses it to wire broadcast for the sidechannel stream too).
-    pub fn open_derived_with(
+    pub(crate) fn open_derived_with(
         &mut self,
         stream_id: &str,
         template: &str,
@@ -148,6 +153,7 @@ impl StreamHost {
     /// is the general form behind `open_derived_with`, for callers that hold
     /// reader handles themselves (e.g. the daemon, whose kernels live on
     /// per-stream driver threads rather than in this host's table).
+    #[doc(hidden)]
     pub fn open_observing(
         &mut self,
         stream_id: &str,
@@ -163,11 +169,13 @@ impl StreamHost {
     /// the daemon does this to give every stream its own driver thread, so
     /// one stream's long turn never queues another stream's work. Callers
     /// must guard against reopening the id themselves.
+    #[doc(hidden)]
     pub fn take(&mut self, stream_id: &str) -> Option<Kernel> {
         self.streams.remove(stream_id)
     }
 
     /// Startup policy shared by named templates and product-owned captured recipes.
+    #[doc(hidden)]
     pub fn kernel_options(&self, stream_id: &str) -> KernelOptions {
         KernelOptions {
             stream: Some(stream_id.to_string()),
@@ -215,6 +223,7 @@ impl StreamHost {
     /// Where a stream's ledger is (or would be) written. Callers that hand a
     /// stream's kernel to a thread of its own still need to be able to say
     /// where the record of it lives.
+    #[doc(hidden)]
     pub fn ledger_for(&self, stream_id: &str) -> Option<PathBuf> {
         (self.ledger_path)(stream_id)
     }
@@ -234,6 +243,7 @@ impl StreamHost {
 
     /// A root event for a derived stream, carrying `origin` back to the
     /// event in the parent that provoked it — the audit link across streams.
+    #[doc(hidden)]
     pub fn derived_root(
         event_type: &str,
         parent: &str,
@@ -249,6 +259,7 @@ impl StreamHost {
     }
 
     /// Run one stream to quiescence.
+    #[doc(hidden)]
     pub fn run_stream(&mut self, stream_id: &str) -> Result<(), KernelError> {
         match self.streams.get_mut(stream_id) {
             Some(kernel) => kernel.run_until_quiescent(),
@@ -259,6 +270,7 @@ impl StreamHost {
     /// Run every open stream to quiescence. Streams are independent, so order
     /// does not affect correctness, and one that fails does not hold back the
     /// rest: the first error is returned after all of them ran.
+    #[doc(hidden)]
     pub fn run_all(&mut self) -> Result<(), KernelError> {
         self.streams
             .values_mut()
@@ -267,10 +279,12 @@ impl StreamHost {
     }
 
     /// Borrow a stream's kernel (e.g. to read its log in tests/tools).
+    #[doc(hidden)]
     pub fn kernel(&self, stream_id: &str) -> Option<&Kernel> {
         self.streams.get(stream_id)
     }
 
+    #[doc(hidden)]
     pub fn open_stream_ids(&self) -> Vec<String> {
         self.streams.keys().cloned().collect()
     }

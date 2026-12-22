@@ -15,6 +15,7 @@ impl LogReader {
     /// Inspect a closed segmented ledger without opening a source writer or
     /// repairing its tail. Missing derived indexes may be rebuilt. Drop every
     /// clone before starting a runtime on the same ledger.
+    #[doc(hidden)]
     pub fn segmented_snapshot(path: &std::path::Path) -> io::Result<Self> {
         let ledger = crate::kernel::segmented::Ledger::snapshot(path)?;
         if ledger.recovery.rebuilt_indexes > 0 {
@@ -49,6 +50,7 @@ impl LogReader {
     }
 
     /// Best-effort accounting: never reads a body or waits for a busy lock.
+    #[doc(hidden)]
     pub fn memory_stats(&self) -> io::Result<crate::memory::HistoryStats> {
         self.history
             .try_read()
@@ -73,6 +75,7 @@ impl LogReader {
             .is_some())
     }
 
+    #[doc(hidden)]
     pub fn header(&self, id: &str) -> io::Result<Option<crate::kernel::history::Header>> {
         let history = self
             .history
@@ -81,6 +84,7 @@ impl LogReader {
         history.header(id)
     }
 
+    #[doc(hidden)]
     pub fn scan_back_headers<T>(
         &self,
         mut pick: impl FnMut(&crate::kernel::history::Header, Nearby<'_>) -> io::Result<Option<T>>,
@@ -117,6 +121,7 @@ impl LogReader {
             .has_outcome(started_id)
     }
 
+    #[doc(hidden)]
     pub fn any_header(
         &self,
         test: impl Fn(&crate::kernel::history::Header) -> bool,
@@ -155,6 +160,7 @@ impl LogReader {
         })
     }
 
+    #[doc(hidden)]
     pub fn try_visit_header_range(
         &self,
         from_seq: u64,
@@ -203,6 +209,7 @@ impl LogReader {
     /// Process a fixed prefix without retaining the whole conversation. One
     /// oversized event is delivered alone. Callback errors propagate; callers
     /// rebuilding state must not publish partial recovery as success.
+    #[doc(hidden)]
     pub fn visit_prefix(
         &self,
         through: u64,
@@ -390,6 +397,7 @@ impl LogReader {
         Ok(None)
     }
 
+    #[doc(hidden)]
     pub fn find_back(
         &self,
         pick: impl Fn(&EventEnvelope) -> bool,
@@ -403,28 +411,7 @@ impl LogReader {
             .is_some())
     }
 
-    pub fn collect_where(
-        &self,
-        keep: impl Fn(&EventEnvelope) -> bool,
-    ) -> io::Result<Vec<EventEnvelope>> {
-        let mut taken = Vec::new();
-        let history = self
-            .history
-            .read()
-            .map_err(|_| io::Error::other("log history lock poisoned"))?;
-        let mut bytes = 0;
-        let mut cursor = HeaderCursor::new(0, history.len(), false);
-        while let Some((header, size)) = cursor.next(&history)? {
-            let event = cursor.load(&history, header.seq)?;
-            if keep(&event) {
-                bytes += size;
-                taken.push(event.as_ref().clone());
-            }
-        }
-        self.cost.note(taken.len(), bytes);
-        Ok(taken)
-    }
-
+    #[doc(hidden)]
     pub fn cost(&self) -> &super::ReadCost {
         &self.cost
     }
@@ -564,7 +551,10 @@ mod observation_tests {
 
     #[test]
     fn memory_observation_does_not_wait_for_a_history_writer() {
-        let log = crate::EventLog::in_memory(crate::core_events::core_event_decls(), "observation");
+        let log = crate::EventLog::in_memory(
+            crate::contracts::core_events::core_event_decls(),
+            "observation",
+        );
         let reader = log.reader();
         let held = reader.history.write().unwrap();
         let other = reader.clone();

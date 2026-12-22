@@ -23,11 +23,11 @@ Typical checks, run from the repository root:
 
 ```sh
 cargo fmt --all -- --check
-cargo clippy --all-targets -- -D warnings
+cargo clippy --workspace --all-targets -- -D warnings
 cargo test --test bridge --no-fail-fast
 ```
 
-Replace `bridge` with the affected test target. The complete Rust suite is `cargo test --no-fail-fast`. Some tests start Python 3 subprocesses. Frontend checks run from `clients/ink` with Node.js (CI uses Node 22):
+Replace `bridge` with the affected test target. The complete Rust suite is `cargo test --workspace --no-fail-fast`. Some tests start Python 3 subprocesses. Frontend checks run from `clients/ink` with Node.js (CI uses Node 22):
 
 ```sh
 npm ci

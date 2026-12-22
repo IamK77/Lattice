@@ -913,6 +913,7 @@ impl Kernel {
     /// Startup bookkeeping and component construction, measured once. The
     /// component span includes the in-process restore barrier, not readiness
     /// of process-form components. This is diagnostic data, not a UI hook.
+    #[doc(hidden)]
     pub fn startup_cost(&self) -> &crate::startup::Timings {
         &self.startup_cost
     }
@@ -1094,6 +1095,7 @@ impl Kernel {
     }
 
     /// The error every later call reports once a ledger write has failed.
+    #[doc(hidden)]
     pub fn check_ledger(&self) -> Result<(), KernelError> {
         ledger_error(&self.log).map_or(Ok(()), Err)
     }
@@ -1660,6 +1662,7 @@ impl Kernel {
     /// unable to build anything. A host that owns its map for one kernel hands
     /// it over here; one that shares it does not, and that kernel can then
     /// only say plainly that it has no recipe.
+    #[doc(hidden)]
     pub fn adopt_factories(&mut self, factories: HashMap<String, Factory>) {
         self.factories = factories;
     }
@@ -2294,6 +2297,7 @@ impl Kernel {
     /// in the order they are stitched into the system prompt. Read-only, and
     /// the same view the context gate builds from — so "what exactly is this
     /// model being told" is answerable without making a call.
+    #[doc(hidden)]
     pub fn prompt_fragments(&self) -> Vec<(String, String)> {
         self.prompts.lock().unwrap().clone()
     }
@@ -2301,6 +2305,7 @@ impl Kernel {
     /// Every tool currently offered to the model, provider-stamped. Read-only,
     /// and the same list the loop hands over — so "what can this agent do
     /// right now" is answerable without making a call.
+    #[doc(hidden)]
     pub fn tool_decls(&self) -> Vec<Value> {
         self.tools.lock().unwrap().clone()
     }
@@ -2326,6 +2331,7 @@ impl Kernel {
     /// is a violation the kernel rejects (the completion would never land). The
     /// durable past (present at reopen) counts as witnessed by everyone, matching
     /// the dispatch-time rule.
+    #[doc(hidden)]
     pub fn witnessed_by(&self, instance: &str, event_id: &str) -> std::io::Result<bool> {
         if self
             .witnessed
@@ -2360,6 +2366,7 @@ impl Kernel {
     }
 
     /// Close the kernel and return neutral cleanup observations to its host.
+    #[doc(hidden)]
     pub fn shutdown_observed(mut self) -> (EventLog, crate::shutdown::KernelShutdownCost) {
         let mut timer = crate::startup::PhaseTimer::start();
         // A ledger that stopped taking events gets no settlement either: the

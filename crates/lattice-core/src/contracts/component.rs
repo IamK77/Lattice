@@ -66,9 +66,10 @@ pub struct WireSuggestion {
 /// Form: loaded in-process, or a separate process (an executable in any language).
 /// Direction (to be refined): untrusted components compiled to WASM, running in an
 /// in-process sandbox with per-capability grants.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum RuntimeKind {
+    #[default]
     Inproc,
     Process,
 }
@@ -76,7 +77,10 @@ pub enum RuntimeKind {
 /// Component manifest — the self-description of a component as a distribution unit.
 /// The basis of "download = install": the installer reads it and merges the
 /// default wiring into the assembly manifest.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+///
+/// Fields are added over time. Build one with `..Default::default()` and the
+/// new ones will not break it; the default itself is no valid component.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ComponentManifest {
     pub name: String,

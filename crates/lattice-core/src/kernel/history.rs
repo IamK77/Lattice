@@ -7,7 +7,7 @@ use std::io;
 use std::sync::{Arc, Mutex};
 
 use super::event_store::EventStore;
-use crate::core_events::{self, EventRelations};
+use crate::contracts::core_events::{self, EventRelations};
 use crate::EventEnvelope;
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
@@ -397,7 +397,7 @@ impl History {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{core_events as ce, EventDraft, EventLog};
+    use crate::{contracts::core_events as ce, EventDraft, EventLog};
     use serde_json::json;
     use std::io::Write;
 

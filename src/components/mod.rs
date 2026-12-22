@@ -2,12 +2,11 @@
 //! milestone runs a full user → model → tool → output loop through them,
 //! deterministically, as the CI regression for the whole kernel.
 
-pub use lattice_core::components::{
+pub use lattice_core::unstable::components::{
     agent_loop, anthropic_model, context_gate, effects_policy, interactions_model,
     interactions_wire, media_document, minimal_loop, model_common, model_compat, openai_model,
     responses_media, responses_model, responses_wire, scripted_model,
 };
-use lattice_core::components::{call_purpose, model_http};
 
 pub mod browser_driver;
 pub mod browser_tools;

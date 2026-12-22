@@ -11,7 +11,7 @@ use std::num::NonZeroUsize;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use crate::{core_events as ce, EventEnvelope, LogReader};
+use crate::{contracts::core_events as ce, EventEnvelope, LogReader};
 
 /// The payload `reason` of a reply that ended a turn without its finish tool.
 const TOOL_MISSING: &str = "finish_tool_missing";

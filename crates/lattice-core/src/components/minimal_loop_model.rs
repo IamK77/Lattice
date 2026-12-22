@@ -2,7 +2,7 @@
 use std::collections::HashSet;
 use std::io;
 
-use crate::{core_events as ce, EventEnvelope, LogReader};
+use crate::{contracts::core_events as ce, EventEnvelope, LogReader};
 
 pub(super) struct PendingModel {
     source: String,

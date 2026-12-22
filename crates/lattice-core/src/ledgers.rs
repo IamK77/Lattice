@@ -223,7 +223,7 @@ pub fn usage_by_day(home: &Path) -> std::collections::BTreeMap<String, Day> {
             let Ok(event) = serde_json::from_str::<Value>(&line) else {
                 continue;
             };
-            if event["type"] != crate::core_events::MODEL_CALL_COMPLETED {
+            if event["type"] != crate::contracts::core_events::MODEL_CALL_COMPLETED {
                 continue;
             }
             let Some(day) = event["time"].as_str().and_then(|t| t.get(..10)) else {
@@ -575,7 +575,7 @@ mod tests {
         std::fs::create_dir_all(&at).unwrap();
         let path = at.join("20990101-tui.ledger");
         let mut log = crate::EventLog::open_segmented(
-            crate::core_events::core_event_decls(),
+            crate::contracts::core_events::core_event_decls(),
             "logical",
             path.clone(),
             1,
@@ -584,7 +584,7 @@ mod tests {
         log.append(crate::EventDraft::new("core.stream.opened", &[], json!({"lattice":"test","started":"2026-01-01T00:00:00Z","host":"tui","model":"offline","instances":{},"cwd":"/fixture"})), "core").unwrap();
         log.append(
             crate::EventDraft::new(
-                crate::core_events::USER_MESSAGE,
+                crate::contracts::core_events::USER_MESSAGE,
                 &[],
                 json!({"text":"one conversation"}),
             ),
@@ -594,7 +594,7 @@ mod tests {
         let completed = log
             .append(
                 crate::EventDraft::new(
-                    crate::core_events::MODEL_CALL_COMPLETED,
+                    crate::contracts::core_events::MODEL_CALL_COMPLETED,
                     &[],
                     json!({"status":"ok","usage":{"input_tokens":12,"output_tokens":3}}),
                 ),
@@ -655,7 +655,7 @@ mod tests {
                 ..Policy::default()
             },
             std::time::UNIX_EPOCH,
-            &crate::core_events::core_event_decls(),
+            &crate::contracts::core_events::core_event_decls(),
         )
         .unwrap();
         assert_eq!(swept, Swept::default());
@@ -817,7 +817,7 @@ mod tests {
             home.path(),
             policy,
             std::time::SystemTime::now(),
-            &crate::core_events::core_event_decls(),
+            &crate::contracts::core_events::core_event_decls(),
         )
         .unwrap();
         assert_eq!(done.archived, 1);
@@ -853,7 +853,7 @@ mod tests {
                 ..Policy::default()
             },
             std::time::SystemTime::now(),
-            &crate::core_events::core_event_decls(),
+            &crate::contracts::core_events::core_event_decls(),
         )
         .unwrap();
         assert_eq!(done.deleted, 1);
@@ -884,7 +884,7 @@ mod tests {
                 delete_after_days: Some(60),
             },
             std::time::SystemTime::now(),
-            &crate::core_events::core_event_decls(),
+            &crate::contracts::core_events::core_event_decls(),
         )
         .unwrap();
         assert_eq!(done, Swept::default(), "nothing was done to it");

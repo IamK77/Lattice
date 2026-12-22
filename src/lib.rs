@@ -1,13 +1,17 @@
-// Everything `lattice-core` offers keeps the path it had before it moved there.
+// Everything that moved to `lattice-core` keeps the path it had here.
+pub use lattice_core::unstable::contracts::core_events;
+pub use lattice_core::unstable::{
+    background_aliases, compact, contracts, document, export, kernel, ledgers, memory, profile,
+    run_bridge_child, shutdown, startup, timestamp, Compacted, Exported, LedgerPath, Router,
+    StreamHost, StreamTemplate,
+};
 pub use lattice_core::{
-    background_aliases, check_claim, compact, conformance, contracts, core_events, core_profiles,
-    deferred_dispatcher_decl, document, export, inspect_assembly, kernel, ledgers, memory,
-    parse_endpoint, profile, run_bridge_child, shutdown, startup, timestamp, AssemblyManifest,
-    AuditViolation, CancellationToken, Compacted, Component, ComponentInstance, ComponentManifest,
-    Ctx, EffectSurface, EventDraft, EventEnvelope, EventLog, EventTypeDecl, Exported, Factory,
-    ForeignReaders, Injector, InspectionIssue, Kernel, KernelError, KernelOptions, LedgerPath,
-    LogReader, PortDecl, PortProfile, Redactor, Router, RuntimeKind, StreamHost, StreamRef,
-    StreamTemplate, Wire, WireSuggestion, DEFERRED_DISPATCHER, ENVELOPE_VERSION, KERNEL_SOURCE,
+    check_claim, conformance, core_profiles, deferred_dispatcher_decl, inspect_assembly,
+    parse_endpoint, AssemblyManifest, AuditViolation, CancellationToken, Component,
+    ComponentInstance, ComponentManifest, Ctx, EffectSurface, EventDraft, EventEnvelope, EventLog,
+    EventTypeDecl, Factory, ForeignReaders, Injector, InspectionIssue, Kernel, KernelError,
+    KernelOptions, LogReader, PortDecl, PortProfile, Redactor, RuntimeKind, StreamRef, Wire,
+    WireSuggestion, DEFERRED_DISPATCHER, ENVELOPE_VERSION, KERNEL_SOURCE,
 };
 
 pub mod checkpoint;

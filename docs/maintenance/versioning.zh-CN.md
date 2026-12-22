@@ -2,6 +2,14 @@
 
 `Cargo.toml` 是 Rust 产品正式版本号的唯一正本。一次发布中的清单版本、锁文件里的本包版本、标签 `vX.Y.Z`、程序输出、发布说明和安装包名称必须一致。私有前端包的版本在准备发布时同步，但不发布到 npm。
 
+版本号写在 `[workspace.package]`，两个 crate 都继承它：产品 `lattice`，和 `crates/lattice-core` 里的库 `lattice-core`。它们用同一个标签一起发布。别的项目可以按标签依赖 `lattice-core`：
+
+```toml
+lattice-core = { git = "https://github.com/IamK77/Lattice", tag = "vX.Y.Z" }
+```
+
+`lattice-core` 在 `unstable` 模块以外导出的都是稳定接口。0.x 期间，对它的破坏性改动只在升小版本号时做，并在变更记录里写迁移说明。
+
 ## 最低 Rust 版本
 
 `Cargo.toml` 的 `rust-version` 声明支持的最旧 Rust 工具链，CI 的 `msrv` 任务从这里读取。规则是最新稳定版往回两个次版本：最新稳定版是 1.100 时，最低版本是 1.98。每次准备发布前，如果最低版本已经落后，用普通 PR 抬上去；两次发布之间不必动。源码构建需要新的最低版本，所以在 `CHANGELOG.md` 的 `## [Unreleased]` 下写一句。依赖更新需要更新的工具链时，可以在同一个 PR 里抬最低版本，但不超过规则给出的值；需要更高版本的依赖更新先等着。

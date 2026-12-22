@@ -110,7 +110,7 @@ pub(super) fn cwd(path: &Path) -> io::Result<Option<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{core_events as ce, EventDraft, EventLog};
+    use crate::{contracts::core_events as ce, EventDraft, EventLog};
     use serde_json::json;
     use std::io::Write;
 

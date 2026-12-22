@@ -2,7 +2,7 @@
 #[cfg(test)]
 mod tests;
 use crate::kernel::log::Header;
-use crate::{core_events as ce, EventEnvelope, LogReader};
+use crate::{contracts::core_events as ce, EventEnvelope, LogReader};
 use std::collections::HashSet;
 use std::io;
 

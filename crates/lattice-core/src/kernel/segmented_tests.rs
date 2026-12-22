@@ -82,7 +82,7 @@ fn oversized_index_scans_bounded_pages_and_pins_the_current_record_for_body_read
     let root = temp.path().join("large.ledger");
     let mut ledger = Ledger::create(&root, "fixture", u64::MAX).unwrap();
     let mut event = events().remove(0);
-    event.event_type = crate::core_events::TOOL_EXEC_STARTED.into();
+    event.event_type = crate::contracts::core_events::TOOL_EXEC_STARTED.into();
     event.payload = json!({"tool": "x".repeat(96 * 1024), "call": "fixture", "arguments": {}});
     for seq in 1..=100 {
         event.seq = seq;
@@ -114,7 +114,7 @@ fn oversized_index_scans_bounded_pages_and_pins_the_current_record_for_body_read
     assert!(!history.has_outcome("absent").unwrap());
     assert_eq!(
         history
-            .hanging(crate::core_events::TOOL_EXEC_STARTED)
+            .hanging(crate::contracts::core_events::TOOL_EXEC_STARTED)
             .unwrap()
             .len(),
         100

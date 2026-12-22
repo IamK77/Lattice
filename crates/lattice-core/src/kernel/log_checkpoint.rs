@@ -21,7 +21,7 @@ const MAX_BYTES: u64 = 64 * 1024 * 1024;
 /// Only unfinished calls survive the fold; no event bodies are retained.
 #[derive(Default, Debug)]
 pub(super) struct PendingCache {
-    entries: std::collections::HashMap<String, (u64, crate::core_events::PendingCalls)>,
+    entries: std::collections::HashMap<String, (u64, crate::contracts::core_events::PendingCalls)>,
     #[cfg(test)]
     observed_headers: u64,
 }
@@ -90,11 +90,15 @@ impl LogReader {
         Ok(self.pending_calls(started_type)?.heads())
     }
 
+    #[doc(hidden)]
     pub fn pending_requests(&self, started_type: &str) -> io::Result<Vec<String>> {
         Ok(self.pending_calls(started_type)?.requests())
     }
 
-    fn pending_calls(&self, started_type: &str) -> io::Result<crate::core_events::PendingCalls> {
+    fn pending_calls(
+        &self,
+        started_type: &str,
+    ) -> io::Result<crate::contracts::core_events::PendingCalls> {
         let mut cache = self
             .pending
             .lock()
@@ -109,15 +113,15 @@ impl LogReader {
                 (*previous, state.clone())
             }
             None => {
-                let checkpoint: super::Checkpoint<crate::core_events::PendingCalls> =
+                let checkpoint: super::Checkpoint<crate::contracts::core_events::PendingCalls> =
                     self.load_checkpoint(&key, 2, through)?;
                 // A missing cache is an expected cold path, not a terminal
                 // message. In particular, legacy ledgers cannot persist it.
                 (
                     checkpoint.through,
-                    checkpoint
-                        .state
-                        .unwrap_or_else(|| crate::core_events::PendingCalls::new(started_type)),
+                    checkpoint.state.unwrap_or_else(|| {
+                        crate::contracts::core_events::PendingCalls::new(started_type)
+                    }),
                 )
             }
         };

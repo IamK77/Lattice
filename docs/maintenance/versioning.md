@@ -6,6 +6,19 @@ use the same version in the package manifest, lockfile package entry, tag
 package metadata is synchronized when preparing a release; it is not published
 to npm.
 
+The version lives in `[workspace.package]`, and both crates inherit it:
+`lattice`, the product, and `lattice-core`, the library under
+`crates/lattice-core`. They are released together under one tag. Another project
+can depend on `lattice-core` through that tag:
+
+```toml
+lattice-core = { git = "https://github.com/IamK77/Lattice", tag = "vX.Y.Z" }
+```
+
+Everything `lattice-core` exports outside its `unstable` module is a stable API.
+During 0.x, a breaking change to it needs a new minor version and migration
+notes in the changelog.
+
 ## Minimum Rust version
 
 `rust-version` in `Cargo.toml` declares the oldest supported Rust toolchain, and

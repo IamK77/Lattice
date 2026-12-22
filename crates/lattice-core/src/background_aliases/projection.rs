@@ -1,7 +1,7 @@
 //! A disposable, incrementally reconstructed view of alias assignments.
 
 use super::{AssignmentError, Identity, Kind, OriginalId, Registry};
-use crate::{core_events as ce, EventEnvelope, LogReader};
+use crate::{contracts::core_events as ce, EventEnvelope, LogReader};
 use serde::{Deserialize, Serialize};
 use std::io;
 
