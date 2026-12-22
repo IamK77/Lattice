@@ -23,7 +23,7 @@
 | `attach` | `stream`、`template`、`derive_from`、`capabilities` | 附着一条流，没有就新建。见[附着](#附着) |
 | `history` | `stream`、`cursor` | 取更早的一页。见[历史分页](#历史分页) |
 | `send_text` | `stream`、`text` | 发一句用户输入 |
-| `interrupt` | `stream` | 打断正在进行的一轮，立即生效，不排队 |
+| `interrupt` | `stream` | 打断正在进行的工作，立即送达，不排队。能停下什么见[打断](#打断) |
 | `authorize_operation` | `stream`、`attachment`、`request`、`approve`、`scope` | 回答一个授权问题。见[授权](#授权) |
 | `set_permission` | `stream`、`attachment`、`enabled` | 开关这次附着的临时权限 |
 | `revoke_grant` | `stream`、`attachment`、`grant` | 撤销一项本流授权 |
@@ -62,7 +62,7 @@
 - 流名由英文字母、数字、`-`、`_` 组成且不超过 128 个字符时，记录保存在 `~/.lattice/streams/`。其他名字的流能用，但只在内存里，服务停止就没了。
 - `derive_from` 给出父流的名字，新流能只读地看到父流的历史，不影响父流。父流必须已在这个服务里打开。
 - 流已经打开时，`template` 和 `derive_from` 不起作用。
-- **附着和翻页要排队。** 流正在调用模型或跑工具时，要等手上这一步结束才有回复，可能要几分钟，不要因此当作失败。等人回答授权时流是空闲的，会马上回复。`interrupt` 不排队。
+- **附着和翻页要排队。** 流正在干活时，要等它停下来才有回复：这一轮答完，或者停下来等授权、等后台结果。中间可能有很多次模型和工具调用，等上几分钟也正常，不要当作失败。流空闲时马上回复。
 
 | 能力 | 声明后 | 不声明 |
 |---|---|---|
@@ -101,7 +101,7 @@
 `pending_auth` 是还没回答的授权：
 
 - 出现授权问题时加一项。`request` 是问题事件的编号；`held` 是被拦下的调用，取自问题的 `payload.held`，没有就取它的第一个 `causes`。
-- 出现授权决定、`core.control.interrupted` 或 `core.tool.exec_completed` 时，如果它的 `causes` 或 `payload.held` 里有某一项的 `held`，就去掉那一项。只等授权决定不够：打断一轮时只有 `core.control.interrupted`，没有决定。
+- 出现授权决定、`core.control.interrupted` 或 `core.tool.exec_completed` 时，如果它的 `causes` 或 `payload.held` 里有某一项的 `held`，就去掉那一项。只等授权决定不够：打断时可能只有 `core.control.interrupted`，没有决定。
 
 授权问题和授权决定各有哪几种事件，见[授权](#授权)。
 
@@ -115,14 +115,21 @@
 2. 等一条沿 `causes` 能追到它的 `core.control.turn_completed`。中途出现授权问题或 `loop.waiting` 时，这一轮还没结束，要等人回答或等后台结果回来。
 3. 回复是和它有同一个原因的 `core.output.reply`。
 
-打断以后同样以 `core.control.turn_completed` 为准。停在授权上时，打断的只是那次调用，模型可能接着做别的，这一轮并没有结束。
-
 `scripts/daemon-client/turn.mjs` 是这个判断的完整写法。
+
+## 打断
+
+发出 `interrupt` 后先会看到 `core.control.interrupted`。这一轮有没有结束，仍以 `core.control.turn_completed` 为准，因为各处的反应不同：
+
+- 正在调用模型：调用被取消，这一轮以 `cancelled` 的回复结束。
+- 停在操作授权（`operation.authorization_requested`）上：那次调用被取消，模型可能接着做别的。
+- 正在跑 shell 命令：命令不会停，跑完后结果照常交给模型。
+- 停在信任问题（`trust.authorization_requested`）上：**不要打断，用拒绝来结束。** 现在打断后这个问题收不掉，之后的回答也不起作用，这条流会一直停在这里，直到服务重启。
 
 ## 显示
 
 - **`core.input.user_message` 的 `causes` 不为空时不要显示**：那是展开技能后的转发，用户打的原文是 `causes` 为空的那条。
-- `core.output.reply` 有三种：`text` 是回复；`cancelled` 为 true 是被打断；`error.message` 是失败原因。它只在一轮的最后出现。模型在调用工具之前说的话，在 `core.model.call_completed` 的 `text` 里（带 `purpose` 的除外）。
+- `core.output.reply` 有三种：`text` 是回复；`cancelled` 为 true 是被打断；`error.message` 是失败原因。它只在一轮的最后出现。模型在调用工具之前说的话，在 `core.model.call_completed` 的 `text` 里。只在它的 `toolCalls` 不为空、也没有 `purpose` 时才显示这段文字，否则最后的回复会显示两遍。
 - 同一次工具调用会出现好几条 `core.tool.exec_started`：主循环发出一条，之后每道关卡放行时转发一条，标准装配里共 4 条。它们的 `call` 相同，按 `call` 合并成一次显示。不要按内容合并，连续两次相同的调用是正常的。
 - 正在生成的文字来自 `notice` 的 `payload.chunk`。带 `purpose` 的属于后台调用，带 `phase` 的是思考过程，两种都不要拼进回复。完整文字以随后的 `core.model.call_completed` 或 `core.output.reply` 为准。
 
@@ -159,17 +166,17 @@ Rust 侧最简单的对应写法是 `src/session.rs` 的 `render_line`。
 
 ## 专家管理
 
-`manage_experts` 的 `request` 由客户端自定，1 到 128 字节。结果是一条 `experts.ui.result` 事件，带同一个 `request`，`status` 说明成败。
+`manage_experts` 的 `request` 由客户端自定，1 到 128 字节。结果是一条 `experts.ui.result` 事件，带同一个 `request`。`status` 是 `ok` 时内容在 `result`；其他情况是没做成，原因在 `error.message`。
 
 | `operation` | `arguments` |
 |---|---|
 | `list` | `{}` |
 | `inspect` | `{"expert":"project:<编号>"}`，也可以是 `personal:<编号>` 或 `builtin:<编号>` |
 | `save` | `operation` 为 `put`，另有 `target`、`fileVersion`、`expectedActivation`、`definition`、`reason` |
-| `activate` | 同上，`operation` 为 `activate` |
-| `delete` | 同上，`operation` 为 `delete`，不需要 `definition` |
+| `activate` | 同上，`operation` 为 `activate`，`definition` 用 `inspect` 得到的原样 |
+| `delete` | 同上，`operation` 为 `delete`，但不能带 `definition` |
 
-后三种要先 `inspect`，把结果里的 `target`、`fileVersion` 原样带回，`activation` 填进 `expectedActivation`；`reason` 不能为空。内容在这期间变过，请求会被拒绝，需要重新 `inspect`。保存、启用和删除可能先要授权。
+后三种要先 `inspect`，把结果里的 `target`、`fileVersion` 原样带回，`activation` 填进 `expectedActivation`；`reason` 不能为空，也不要多带别的字段。内容在这期间变过，请求会被拒绝，需要重新 `inspect`。保存、启用和删除可能先要授权。
 
 ## 流出错以后
 
