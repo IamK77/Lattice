@@ -39,7 +39,7 @@
 
 **下载正式版本：** [已发布的版本](https://github.com/IamK77/Lattice/releases)提供 macOS（Apple Silicon）和 Linux（x86-64）程序，已在 macOS 15 和 Ubuntu 24.04 实测。按安装指南中的命令[下载、验证并安装](docs/guides/installation.zh-CN.md#下载并验证正式版本)。
 
-**或者从源码构建：** 需要 Rust/Cargo 和 C 工具链；Linux 还需要 OpenSSL 开发库和 `pkg-config`：
+**或者[从源码构建](docs/guides/installation.zh-CN.md#从源码构建)：** 需要 Rust/Cargo 和 C 工具链；Linux 还需要 OpenSSL 开发库和 `pkg-config`：
 
 ```sh
 git clone https://github.com/IamK77/Lattice.git

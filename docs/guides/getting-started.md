@@ -14,7 +14,7 @@ Have a model-service account and API key ready. Your model service charges for u
 
 The commands on this page use **Bash**; enter `bash` first if you use another shell.
 
-**Install a release.** On a Mac with Apple Silicon or on x86-64 Linux, [download, verify and install a published version](installation.md#download-and-verify-a-release). Then tell this terminal where it is:
+**Install a release.** On a Mac with Apple Silicon or on x86-64 Linux (tested on Ubuntu 24.04), [download, verify and install a published version](installation.md#download-and-verify-a-release). Then open a new terminal and set the program path:
 
 ```bash
 export LATTICE_BIN="$HOME/.local/bin/lattice"

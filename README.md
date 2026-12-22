@@ -39,7 +39,7 @@ Install Lattice, connect your model, and launch in your project.
 
 **Download a release:** [published versions](https://github.com/IamK77/Lattice/releases) include programs for macOS on Apple Silicon and Linux on x86-64, tested on macOS 15 and Ubuntu 24.04. [Download, verify and install one](docs/guides/installation.md#download-and-verify-a-release) with the commands in the installation guide.
 
-**Or build from source** with Rust/Cargo and a C toolchain; on Linux, also OpenSSL development libraries and `pkg-config`:
+**Or [build from source](docs/guides/installation.md#build-from-source)** with Rust/Cargo and a C toolchain; on Linux, also OpenSSL development libraries and `pkg-config`:
 
 ```sh
 git clone https://github.com/IamK77/Lattice.git

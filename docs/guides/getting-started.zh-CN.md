@@ -14,7 +14,7 @@
 
 本页的命令使用 **Bash**；如果你用的是其他 shell，先输入 `bash`。
 
-**安装正式版本。** 在 Apple Silicon 的 Mac 或 x86-64 的 Linux 上，[下载、验证并安装已发布的版本](installation.zh-CN.md#下载并验证正式版本)，再告诉这个终端程序在哪里：
+**安装正式版本。** 在 Apple Silicon 的 Mac 或 x86-64 的 Linux（在 Ubuntu 24.04 上测试过）上，[下载、验证并安装已发布的版本](installation.zh-CN.md#下载并验证正式版本)。然后新开一个终端，设置程序路径：
 
 ```bash
 export LATTICE_BIN="$HOME/.local/bin/lattice"

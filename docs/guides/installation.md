@@ -6,6 +6,8 @@
 
 Download a published version from [GitHub Releases](https://github.com/IamK77/Lattice/releases), check where it was built, then install it. The first one is [v0.1.0](https://github.com/IamK77/Lattice/releases/tag/v0.1.0). Build from source on other platforms or to work from the latest code.
 
+These guides follow the latest code. The Google Interactions connection is newer than v0.1.0 and needs a source build until the next release.
+
 Choose one route; the other routes are not prerequisites:
 
 | What you want | Next step |
@@ -30,7 +32,7 @@ Install the browser, desktop driver, language servers and Ink client as needed. 
 
 ## Download and verify a release
 
-These are **Bash** examples; enter `bash` first if you use another shell. Install [GitHub CLI](https://cli.github.com/) and sign in with `gh auth login`. Name the version you want instead of downloading `latest`. The commands work in a fresh directory and stop on any failed check:
+These are **Bash** examples; enter `bash` first if you use another shell. Install [GitHub CLI](https://cli.github.com/) 2.68 or newer (Ubuntu 24.04's own package is older) and sign in with `gh auth login`. Name the version you want instead of downloading `latest`. The commands work in a fresh directory and stop on any failed check:
 
 ```bash
 set -euo pipefail

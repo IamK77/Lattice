@@ -6,7 +6,9 @@
 
 ## 获取方式与平台范围
 
-从 [GitHub Releases](https://github.com/IamK77/Lattice/releases) 下载正式版本，先验证它由谁构建，再安装。首个正式版本是 [v0.1.0](https://github.com/IamK77/Lattice/releases/tag/v0.1.0)。其他平台，或想使用最新代码时，从源码构建。
+从 [GitHub Releases](https://github.com/IamK77/Lattice/releases) 下载正式版本，先验证构建来源，再安装。首个正式版本是 [v0.1.0](https://github.com/IamK77/Lattice/releases/tag/v0.1.0)。其他平台，或想使用最新代码时，从源码构建。
+
+这些指南跟随最新代码。Google Interactions 接入晚于 v0.1.0，下一个版本发布前需要从源码构建才能使用。
 
 选择一条路线，不必先读完其他几条：
 
@@ -32,7 +34,7 @@
 
 ## 下载并验证正式版本
 
-以下示例使用 **Bash**；如果你用的是其他 shell，先输入 `bash`。安装 [GitHub CLI](https://cli.github.com/)，用 `gh auth login` 登录。写明想要的版本，不直接下载 `latest`。命令会在新目录中操作，任一步失败便停止：
+以下示例使用 **Bash**；如果你用的是其他 shell，先输入 `bash`。安装 2.68 或更新版本的 [GitHub CLI](https://cli.github.com/)（Ubuntu 24.04 自带的版本更旧），用 `gh auth login` 登录。写明想要的版本，不直接下载 `latest`。命令会在新目录中操作，任一步失败便停止：
 
 ```bash
 set -euo pipefail
