@@ -145,6 +145,17 @@ impl Ledger {
         }))
     }
 
+    /// The ancestors of the ledger at `root`, nearest first, after checking what
+    /// opening the branch checks. Takes no lock.
+    pub fn ancestors_of(root: &Path) -> io::Result<Vec<(PathBuf, String, u64)>> {
+        let base = Self::open_base(root, &read_catalog(root)?, false)?;
+        Ok(base.map_or_else(Vec::new, |base| {
+            let mut all = vec![(base.root.clone(), base.stream().into(), base.count())];
+            all.extend(base.ancestors());
+            all
+        }))
+    }
+
     /// Open the shared history of a branch, the oldest part first. Not recursive,
     /// because branches can be taken from branches many times over.
     pub(super) fn open_base(

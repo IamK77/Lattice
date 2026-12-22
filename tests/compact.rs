@@ -336,3 +336,228 @@ fn a_document_that_cannot_be_read_is_reported_rather_than_lost() {
         .collect();
     assert_eq!(restored[1]["payload"]["system"]["file"], "ev_2-system.txt");
 }
+
+#[test]
+fn an_exported_branch_needs_no_other_ledger() {
+    let dir = tempfile::tempdir().unwrap();
+    let at = |name: &str| dir.path().join(format!("{name}.ledger"));
+    let open =
+        |name: &str| EventLog::open_segmented(ce::core_event_decls(), name, at(name), 700).unwrap();
+    // Each prompt is long enough to be kept beside the ledger that recorded it.
+    let ask = |log: &mut EventLog, what: &str| {
+        let causes: Vec<String> = log.reader().latest_id().into_iter().collect();
+        let causes: Vec<&str> = causes.iter().map(String::as_str).collect();
+        let payload = json!({
+            "model": "m", "system": format!("{what}\n").repeat(3000),
+            "input": {"parts": [], "fingerprint": "sha256:x"}
+        });
+        let draft = EventDraft::new(ce::MODEL_CALL_STARTED, &causes, payload);
+        log.append(draft, "ui").unwrap()
+    };
+    let mut wanted = Vec::new();
+    let mut main = open("main");
+    wanted.extend((0..3).map(|at| ask(&mut main, &format!("main {at}"))));
+    EventLog::fork(&at("main"), 3, &at("a"), "a").unwrap();
+    ask(&mut main, "later in main");
+    let mut a = open("a");
+    wanted.extend((0..2).map(|at| ask(&mut a, &format!("a {at}"))));
+    EventLog::fork(&at("a"), 5, &at("b"), "b").unwrap();
+    ask(&mut a, "later in a");
+    let mut b = open("b");
+    wanted.push(ask(&mut b, "b"));
+
+    // All of them are still open and could go on.
+    let path = dir.path().join("exported.jsonl");
+    let mut file = std::fs::File::create(&path).unwrap();
+    let report = lattice::export(&at("b"), &mut file, &ce::core_event_decls()).unwrap();
+    assert_eq!((report.events, report.inlined), (6, 6));
+    assert_eq!(report.missing, Vec::<String>::new());
+    drop((main, a, b));
+    for name in ["main", "a", "b"] {
+        std::fs::remove_dir_all(at(name)).unwrap();
+    }
+    // A plain single-file ledger, which every version opens.
+    let log = EventLog::open(ce::core_event_decls(), "b", Some(path)).unwrap();
+    let events = log.replay(1).unwrap();
+    let systems = ["main 0", "main 1", "main 2", "a 0", "a 1", "b"];
+    assert_eq!(events.len(), systems.len());
+    for ((event, wanted), system) in events.iter().zip(&wanted).zip(systems) {
+        assert_eq!(
+            (&event.id, event.seq, &event.causes),
+            (&wanted.id, wanted.seq, &wanted.causes)
+        );
+        assert_eq!((&event.time, &event.source), (&wanted.time, &wanted.source));
+        assert_eq!(event.stream, "b");
+        assert_eq!(event.payload["system"], format!("{system}\n").repeat(3000));
+    }
+}
+
+/// What a parent holds after the branch point is not the branch's business, even
+/// if it cannot be read.
+#[test]
+fn an_exported_branch_ends_its_shared_part_at_the_branch_point() {
+    use std::io::Write;
+    let torn = "{\"seq\":3,\"text\":\"h\u{e9}";
+    type Damage<'a> = &'a dyn Fn(&std::path::Path);
+    let damages: [(u64, Damage); 4] = [
+        // Everything in one segment, and a writer that crashed in the next line.
+        (u64::MAX, &|segment| append(segment, torn.as_bytes())),
+        (u64::MAX, &|segment| {
+            append(segment, &torn.as_bytes()[..torn.len() - 1])
+        }),
+        // Every event in a segment of its own, the next one damaged or gone.
+        (1, &|segment| std::fs::write(segment, "garbage\n").unwrap()),
+        (1, &|segment| std::fs::remove_file(segment).unwrap()),
+    ];
+    fn append(segment: &std::path::Path, bytes: &[u8]) {
+        let file = std::fs::OpenOptions::new().append(true).open(segment);
+        file.unwrap().write_all(bytes).unwrap();
+    }
+    for (case, (limit, damage)) in damages.into_iter().enumerate() {
+        let dir = tempfile::tempdir().unwrap();
+        let (main, branch) = (dir.path().join("main.ledger"), dir.path().join("b.ledger"));
+        let types = ce::core_event_decls;
+        let say = |log: &mut EventLog, text: &str| {
+            let said = EventDraft::new(ce::USER_MESSAGE, &[], json!({"text": text}));
+            log.append(said, "ui").unwrap();
+        };
+        let mut log = EventLog::open_segmented(types(), "main", main.clone(), limit).unwrap();
+        say(&mut log, "one");
+        say(&mut log, "two");
+        EventLog::fork(&main, 2, &branch, "b").unwrap();
+        if limit == 1 {
+            say(&mut log, "three");
+        }
+        drop(log);
+        say(
+            &mut EventLog::open(types(), "b", Some(branch.clone())).unwrap(),
+            "own",
+        );
+        let segment = if limit == 1 { 2 } else { 0 };
+        damage(&main.join(format!("{segment:020}.jsonl")));
+
+        let path = dir.path().join("exported.jsonl");
+        let mut file = std::fs::File::create(&path).unwrap();
+        let report = lattice::export(&branch, &mut file, &types()).unwrap();
+        assert_eq!(report.events, 3, "case {case}");
+        let log = EventLog::open(types(), "b", Some(path)).unwrap();
+        let events = log.replay(1).unwrap();
+        let texts: Vec<_> = events.iter().map(|event| &event.payload["text"]).collect();
+        assert_eq!(texts, ["one", "two", "own"], "case {case}");
+    }
+}
+
+#[test]
+fn a_damaged_line_at_the_branch_point_does_not_let_the_next_one_in() {
+    let dir = tempfile::tempdir().unwrap();
+    let (main, branch) = (dir.path().join("main.ledger"), dir.path().join("b.ledger"));
+    let types = ce::core_event_decls;
+    let mut log = EventLog::open_segmented(types(), "main", main.clone(), 700).unwrap();
+    for text in ["one", "two", "three", "four", "five", "six"] {
+        let said = EventDraft::new(ce::USER_MESSAGE, &[], json!({"text": text}));
+        log.append(said, "ui").unwrap();
+    }
+    drop(log);
+    EventLog::fork(&main, 2, &branch, "b").unwrap();
+    // A finished segment, whose index still vouches for it.
+    assert!(main.join(format!("{:020}.jsonl", 1)).exists());
+    let segment = main.join(format!("{:020}.jsonl", 0));
+    let mut lines: Vec<String> = std::fs::read_to_string(&segment)
+        .unwrap()
+        .lines()
+        .map(String::from)
+        .collect();
+    assert!(lines.len() > 2 && lines[2].contains("three"));
+    lines[1] = "x".repeat(lines[1].len());
+    std::fs::write(&segment, lines.join("\n") + "\n").unwrap();
+    let mut output = Vec::new();
+    let report = lattice::export(&branch, &mut output, &types()).unwrap();
+    assert_eq!(report.events, 2);
+    assert!(!String::from_utf8(output).unwrap().contains("three"));
+}
+
+#[test]
+fn a_shared_document_that_the_branch_refers_to_again_is_exported() {
+    let dir = tempfile::tempdir().unwrap();
+    let (main, branch) = (dir.path().join("main.ledger"), dir.path().join("b.ledger"));
+    let open = |stream: &str, path: &std::path::Path| {
+        EventLog::open_segmented(ce::core_event_decls(), stream, path.into(), 700).unwrap()
+    };
+    let system = "a long prompt\n".repeat(3000);
+    let payload = json!({
+        "model": "m", "system": system, "input": {"parts": [], "fingerprint": "sha256:x"}
+    });
+    let mut log = open("main", &main);
+    let first = EventDraft::new(ce::MODEL_CALL_STARTED, &[], payload);
+    let first = log.append(first, "ui").unwrap();
+    assert!(first.payload["system"]["file"].is_string());
+    EventLog::fork(&main, 1, &branch, "b").unwrap();
+    let again = EventDraft::new(ce::MODEL_CALL_STARTED, &[&first.id], first.payload.clone());
+    open("b", &branch).append(again, "ui").unwrap();
+    let mut output = Vec::new();
+    let report = lattice::export(&branch, &mut output, &ce::core_event_decls()).unwrap();
+    assert_eq!((report.inlined, report.missing), (2, vec![]));
+    for line in String::from_utf8(output).unwrap().lines() {
+        let event: Value = serde_json::from_str(line).unwrap();
+        assert_eq!(event["payload"]["system"], system);
+    }
+}
+
+#[test]
+fn an_export_that_fails_leaves_no_file_behind() {
+    let dir = tempfile::tempdir().unwrap();
+    let (main, branch) = (dir.path().join("main.ledger"), dir.path().join("b.ledger"));
+    let mut log = EventLog::open(ce::core_event_decls(), "main", Some(main.clone())).unwrap();
+    let said = EventDraft::new(ce::USER_MESSAGE, &[], json!({"text": "one"}));
+    log.append(said, "ui").unwrap();
+    drop(log);
+    EventLog::fork(&main, 1, &branch, "b").unwrap();
+    let export = || {
+        let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_lattice"));
+        command
+            .args(["export", "b.ledger", "out.jsonl"])
+            .current_dir(dir.path())
+            .env("HOME", dir.path());
+        command.output().unwrap()
+    };
+    let names = || {
+        let entries = std::fs::read_dir(dir.path()).unwrap();
+        let names = entries.map(|entry| entry.unwrap().file_name().into_string().unwrap());
+        let mut names: Vec<_> = names.filter(|name| name != ".lattice").collect();
+        names.sort();
+        names
+    };
+    std::fs::rename(&main, dir.path().join("away")).unwrap();
+    assert!(!export().status.success());
+    assert_eq!(names(), ["away", "b.ledger"]);
+    std::fs::rename(dir.path().join("away"), &main).unwrap();
+    let done = export();
+    assert!(
+        done.status.success(),
+        "{}",
+        String::from_utf8_lossy(&done.stderr)
+    );
+    assert_eq!(names(), ["b.ledger", "main.ledger", "out.jsonl"]);
+    // An earlier export is never replaced.
+    let before = std::fs::read(dir.path().join("out.jsonl")).unwrap();
+    let refused = export();
+    assert!(!refused.status.success());
+    assert_eq!(std::fs::read(dir.path().join("out.jsonl")).unwrap(), before);
+    assert_eq!(names(), ["b.ledger", "main.ledger", "out.jsonl"]);
+}
+
+#[test]
+fn a_branch_whose_history_is_gone_is_not_exported_in_part() {
+    let dir = tempfile::tempdir().unwrap();
+    let (main, branch) = (dir.path().join("main.ledger"), dir.path().join("b.ledger"));
+    let mut log = EventLog::open(ce::core_event_decls(), "main", Some(main.clone())).unwrap();
+    let said = EventDraft::new(ce::USER_MESSAGE, &[], json!({"text": "one"}));
+    log.append(said, "ui").unwrap();
+    drop(log);
+    EventLog::fork(&main, 1, &branch, "b").unwrap();
+    std::fs::remove_dir_all(&main).unwrap();
+    let mut output = Vec::new();
+    let refused = lattice::export(&branch, &mut output, &ce::core_event_decls()).unwrap_err();
+    assert!(refused.to_string().contains("branches from"), "{refused}");
+    assert!(output.is_empty());
+}
