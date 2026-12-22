@@ -1222,6 +1222,9 @@ fn standard_wires() -> Vec<Wire> {
         Wire::new("code.outcome", "loop.tools"),
         Wire::new("trust.forward", "shell.execute"),
         Wire::new("shell.outcome", "loop.tools"),
+        Wire::new("ui.interrupt", "shell.control"),
+        // Moving a waiting command to the background
+        Wire::new("ui.answer", "shell.answer"),
         // Background command finishes → wakes the loop as fresh input
         Wire::new("shell.wake", "loop.input"),
         Wire::new("trust.forward", "net.execute"),

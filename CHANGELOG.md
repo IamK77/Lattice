@@ -23,6 +23,14 @@ release. Published artifacts and their publication dates are recorded in
   `StreamHost::open_derived_with` are gone; declare event types when opening a
   ledger, and use `scan_back`, `Redactor::apply` and `StreamHost::open_derived`
   or `open_observing`.
+- `Run` waits for its command, however long it takes. Before, a command that ran
+  longer than a second moved to the background by itself. While it waits, an
+  interrupt stops the command, and so does closing the conversation. The agent
+  can still start a command in the background itself.
+- `yieldAfterMs` in the configuration of the shell component is accepted and
+  ignored. An assembly of your own needs two more wires: `ui.interrupt` to
+  `shell.control`, or an interrupt does not reach a command, and `ui.answer` to
+  `shell.answer`, or a command cannot be moved to the background.
 - `Watch` keeps going when it cannot read part of a directory tree and lists the
   paths it does not cover as `unwatched`. Before, the whole watch failed.
 - On macOS, a `Watch` with `recursive: false` on a directory names the directory,

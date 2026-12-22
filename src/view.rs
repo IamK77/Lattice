@@ -29,6 +29,7 @@ use crate::contracts::core_events as ce;
 use crate::contracts::event::EventEnvelope;
 
 pub mod activity;
+pub mod commands;
 pub mod expert_panel;
 pub mod facts;
 pub mod history;

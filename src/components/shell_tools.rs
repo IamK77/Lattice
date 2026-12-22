@@ -6,23 +6,40 @@
 //!
 //! No path or command confinement lives here: bash can `cd` and reach
 //! anything the process can. There is no sandbox yet (WASM is future work).
-//! Cancellation kills a command while its delivery still owns it. A handed
-//! off command runs independently; interrupting the conversation does not
-//! kill it. Its pid/process group remains available for explicit stopping.
+//!
+//! A command is waited for inside its delivery, however long it takes, so the
+//! kernel knows the call is still being worked on. Cancellation kills it for as
+//! long as that lasts. A command in the background runs independently;
+//! interrupting the conversation does not kill it. Its pid/process group
+//! remains available for explicit stopping.
 
 mod capture;
 mod recovery;
 use std::process::{Child, Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde_json::{json, Value};
 
 use crate::contracts::component::{ComponentManifest, EffectSurface, PortDecl, RuntimeKind};
 use crate::contracts::core_events as ce;
-use crate::contracts::event::{EventDraft, EventEnvelope};
+use crate::contracts::event::{EventDraft, EventEnvelope, EventTypeDecl};
 use crate::kernel::host::{Component, Ctx};
 
 pub const NAME: &str = "shell-tools";
+
+/// A command's process is running, caused by the request it runs for. That
+/// request alone does not say so: a gate may still be holding it.
+pub const COMMAND_STARTED: &str = "shell.command_started";
+
+/// The `core.input.external` channel for moving a waiting command to the
+/// background. `started` in the payload names the request the command runs for,
+/// the first cause of its [`COMMAND_STARTED`].
+pub const MOVE_CHANNEL: &str = "shell.move_to_background";
+
+/// The kernel's clock for one delivery. A command may take as long as it needs,
+/// so this is only further away than any command goes: with no deadline at all
+/// the kernel would report every quiet wait as a stall.
+const WAIT_LIMIT_MS: u64 = 30 * 24 * 60 * 60 * 1_000;
 
 // Both default and workspace-specific fragments keep the same workflow rules.
 const RUN_GUIDANCE: &str =
@@ -30,9 +47,10 @@ const RUN_GUIDANCE: &str =
      error: the command ran, and what it said is the answer. Do not rerun a \
      command merely to recover omitted output; read its saved logs instead. \
      Run saves complete output itself; do not redirect it merely to preserve a log. \
-     By default wait for the result: long commands hand off automatically without \
-     another model call just to check progress. Use background=true only when \
-     you have independent work to continue, or are starting a persistent service. \
+     By default Run waits for the result, however long the command takes. Use \
+     background=true only when you have independent work to continue, or are starting \
+     a persistent service, which would otherwise never return. The user may move a \
+     waiting command to the background; its result then says so. \
      Completion arrives as a wake; do not poll for completion.";
 
 pub fn tool_decls() -> Vec<Value> {
@@ -43,11 +61,11 @@ pub fn tool_decls() -> Vec<Value> {
             HEAD and its TAIL; full output is streamed to the returned log paths. \
             Read or Grep those files for omitted output; do not rerun the command to recover it. \
             Logs marked complete=false are partial; background logs remain live until sealed. \
-            By default wait for the result. A command still running after a brief foreground \
-            window hands off automatically: the conversation waits without model polling, \
-            while new user input can resume it. Set background=true only to continue independent \
-            work immediately or start a persistent service. Handed-off commands return a job id \
-            and pid, and wake you with their result when finished. They are NOT stopped by \
+            By default this waits until the command exits, however long that takes, and a \
+            conversation interrupt stops the command. Set background=true only to continue \
+            independent work immediately or start a persistent service. The user can also move \
+            a waiting command to the background. A command in the background returns a job id \
+            and pid, and wakes you with its result when finished. It is NOT stopped by \
             a conversation interrupt; to stop one, run \
             'kill -TERM -<pid>' (the negative pid kills its whole process group). \
             Every result carries the `cwd` it ran in, and each call starts fresh there — \
@@ -89,14 +107,36 @@ pub fn manifest() -> ComponentManifest {
         version: env!("CARGO_PKG_VERSION").to_string(),
         runtime: RuntimeKind::Inproc,
         entry: format!("builtin:{NAME}"),
-        inputs: vec![PortDecl::new("execute", &[ce::TOOL_EXEC_STARTED])],
+        inputs: vec![
+            PortDecl::new("execute", &[ce::TOOL_EXEC_STARTED]),
+            PortDecl::new("answer", &[ce::EXTERNAL_INPUT]),
+            PortDecl::new("control", &[ce::INTERRUPTED]),
+        ],
         outputs: vec![
             PortDecl::new("outcome", &[ce::TOOL_EXEC_COMPLETED]),
             // A background command wakes the loop when it finishes — wire
             // this to the loop's input, same as a user message
             PortDecl::new("wake", &[ce::WAKE]),
+            // For frontends, which read it off the ledger; no wire needed
+            PortDecl::new("state", &[COMMAND_STARTED]),
         ],
-        events: Vec::new(),
+        events: vec![
+            EventTypeDecl::new(COMMAND_STARTED, "A command's process is running").with_schema(
+                json!({
+                    "type": "object",
+                    "required": ["call", "pid", "commandPreview", "background"],
+                    "properties": {
+                        "call": {},
+                        "pid": {"type": "integer"},
+                        "commandPreview": {"type": "string"},
+                        "background": {
+                            "type": "boolean",
+                            "description": "asked for by the agent; otherwise the call waits for the command"
+                        },
+                    },
+                }),
+            ),
+        ],
         default_wiring: Vec::new(),
         capabilities: Some(EffectSurface {
             executes: true,
@@ -115,9 +155,7 @@ pub fn manifest() -> ComponentManifest {
             // session still arrived with `cd <repo> &&` glued to the front.
             RUN_GUIDANCE.to_string(),
         ),
-        // The watchman: a command may not run longer than this before the
-        // kernel cancels it (and this tool kills the child)
-        handle_timeout_ms: Some(120_000),
+        handle_timeout_ms: Some(WAIT_LIMIT_MS),
         // Several at once. A model that asks for three commands in one turn
         // means them to run together; with one worker the second waits for the
         // first, and a real session spent 90 seconds on three 30-second
@@ -154,7 +192,8 @@ pub struct ShellTools {
     /// result, so the bound belongs here.
     max_bytes: usize,
     exclusive: bool,
-    yield_after: Duration,
+    /// Whose requests to move a command count: the frontend instances
+    controllers: Vec<String>,
 }
 
 struct RunRequest<'a> {
@@ -162,6 +201,7 @@ struct RunRequest<'a> {
     cwd: &'a str,
     call: Value,
     started_id: &'a str,
+    seq: u64,
     background: bool,
 }
 
@@ -173,6 +213,8 @@ struct RunningCommand {
 }
 
 impl ShellTools {
+    /// `yieldAfterMs`, the time after which a command used to move to the
+    /// background by itself, is accepted from older configurations and ignored.
     pub fn from_config(config: Option<&Value>) -> Self {
         let get = |key: &str| config.and_then(|c| c.get(key));
         Self {
@@ -182,14 +224,9 @@ impl ShellTools {
                 .to_string(),
             max_bytes: get("maxBytes").and_then(Value::as_u64).unwrap_or(16_384) as usize,
             exclusive: get("exclusive").and_then(Value::as_bool).unwrap_or(false),
-            // Hand off before the delivery watchdog. Zero is useful for
-            // deterministic handoff tests; callers do not need a timeout knob.
-            yield_after: Duration::from_millis(
-                get("yieldAfterMs")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(1_000)
-                    .min(30_000),
-            ),
+            controllers: get("controllers")
+                .and_then(|names| serde_json::from_value(names.clone()).ok())
+                .unwrap_or_else(|| vec!["ui".to_string()]),
         }
     }
 
@@ -231,8 +268,22 @@ impl ShellTools {
         let out = capture::drain(child.stdout.take().expect("stdout piped"), out_log);
         let errp = capture::drain(child.stderr.take().expect("stderr piped"), err_log);
 
-        // An explicit background call yields immediately. Otherwise give a
-        // short command its ordinary result without an intermediate receipt.
+        // Through the injector, because what `emit` is given leaves only when
+        // this delivery ends, and that is when the command has ended.
+        ctx.injector().emit(
+            "state",
+            EventDraft::new(
+                COMMAND_STARTED,
+                &[request.started_id],
+                json!({
+                    "call": request.call,
+                    "pid": child.id(),
+                    "commandPreview": preview(command),
+                    "background": request.background,
+                }),
+            ),
+        );
+
         if request.background {
             self.handoff(
                 RunningCommand {
@@ -242,11 +293,14 @@ impl ShellTools {
                     live_logs,
                 },
                 request,
+                None,
                 ctx,
             );
             return None;
         }
-        let began = Instant::now();
+        // One thread decides how this call ends, in this order: a command that
+        // has exited gives its result, whatever else was asked meanwhile.
+        let mut read_to = request.seq;
         let cancelled = loop {
             match child.try_wait() {
                 Ok(Some(status)) => break Err(status),
@@ -255,7 +309,7 @@ impl ShellTools {
                         kill_group(&mut child);
                         break Ok(());
                     }
-                    if began.elapsed() >= self.yield_after {
+                    if let Some(moved_by) = self.move_request(request, &mut read_to, ctx) {
                         self.handoff(
                             RunningCommand {
                                 child,
@@ -264,6 +318,7 @@ impl ShellTools {
                                 live_logs,
                             },
                             request,
+                            Some(&moved_by),
                             ctx,
                         );
                         return None;
@@ -318,10 +373,62 @@ impl ShellTools {
         })
     }
 
+    /// The person's request to move this command to the background, if one has
+    /// been recorded since the last look.
+    ///
+    /// Read from the ledger, where it is before anyone is handed it. Its
+    /// delivery may have to queue behind the very commands it is about, which
+    /// can keep every worker busy. The wire still matters: it makes this
+    /// instance a witness, so that the receipt may cite the request.
+    fn move_request(
+        &self,
+        request: &RunRequest<'_>,
+        read_to: &mut u64,
+        ctx: &Ctx,
+    ) -> Option<String> {
+        let log = ctx.log();
+        let through = log.snapshot_end();
+        if through <= *read_to {
+            return None;
+        }
+        let from = std::mem::replace(read_to, through) + 1;
+        let find = || -> std::io::Result<Option<String>> {
+            let mut inputs = Vec::new();
+            log.try_visit_header_range(from, through, |headers| {
+                let wanted = headers.iter().filter(|header| {
+                    header.event_type == ce::EXTERNAL_INPUT
+                        && self.controllers.contains(&header.source)
+                });
+                inputs.extend(wanted.map(|header| header.id.clone()));
+                Ok(())
+            })?;
+            for id in inputs {
+                let asks = log.get(&id)?.is_some_and(|input| {
+                    input.payload["channel"] == MOVE_CHANNEL
+                        && input.payload["started"] == request.started_id
+                });
+                if asks {
+                    return Ok(Some(id));
+                }
+            }
+            Ok(None)
+        };
+        find().unwrap_or_else(|error| {
+            // The command goes on; the person can ask again.
+            eprintln!("cannot look for a request to move a command: {error}");
+            None
+        })
+    }
+
     /// Complete the tool call with a receipt, then deliver the process result
-    /// as a wake. Waiting belongs to the loop, not an unresolved tool call:
-    /// a person can speak while the process continues on its own.
-    fn handoff(&self, running: RunningCommand, request: &RunRequest<'_>, ctx: &mut Ctx) {
+    /// as a wake. `moved_by` is the person's request, if that is why.
+    fn handoff(
+        &self,
+        running: RunningCommand,
+        request: &RunRequest<'_>,
+        moved_by: Option<&str>,
+        ctx: &mut Ctx,
+    ) {
         let RunningCommand {
             mut child,
             out,
@@ -332,12 +439,7 @@ impl ShellTools {
         let call = &request.call;
         let started_id = request.started_id;
         let job = call.as_str().unwrap_or(started_id).to_string();
-        let command_preview: String = request
-            .command
-            .chars()
-            .take(160)
-            .map(|c| if c.is_control() { ' ' } else { c })
-            .collect();
+        let command_preview = preview(request.command);
         let pid = child.id();
         let mut ack = json!({"status": "ok", "result": {
             "logs": live_logs,
@@ -350,13 +452,17 @@ impl ShellTools {
         }});
         ack["call"] = call.clone();
         ack["result"]["commandPreview"] = json!(command_preview);
-        if !request.background {
-            ack["continuation"] = json!("wait");
-            ack["result"]["note"] = json!("Waiting for completion without polling. New input can resume the conversation; the process keeps running. Stop it with Run(\"kill -TERM -<pid>\").");
+        if moved_by.is_some() {
+            ack["result"]["note"] = json!(
+                "The user moved this command to the background; it is still running. \
+                 You will be woken when it finishes. Stop it with Run(\"kill -TERM -<pid>\")."
+            );
         }
+        // The request comes first: recovery finds the call by it.
+        let causes: Vec<&str> = std::iter::once(started_id).chain(moved_by).collect();
         ctx.emit(
             "outcome",
-            EventDraft::new(ce::TOOL_EXEC_COMPLETED, &[started_id], ack),
+            EventDraft::new(ce::TOOL_EXEC_COMPLETED, &causes, ack),
         );
 
         // The detached waiter: on exit, wake the loop with the result
@@ -394,6 +500,37 @@ impl ShellTools {
                 ),
             );
         });
+    }
+}
+
+/// Enough of a command to recognise it by, on one line.
+fn preview(command: &str) -> String {
+    let start = command.chars().take(160);
+    start
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect()
+}
+
+/// The answer to a call that was interrupted before its command started. The
+/// kernel cancels only what is already being handled, and this request may have
+/// been queued, or in a gate's hands, when the person said stop.
+fn withdrawn(event: &EventEnvelope, ctx: &Ctx) -> Option<Value> {
+    // In a process of its own a component sees no ledger, only the cancellation.
+    let covered = if ctx.cancelled() || ctx.log().is_empty() {
+        Ok(ctx.cancelled())
+    } else {
+        super::interruption::covers(ctx.log(), event)
+    };
+    match covered {
+        Ok(false) => None,
+        Ok(true) => Some(json!({
+            "status": "cancelled", "result": "Interrupted before the command started.",
+        })),
+        Err(error) => Some(json!({"status": "error", "error": {
+            "code": "tool.history_read_failed",
+            "message": format!("cannot tell whether this call was interrupted: {error}"),
+            "blame": "environment", "retryable": false, "transient": false,
+        }})),
     }
 }
 
@@ -493,7 +630,12 @@ impl Component for ShellTools {
         }
     }
 
-    fn handle(&mut self, _port: &str, event: &EventEnvelope, ctx: &mut Ctx) {
+    fn handle(&mut self, port: &str, event: &EventEnvelope, ctx: &mut Ctx) {
+        if port != "execute" {
+            // Nothing left to do. An interrupt cancelled the waiting commands
+            // on its way here, and they find a request to move in the ledger.
+            return;
+        }
         let tool = event.payload["tool"].as_str().unwrap_or("");
         if tool != "Run" {
             if self.exclusive {
@@ -528,9 +670,10 @@ impl Component for ShellTools {
             cwd: &cwd,
             call: event.payload["call"].clone(),
             started_id: &event.id,
+            seq: event.seq,
             background,
         };
-        if let Some(mut payload) = self.run(&request, ctx) {
+        if let Some(mut payload) = withdrawn(event, ctx).or_else(|| self.run(&request, ctx)) {
             payload["call"] = request.call;
             ctx.emit(
                 "outcome",

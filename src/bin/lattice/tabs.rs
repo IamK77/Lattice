@@ -1140,8 +1140,9 @@ mod tests {
         );
         main.authorize_once(ui.pending_auth().expect("parent command approval"))
             .unwrap();
-        wait_for(&main, &mut ui, lattice::components::minimal_loop::WAITING);
-        assert!(ui.domain.turns.waiting());
+        let running = lattice::components::shell_tools::COMMAND_STARTED;
+        wait_for(&main, &mut ui, running);
+        assert!(ui.busy());
         let mut side_cfg = config();
         side_cfg.scripted = Some(json!({"script":[
             {"status":"ok","text":"test answer"},
@@ -1149,16 +1150,7 @@ mod tests {
         ]}));
         let mut tabs = Tabs::new(&main, side_cfg, &ledger, &mut ui, false);
         assert!(tabs.navigate(&mut ui, Navigation::Open("independent question".into())));
-        assert_eq!(
-            ui.background().len(),
-            1,
-            "the side panel includes the parent's live command"
-        );
-        assert!(ui.background()[0].label.starts_with("tab 1 ·"));
-        assert!(snapshot(&ui, 160, 30)
-            .rows
-            .iter()
-            .any(|row| row.contains("1 background")));
+        assert!(ui.tab_line.contains("1:main working"), "{}", ui.tab_line);
         finish(tabs.session(), &mut ui);
         assert!(crate::terminal_host::cards::tests::materialize(&ui)
             .iter()
@@ -1168,10 +1160,10 @@ mod tests {
             .replay(1)
             .unwrap()
             .iter()
-            .any(|event| event.event_type == core_events::WAKE));
+            .any(|event| event.event_type == core_events::TOOL_EXEC_COMPLETED));
         assert!(tabs.navigate(&mut ui, Navigation::Parent));
         assert!(
-            ui.domain.turns.waiting(),
+            ui.busy(),
             "switching away did not finish or cancel the parent"
         );
         release.0.write_all(b"go\n").unwrap();
@@ -1181,10 +1173,6 @@ mod tests {
             .iter()
             .any(|entry| matches!(entry, Entry::Agent(text) if text == "parent finished")));
         assert!(tabs.navigate(&mut ui, Navigation::Select(2)));
-        assert!(
-            ui.background().is_empty(),
-            "completion removes the parent's task from every tab's display"
-        );
         tabs.session().send_text("what changed in the parent?");
         finish(tabs.session(), &mut ui);
         let events = tabs.session().log_reader().replay(1).unwrap();
