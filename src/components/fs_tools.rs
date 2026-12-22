@@ -188,6 +188,7 @@ fn file_manifest(
         // means them read together, not one after another. Safe here because
         // nothing is kept between deliveries.
         concurrency: Some(8),
+        ..Default::default()
     }
 }
 

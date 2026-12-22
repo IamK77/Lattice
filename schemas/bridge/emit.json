@@ -1,0 +1,68 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Bridge line, component to core: an event to record",
+  "description": "Allowed at any time, not only while an event is being handled. The core checks it against the component's manifest and adds the rest of the envelope. Fields that are not listed here come from a later version and have to be ignored.",
+  "type": "object",
+  "required": [
+    "emit"
+  ],
+  "properties": {
+    "emit": {
+      "type": "object",
+      "required": [
+        "port",
+        "type",
+        "payload"
+      ],
+      "properties": {
+        "port": {
+          "type": "string",
+          "description": "The output port it leaves from"
+        },
+        "type": {
+          "type": "string",
+          "description": "An event type that port declares"
+        },
+        "causes": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "description": "Ids of the events that led to this one. Only events that were delivered to this component. Absent means none."
+        },
+        "payload": {
+          "description": "Any JSON value that fits the event type's own schema"
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "One sentence that says why; required for decision events"
+        },
+        "origin": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "required": [
+            "stream",
+            "event"
+          ],
+          "properties": {
+            "stream": {
+              "type": "string"
+            },
+            "event": {
+              "type": "string"
+            }
+          },
+          "description": "The event in another stream that led to this one"
+        }
+      }
+    }
+  }
+}

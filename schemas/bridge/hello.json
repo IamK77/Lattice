@@ -1,0 +1,44 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Bridge line, core to component: the first line",
+  "description": "Sent once, before any other line. The core does not wait for an answer. Fields that are not listed here come from a later version and have to be ignored.",
+  "type": "object",
+  "required": [
+    "hello"
+  ],
+  "properties": {
+    "hello": {
+      "type": "object",
+      "required": [
+        "v",
+        "instance",
+        "stream",
+        "config"
+      ],
+      "properties": {
+        "v": {
+          "const": 1,
+          "description": "The protocol version, which is the one the component's manifest names in `bridge`"
+        },
+        "instance": {
+          "type": "string",
+          "description": "The name the component speaks as in this assembly"
+        },
+        "stream": {
+          "type": "string",
+          "description": "The stream it belongs to"
+        },
+        "config": {
+          "description": "The instance's config from the assembly, any JSON value; null if there is none"
+        },
+        "features": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The optional parts of the protocol that both this core and the component's manifest (`bridgeFeatures`) name. Absent means none."
+        }
+      }
+    }
+  }
+}

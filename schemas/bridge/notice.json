@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Bridge line, component to core: something to show but not to record",
+  "description": "For example a piece of text that is still being written. Frontends may miss it.",
+  "type": "object",
+  "required": [
+    "notice"
+  ],
+  "properties": {
+    "notice": {
+      "type": "object"
+    }
+  }
+}

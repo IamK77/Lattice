@@ -387,7 +387,7 @@ fn a_wake_during_an_open_round_does_not_start_a_second_model_call() {
         tools: Vec::new(),
         prompt: None,
         handle_timeout_ms: None,
-        concurrency: None,
+        ..Default::default()
     };
     let registry: HashMap<String, ComponentManifest> = [
         (silent_ui::NAME.to_string(), silent_ui::manifest()),
@@ -541,7 +541,7 @@ fn a_background_job_can_be_killed_by_its_pid() {
         tools: Vec::new(),
         prompt: None,
         handle_timeout_ms: None,
-        concurrency: None,
+        ..Default::default()
     };
     let registry: Map<String, ComponentManifest> = [
         ("driver".to_string(), driver_manifest),

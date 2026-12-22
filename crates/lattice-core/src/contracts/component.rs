@@ -88,6 +88,14 @@ pub struct ComponentManifest {
     pub runtime: RuntimeKind,
     /// Entry: module path or executable path
     pub entry: String,
+    /// The version of the bridge protocol a process component speaks. None
+    /// means 1. A core that does not support it refuses the component.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bridge: Option<u32>,
+    /// Optional parts of the bridge protocol the component uses, by name. The
+    /// core says in `hello` which of them it supports.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bridge_features: Vec<String>,
     #[serde(default)]
     pub inputs: Vec<PortDecl>,
     #[serde(default)]

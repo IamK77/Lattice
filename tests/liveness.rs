@@ -29,7 +29,7 @@ fn manifest(name: &str, timeout_ms: Option<u64>) -> ComponentManifest {
         tools: Vec::new(),
         prompt: None,
         handle_timeout_ms: timeout_ms,
-        concurrency: None,
+        ..Default::default()
     }
 }
 
@@ -49,7 +49,7 @@ fn driver_manifest() -> ComponentManifest {
         tools: Vec::new(),
         prompt: None,
         handle_timeout_ms: None,
-        concurrency: None,
+        ..Default::default()
     }
 }
 

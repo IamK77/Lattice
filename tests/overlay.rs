@@ -37,7 +37,7 @@ fn driver_manifest() -> ComponentManifest {
         tools: Vec::new(),
         prompt: None,
         handle_timeout_ms: None,
-        concurrency: None,
+        ..Default::default()
     }
 }
 
@@ -64,7 +64,7 @@ fn hasher_manifest() -> ComponentManifest {
         })],
         prompt: None,
         handle_timeout_ms: Some(10_000),
-        concurrency: None,
+        ..Default::default()
     }
 }
 
@@ -382,7 +382,7 @@ fn recording_into_a_malformed_overlay_refuses_instead_of_panicking() {
         tools: Vec::new(),
         prompt: None,
         handle_timeout_ms: None,
-        concurrency: None,
+        ..Default::default()
     };
     let wire = lattice::Wire::new("trust.forward", "greeter.execute");
 

@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Bridge line, core to component: one event",
+  "description": "The component answers with exactly one `processed` line, after everything it sends because of this event. The next one comes only after that. Fields that are not listed here come from a later version and have to be ignored.",
+  "type": "object",
+  "required": [
+    "deliver"
+  ],
+  "properties": {
+    "deliver": {
+      "type": "object",
+      "required": [
+        "port",
+        "event"
+      ],
+      "properties": {
+        "port": {
+          "type": "string",
+          "description": "The input port it arrives on"
+        },
+        "event": {
+          "$ref": "../envelope.json"
+        }
+      }
+    }
+  }
+}

@@ -52,7 +52,7 @@ pub fn manifest() -> ComponentManifest {
         // until there is a process standing in one.
         prompt: None,
         handle_timeout_ms: None,
-        concurrency: None,
+        ..Default::default()
     }
 }
 

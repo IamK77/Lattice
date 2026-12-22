@@ -64,7 +64,7 @@ fn manifest(name: &str, input: Option<&str>, output: (&str, &str)) -> ComponentM
         tools: Vec::new(),
         prompt: None,
         handle_timeout_ms: None,
-        concurrency: None,
+        ..Default::default()
     }
 }
 

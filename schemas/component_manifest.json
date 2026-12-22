@@ -20,6 +20,17 @@
       "type": "string",
       "description": "Entry: module path or executable path"
     },
+    "bridge": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 4294967295,
+      "description": "The version of the bridge protocol a process component speaks (schemas/bridge/). Absent = 1. A core that does not support it refuses the component before starting it."
+    },
+    "bridgeFeatures": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "Optional parts of the bridge protocol the component uses, by name. The core lists in its first line those it supports as well; the component has to work without the others."
+    },
     "inputs": {
       "type": "array",
       "items": { "$ref": "#/$defs/inputPort" },

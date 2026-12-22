@@ -1288,7 +1288,7 @@ fn background_template() -> StreamTemplate {
         tools: Vec::new(),
         prompt: None,
         handle_timeout_ms: None,
-        concurrency: None,
+        ..Default::default()
     };
     let registry: HashMap<String, ComponentManifest> = [
         (silent_ui::NAME.to_string(), silent_ui::manifest()),
@@ -1495,7 +1495,7 @@ fn stopping_the_daemon_winds_its_streams_down_while_a_client_is_attached() {
                     tools: Vec::new(),
                     prompt: None,
                     handle_timeout_ms: None,
-                    concurrency: None,
+                    ..Default::default()
                 },
             );
             template.factories.insert(
