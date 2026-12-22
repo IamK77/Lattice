@@ -41,7 +41,7 @@ pub mod calc_tools {
             })],
             prompt: None,
             handle_timeout_ms: None,
-            concurrency: None,
+            ..Default::default()
         }
     }
 

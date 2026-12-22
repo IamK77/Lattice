@@ -28,7 +28,7 @@ fn python_tool() -> ComponentManifest {
         tools: Vec::new(),
         prompt: None,
         handle_timeout_ms: Some(10_000),
-        concurrency: None,
+        ..Default::default()
     }
 }
 
@@ -47,7 +47,7 @@ fn driver() -> ComponentManifest {
         tools: Vec::new(),
         prompt: None,
         handle_timeout_ms: None,
-        concurrency: None,
+        ..Default::default()
     }
 }
 

@@ -42,7 +42,7 @@ fn exam_driver(event_types: &[&str]) -> ComponentManifest {
         tools: Vec::new(),
         prompt: None,
         handle_timeout_ms: None,
-        concurrency: None,
+        ..Default::default()
     }
 }
 
@@ -197,6 +197,39 @@ fn reasoning_shape_problems(payload: &Value) -> Vec<String> {
         }
     }
     problems
+}
+
+/// What [`examine_bridge`] has to know besides the manifest. Fields are added
+/// over time, so build it with `..Default::default()`.
+#[derive(Clone, Debug, Default)]
+pub struct BridgeExamOptions {
+    /// Events to deliver, for types that are not the core's own. The first one
+    /// of a type is used.
+    pub samples: Vec<EventDraft>,
+    /// The instance's config, if the component does not start without one
+    pub config: Option<Value>,
+    /// Environment variables the component must not see; see
+    /// [`KernelOptions::child_env_deny`]
+    pub env_deny: Vec<String>,
+}
+
+/// Run a component in a process of its own through the bridge protocol exam
+/// (docs/contracts/06). It has nothing to do with the component's role, so it
+/// comes before the exam for that role.
+///
+/// The component must answer each delivery with one `processed`, also when the
+/// delivery is cancelled; ignore lines and fields it does not know; send only
+/// what the schemas allow and its manifest declares; and exit when told to stop.
+/// Every input port gets one event, and the first port a second one, so a tool
+/// runs twice, with no arguments.
+///
+/// The exam has small valid events of the core's own types. A port that accepts
+/// only other types, and none that the options have a sample of, is left out.
+///
+/// Returns the problems found; an empty list means it passed. A component that
+/// stops answering takes up to its declared deadline, or ten seconds.
+pub fn examine_bridge(manifest: &ComponentManifest, options: &BridgeExamOptions) -> Vec<String> {
+    crate::kernel::host::examine_bridge(manifest, options)
 }
 
 /// Exam for the "tool-provider" profile. The probe uses one of the

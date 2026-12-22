@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Bridge line, core to component: stop working on the current event",
+  "description": "The result is no longer wanted, or the time is up. The component still answers the event with `processed`, soon. One that arrives between two events means nothing. Fields that are not listed here come from a later version and have to be ignored.",
+  "type": "object",
+  "required": [
+    "cancel"
+  ],
+  "properties": {
+    "cancel": {
+      "type": "object"
+    }
+  }
+}

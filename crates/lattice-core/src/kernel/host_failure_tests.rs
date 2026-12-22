@@ -67,7 +67,7 @@ fn manifest(name: &str) -> ComponentManifest {
         tools: vec![],
         prompt: None,
         handle_timeout_ms: None,
-        concurrency: None,
+        ..Default::default()
     }
 }
 

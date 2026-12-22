@@ -67,6 +67,8 @@ fn contracts() {
         prompt: None,
         handle_timeout_ms: None::<u64>,
         concurrency: None::<usize>,
+        bridge: None::<u32>,
+        bridge_features: vec![String::new()],
         ..Default::default()
     };
     let _ = RuntimeKind::Process;
@@ -420,5 +422,14 @@ fn conformance_exams() {
     ];
     let _: fn(&ComponentManifest, Option<Factory>, &str) -> Vec<String> =
         conformance::examine_tool_provider;
+    let options = conformance::BridgeExamOptions {
+        samples: Vec::<EventDraft>::new(),
+        config: None::<Value>,
+        env_deny: Vec::<String>::new(),
+        ..Default::default()
+    };
+    let examine: fn(&ComponentManifest, &conformance::BridgeExamOptions) -> Vec<String> =
+        conformance::examine_bridge;
+    let _ = (examine, options);
     let _: [ExamineAny; 2] = [conformance::examine_policy, conformance::examine_frontend];
 }

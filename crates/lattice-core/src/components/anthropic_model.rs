@@ -47,7 +47,7 @@ pub fn manifest() -> ComponentManifest {
         tools: Vec::new(),
         prompt: Some(crate::components::model_common::INTERRUPTED_FRAGMENT.to_string()),
         handle_timeout_ms: Some(600_000),
-        concurrency: None,
+        ..Default::default()
     }
 }
 

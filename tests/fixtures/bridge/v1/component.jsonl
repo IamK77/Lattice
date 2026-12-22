@@ -1,0 +1,4 @@
+{"notice":{"call":"ev_2_0a1b2c3d","chunk":"hel"}}
+{"emit":{"port":"outcome","type":"core.tool.exec_completed","causes":["ev_2_0a1b2c3d"],"payload":{"call":"c1","status":"ok","result":"hello"}}}
+{"emit":{"port":"note","type":"fixture.decided","causes":["ev_2_0a1b2c3d"],"payload":{"kept":true},"reason":"The text was short","origin":{"stream":"other","event":"ev_9_3d4e5f60"}}}
+{"processed":true}

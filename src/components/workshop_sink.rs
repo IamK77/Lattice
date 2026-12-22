@@ -30,7 +30,7 @@ pub fn manifest() -> ComponentManifest {
         // handler contract, word for word.
         prompt: None,
         handle_timeout_ms: None,
-        concurrency: None,
+        ..Default::default()
     }
 }
 

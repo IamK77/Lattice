@@ -123,6 +123,7 @@ pub fn manifest() -> ComponentManifest {
         // first, and a real session spent 90 seconds on three 30-second
         // commands. Safe here because nothing is kept between deliveries.
         concurrency: Some(8),
+        ..Default::default()
     }
 }
 

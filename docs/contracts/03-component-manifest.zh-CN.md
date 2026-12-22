@@ -11,6 +11,7 @@
 | `name` / `version` | 身份 |
 | `runtime` | 形态：`inproc`（进程内加载）或 `process`（独立进程，任何语言的可执行文件） |
 | `entry` | 入口：模块路径或可执行文件路径 |
+| `bridge` / `bridgeFeatures` | 只用于 `process` 形态（可选）：部件说哪个版本的[跨进程桥](06-process-bridge.zh-CN.md)协议，不写就是 1；用到协议的哪些可选能力。核心不支持这个版本就拒绝装入 |
 | `inputs` / `outputs` | 事件口（见下） |
 | `events` | 本部件自带的信纸类型注册（可选） |
 | `defaultWiring` | 默认接线建议（可选）：由安装器解析为实际接线；经过授权判断与安装检查后才可接入，不是下载即获得执行许可 |

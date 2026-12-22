@@ -47,7 +47,6 @@ pub fn manifest() -> ComponentManifest {
         }),
         prompt: None,
         handle_timeout_ms: None,
-        concurrency: None,
         tools: vec![
             json!({
                 "name":INSPECT,
@@ -74,6 +73,7 @@ pub fn manifest() -> ComponentManifest {
                 "effects":{"reads":["*"],"writes":["*"],"network":["*"],"executes":true,"admits":"reusable-expert-definition","reversible":false}
             }),
         ],
+        ..Default::default()
     };
     manifest.tools.extend(management_tools::declarations());
     manifest

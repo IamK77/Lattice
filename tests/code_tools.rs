@@ -28,7 +28,7 @@ fn kernel(config: Value) -> Kernel {
         tools: vec![],
         prompt: None,
         handle_timeout_ms: None,
-        concurrency: None,
+        ..Default::default()
     };
     let registry: HashMap<_, _> = [
         ("driver".into(), driver),

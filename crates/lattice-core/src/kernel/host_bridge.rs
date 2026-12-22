@@ -10,12 +10,18 @@ use serde_json::{json, Value};
 use tokio_util::sync::CancellationToken;
 
 use super::{Component, Ctx, Delivery, Message};
+use crate::contracts::bridge as protocol;
+use crate::contracts::component::ComponentManifest;
 use crate::contracts::event::{EventDraft, EventEnvelope};
 use crate::kernel::log::EventLog;
 
 #[cfg(all(test, unix))]
 #[path = "host_bridge_tests.rs"]
 mod tests;
+
+#[path = "host_bridge_exam.rs"]
+mod exam;
+pub(crate) use exam::examine_bridge;
 
 /// Kill a child's whole process GROUP, so whatever it spawned goes with
 /// it — a bridge child is given its own group at birth for exactly this.
@@ -55,6 +61,10 @@ pub(super) fn signal_registered_groups(
 pub(super) struct BridgeSeat {
     pub(super) instance: String,
     pub(super) entry: String,
+    /// The protocol version the component speaks
+    pub(super) version: u32,
+    /// The optional parts of it that both sides have
+    pub(super) features: Vec<String>,
     pub(super) config: Option<Value>,
     pub(super) stream: String,
     /// Start the process on the first delivery rather than at build
@@ -63,12 +73,54 @@ pub(super) struct BridgeSeat {
     pub(super) env_deny: Vec<String>,
     /// See [`EventLog::closed`]
     pub(super) ledger_closed: Arc<AtomicBool>,
+    /// Gets every line the component sends, as it is. Only the exam listens.
+    overheard: Option<mpsc::Sender<Value>>,
+}
+
+#[cfg(unix)]
+impl BridgeSeat {
+    pub(super) fn new(
+        instance: &str,
+        manifest: &ComponentManifest,
+        config: Option<Value>,
+        env_deny: &[String],
+        log: &EventLog,
+    ) -> Self {
+        // `lazy` is an ASSEMBLY decision, not the component's: the same
+        // component is worth starting eagerly in one deployment and deferring
+        // in another, and only the assembly knows which.
+        let lazy = config.as_ref().and_then(|c| c["lazy"].as_bool());
+        Self {
+            instance: instance.to_string(),
+            entry: manifest.entry.clone(),
+            version: manifest.bridge.unwrap_or(protocol::DEFAULT_VERSION),
+            features: protocol::shared_features(manifest),
+            config,
+            stream: log.stream().to_string(),
+            lazy: lazy.unwrap_or(false),
+            env_deny: env_deny.to_vec(),
+            ledger_closed: log.closed(),
+            overheard: None,
+        }
+    }
+
+    fn hello(&self) -> Value {
+        json!({"hello": {
+            "v": self.version,
+            "instance": self.instance,
+            "stream": self.stream,
+            "config": self.config,
+            "features": self.features,
+        }})
+    }
 }
 
 /// The cross-process bridge — the process-hosted half of duty #4.
 ///
-/// The child speaks the v1 wire contract (docs/contracts/06): one JSON per
-/// line on stdin/stdout. Kernel → child: `hello` (instance, stream, config),
+/// The child speaks the v1 wire contract (docs/contracts/06, schemas/bridge/):
+/// one JSON per line on stdin/stdout. Changing a line here also means changing
+/// the contract, the schema, the samples in tests/fixtures/bridge/, and the
+/// exam. Kernel → child: `hello` (version, instance, stream, config, features),
 /// `deliver` (port + full envelope), `cancel`, `stop`. Child → kernel: `emit`
 /// (a draft), `notice`, `processed` (one per delivery).
 ///
@@ -83,16 +135,7 @@ pub(super) fn spawn_process_bridge(
     wake: mpsc::Sender<()>,
     groups: Arc<Mutex<HashMap<String, i32>>>,
 ) -> std::io::Result<(mpsc::Sender<Delivery>, JoinHandle<()>)> {
-    use std::io::Write;
-    let BridgeSeat {
-        instance,
-        entry,
-        config,
-        stream,
-        lazy,
-        env_deny,
-        ledger_closed,
-    } = seat;
+    let instance = seat.instance.clone();
     let (mail_tx, mail_rx) = mpsc::channel::<Delivery>();
 
     // The child is either started now, or on the first delivery. Deferring it
@@ -103,13 +146,11 @@ pub(super) fn spawn_process_bridge(
     // can then carry a library it rarely uses without paying for it at every
     // start. Nothing the model sees changes either way, which is the point:
     // the tool list stays byte-stable, so the prompt cache is untouched.
-    let mut live = if lazy {
+    let mut live = if seat.lazy {
         None
     } else {
         // Eager: a child that cannot start should fail the build, loudly, here
-        let started = materialise(
-            &instance, &entry, &config, &stream, &central, &wake, &env_deny,
-        )?;
+        let started = materialise(&seat, &central, &wake)?;
         groups
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -119,13 +160,11 @@ pub(super) fn spawn_process_bridge(
 
     let bridge = std::thread::spawn(move || {
         while let Ok((port, event, token)) = mail_rx.recv() {
-            if ledger_closed.load(Ordering::Acquire) {
+            if seat.ledger_closed.load(Ordering::Acquire) {
                 break;
             }
             if live.is_none() {
-                match materialise(
-                    &instance, &entry, &config, &stream, &central, &wake, &env_deny,
-                ) {
+                match materialise(&seat, &central, &wake) {
                     Ok(started) => {
                         groups
                             .lock()
@@ -146,8 +185,7 @@ pub(super) fn spawn_process_bridge(
                 }
             }
             let child = live.as_mut().expect("materialised above");
-            let deliver = json!({"deliver": {"port": port, "event": event}});
-            if writeln!(child.stdin, "{deliver}").is_err() {
+            if child.say(&deliver_line(&port, &event)).is_err() {
                 let _ = central.send(Message::Crashed {
                     instance: instance.clone(),
                     event_id: event.id.clone(),
@@ -160,7 +198,7 @@ pub(super) fn spawn_process_bridge(
             let mut cancel_sent = false;
             loop {
                 if token.is_cancelled() && !cancel_sent {
-                    let _ = writeln!(child.stdin, "{}", json!({"cancel": {}}));
+                    let _ = child.say(&json!({"cancel": {}}));
                     cancel_sent = true;
                 }
                 // The kernel kills a child it has declared unresponsive, and
@@ -198,11 +236,16 @@ pub(super) fn spawn_process_bridge(
     Ok((mail_tx, bridge))
 }
 
+fn deliver_line(port: &str, event: &EventEnvelope) -> Value {
+    json!({"deliver": {"port": port, "event": event}})
+}
+
 /// A running bridge child: the pipe in, the `processed` acknowledgements out,
 /// and what is needed to end it.
 #[cfg(unix)]
 struct BridgeChild {
-    stdin: std::process::ChildStdin,
+    /// Taken only to stop
+    stdin: Option<std::process::ChildStdin>,
     processed: mpsc::Receiver<()>,
     reader: JoinHandle<()>,
     child: std::process::Child,
@@ -211,6 +254,12 @@ struct BridgeChild {
 
 #[cfg(unix)]
 impl BridgeChild {
+    fn say(&mut self, line: &Value) -> std::io::Result<()> {
+        use std::io::Write;
+        let stdin = self.stdin.as_mut().ok_or(std::io::ErrorKind::BrokenPipe)?;
+        writeln!(stdin, "{line}")
+    }
+
     /// A closed pipe is not proof of process exit. Terminate our still-owned
     /// group, retire its registration, then reap and finish the reader.
     fn reap(mut self, instance: &str, groups: &Mutex<HashMap<String, i32>>) {
@@ -230,8 +279,9 @@ impl BridgeChild {
 
     /// Stop protocol first, signals second, with the existing grace periods.
     fn stop(mut self, instance: &str, groups: &Mutex<HashMap<String, i32>>) {
-        use std::io::Write;
-        let _ = writeln!(self.stdin, "{}", json!({"stop": {}}));
+        let _ = self.say(&json!({"stop": {}}));
+        // A component may also stop at the end of its input.
+        self.stdin = None;
         std::thread::sleep(Duration::from_millis(300));
         unsafe {
             libc::kill(-self.pid, libc::SIGTERM);
@@ -261,19 +311,15 @@ fn send_bridge_hello(
 /// path (at build) and the lazy one (at first delivery).
 #[cfg(unix)]
 fn materialise(
-    instance: &str,
-    entry: &str,
-    config: &Option<Value>,
-    stream: &str,
+    seat: &BridgeSeat,
     central: &mpsc::Sender<Message>,
     wake: &mpsc::Sender<()>,
-    env_deny: &[String],
 ) -> std::io::Result<BridgeChild> {
     use std::io::{BufRead, BufReader};
     use std::os::unix::process::CommandExt;
     use std::process::{Command, Stdio};
 
-    let mut parts = entry.split_whitespace();
+    let mut parts = seat.entry.split_whitespace();
     let program = parts.next().unwrap_or_default().to_string();
     let mut command = Command::new(program);
     command
@@ -281,7 +327,7 @@ fn materialise(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .process_group(0); // its own group: grandchildren die with it
-    for name in env_deny {
+    for name in &seat.env_deny {
         command.env_remove(name);
     }
     let mut child = command.spawn()?;
@@ -289,26 +335,24 @@ fn materialise(
     let mut stdin = child.stdin.take().expect("stdin was piped");
     let stdout = child.stdout.take().expect("stdout was piped");
 
-    let hello = json!({"hello": {
-        "v": 1,
-        "instance": instance,
-        "stream": stream,
-        "config": config,
-    }});
-    send_bridge_hello(&mut child, &mut stdin, &hello)?;
+    send_bridge_hello(&mut child, &mut stdin, &seat.hello())?;
 
     // The reader forwards child lines as they come: spontaneous emissions
     // flow any time (edge adapters), `processed` markers go to the bridge
     let (processed_tx, processed) = mpsc::channel::<()>();
-    let reader_instance = instance.to_string();
+    let reader_instance = seat.instance.clone();
     let reader_central = central.clone();
     let reader_wake = wake.clone();
+    let overheard = seat.overheard.clone();
     let reader = std::thread::spawn(move || {
         for line in BufReader::new(stdout).lines() {
             let Ok(line) = line else { break };
             let Ok(msg) = serde_json::from_str::<Value>(&line) else {
                 continue; // unknown lines are tolerated for forward compat
             };
+            if let Some(overheard) = &overheard {
+                let _ = overheard.send(msg.clone());
+            }
             if msg.get("processed").is_some() {
                 let _ = processed_tx.send(());
             } else if let Some(emit) = msg.get("emit") {
@@ -349,7 +393,7 @@ fn materialise(
     });
 
     Ok(BridgeChild {
-        stdin,
+        stdin: Some(stdin),
         processed,
         reader,
         child,

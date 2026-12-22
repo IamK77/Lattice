@@ -247,6 +247,19 @@ fn component_canon_accepts_a_foreign_minimal_manifest() {
     let typed: ComponentManifest =
         serde_json::from_value(minimal).expect("a canon-valid manifest parses via serde");
     assert_eq!(typed.runtime, lattice::RuntimeKind::Process);
+
+    let protocol = json!({
+        "name": "py-tools", "version": "0.1.0", "runtime": "process",
+        "entry": "python3 tools.py", "bridge": 1, "bridgeFeatures": ["a.feature"]
+    });
+    assert_valid(&canon, &protocol, "a manifest that names its protocol");
+    let typed: ComponentManifest = serde_json::from_value(protocol).unwrap();
+    assert_eq!(typed.bridge, Some(1));
+    assert_valid(
+        &canon,
+        &serde_json::to_value(&typed).unwrap(),
+        "what Rust writes for it",
+    );
 }
 
 #[test]
@@ -260,6 +273,10 @@ fn component_canon_rejects_out_of_contract_shapes() {
     let mut unknown_runtime = good.clone();
     unknown_runtime["runtime"] = json!("wasm");
     assert_rejected(&canon, &unknown_runtime, "an unknown runtime kind");
+
+    let mut version_zero = good.clone();
+    version_zero["bridge"] = json!(0);
+    assert_rejected(&canon, &version_zero, "protocol version 0");
 
     let mut missing_entry = good.clone();
     missing_entry.as_object_mut().unwrap().remove("entry");

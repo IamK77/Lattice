@@ -74,7 +74,7 @@ pub(crate) fn round_trip(
         tools: vec![],
         prompt: None,
         handle_timeout_ms: None,
-        concurrency: None,
+        ..Default::default()
     };
     let name = manifest.name.clone();
     let registry = HashMap::from([(driver.name.clone(), driver), (name.clone(), manifest)]);

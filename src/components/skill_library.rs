@@ -97,7 +97,7 @@ pub fn installer_manifest() -> ComponentManifest {
         })],
         prompt: None,
         handle_timeout_ms: Some(120_000),
-        concurrency: None,
+        ..Default::default()
     }
 }
 
@@ -185,7 +185,7 @@ pub fn consumer_manifest() -> ComponentManifest {
         })],
         prompt: None,
         handle_timeout_ms: Some(120_000),
-        concurrency: None,
+        ..Default::default()
     }
 }
 

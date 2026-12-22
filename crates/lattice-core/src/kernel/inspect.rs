@@ -1,7 +1,8 @@
 use std::collections::{BTreeSet, HashMap};
 
 use crate::contracts::assembly::{parse_endpoint, AssemblyManifest};
-use crate::contracts::component::{ComponentManifest, PortDecl};
+use crate::contracts::bridge;
+use crate::contracts::component::{ComponentManifest, PortDecl, RuntimeKind};
 use crate::contracts::core_events::core_event_decls;
 use crate::contracts::profile::{check_claim, core_profiles};
 
@@ -102,6 +103,16 @@ pub fn inspect_assembly(
                         "declares tools but no wire delivers tool requests to it".to_string(),
                     ));
                 }
+            }
+        }
+    }
+
+    // A process that speaks another protocol must not even be started
+    for component_name in &used_components {
+        let manifest = &registry[*component_name];
+        if manifest.runtime == RuntimeKind::Process {
+            if let Some(problem) = bridge::unsupported(manifest) {
+                issues.push(issue(format!("component {component_name}"), problem));
             }
         }
     }

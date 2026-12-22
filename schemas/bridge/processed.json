@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Bridge line, component to core: done with the current event",
+  "description": "Exactly one for each `deliver`, also for one that was cancelled or needed no work.",
+  "type": "object",
+  "required": [
+    "processed"
+  ],
+  "properties": {
+    "processed": {
+      "const": true
+    }
+  }
+}
