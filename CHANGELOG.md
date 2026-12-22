@@ -44,6 +44,12 @@ release. Published artifacts and their publication dates are recorded in
   the assembly again gives you both wires.
 - Stopping `lattice serve` cancels the turns that are running instead of waiting
   for them to end.
+- The terminal interface says `Compacting` on the activity line while the context
+  is being compacted, by itself or with `/compact`, and Esc stops either. The
+  context panel starts with how full the window is and, once automatic compaction
+  has stopped, with the reason. When a compaction fails, is cancelled or is
+  skipped, one line above the input says so in plain words.
+- Rust API: `view::activity::Outcome` has a new variant, `Stopped`.
 - `Watch` keeps going when it cannot read part of a directory tree and lists the
   paths it does not cover as `unwatched`. Before, the whole watch failed.
 - On macOS, a `Watch` with `recursive: false` on a directory names the directory,
@@ -65,6 +71,13 @@ release. Published artifacts and their publication dates are recorded in
   setup. An incomplete address, a `[redacted]` placeholder, or an unusable
   variable name is refused in the form, instead of being saved as a model that
   never appears or never answers. A trailing slash in the address is dropped.
+- A message that is not sent because the context could not be compacted ends as
+  `Stopped`, with the reason. Before, it ended as `Interrupted`, as if you had
+  pressed Esc. The event behind it, `core.control.interrupted`, says why in a new
+  field, `cause`.
+- The notice that automatic compaction is paused stays in the status bar of a
+  narrow terminal. Before, it was the first thing dropped next to a long model
+  name.
 
 ## [0.1.0]
 
