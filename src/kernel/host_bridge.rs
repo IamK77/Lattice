@@ -48,13 +48,8 @@ pub(super) fn signal_registered_groups(
     }
 }
 
-/// The cross-process bridge — the process-hosted half of duty #4.
-///
-/// The child speaks the v1 wire contract (docs/contracts/06): one JSON per
-/// line on stdin/stdout. Kernel → child: `hello` (instance, stream, config,
-/// capabilities), `deliver` (port + full envelope), `cancel`, `stop`.
-/// Everything a process-form component needs to be started: who it is, what
-/// to run, and the two facts about how this host runs children.
+/// Everything a process-form component needs to be started: who it is, what to
+/// run, and the two facts about how this host runs children.
 #[cfg(unix)]
 pub(super) struct BridgeSeat {
     pub(super) instance: String,
@@ -67,12 +62,18 @@ pub(super) struct BridgeSeat {
     pub(super) env_deny: Vec<String>,
 }
 
-/// Child → kernel: `emit` (a draft), `notice`, `processed` (one per
-/// delivery). The bridge thread plays the same role as an in-process
-/// component thread; the stdout reader forwards spontaneous emissions any
-/// time, so edge adapters can speak unprompted. A vanished child becomes a
-/// recorded crash; a stopped one gets the stop line, then the process group
-/// gets SIGTERM and, after a beat, SIGKILL.
+/// The cross-process bridge — the process-hosted half of duty #4.
+///
+/// The child speaks the v1 wire contract (docs/contracts/06): one JSON per
+/// line on stdin/stdout. Kernel → child: `hello` (instance, stream, config),
+/// `deliver` (port + full envelope), `cancel`, `stop`. Child → kernel: `emit`
+/// (a draft), `notice`, `processed` (one per delivery).
+///
+/// The bridge thread plays the same role as an in-process component thread;
+/// the stdout reader forwards spontaneous emissions any time, so edge adapters
+/// can speak unprompted. A vanished child becomes a recorded crash; a stopped
+/// one gets the stop line, then the process group gets SIGTERM and, after a
+/// beat, SIGKILL.
 pub(super) fn spawn_process_bridge(
     seat: BridgeSeat,
     central: mpsc::Sender<Message>,
@@ -156,11 +157,8 @@ pub(super) fn spawn_process_bridge(
                     cancel_sent = true;
                 }
                 // The kernel kills a child it has declared unresponsive, and
-                // killing closes the pipe — which is what ends this wait. It
-                // had no other exit: a child that ignored `cancel` was
-                // forgotten by the kernel while this thread polled for an
-                // acknowledgement that was never coming, and the process and
-                // its whole group ran on.
+                // killing closes the pipe — which is what ends this wait for a
+                // child that ignores `cancel`.
                 match child.processed.recv_timeout(Duration::from_millis(25)) {
                     Ok(()) => {
                         let _ = central.send(Message::Processed {
@@ -410,13 +408,10 @@ pub fn run_bridge_child(
     // the stdin thread — which is the whole reason stdin has a thread.
     let current: Arc<Mutex<CancellationToken>> = Arc::new(Mutex::new(CancellationToken::new()));
 
-    // stdin on its own thread, and `cancel` is ACTED ON THERE. Merely
-    // forwarding it left the cancellation queued behind the delivery it was
-    // meant to interrupt: the main loop is the only consumer and it was busy
-    // inside `handle`, so the line was read when the work it should have
-    // stopped had already finished, and by then the token it cancelled
-    // belonged to nothing. The bridge's watchman deadline, and a person's
-    // interrupt, both went nowhere.
+    // stdin on its own thread, and `cancel` is ACTED ON THERE. The main loop
+    // is busy inside `handle` while a delivery runs, so a cancellation merely
+    // forwarded to it would be read only after the work it was meant to stop
+    // had finished.
     let (msg_tx, msg_rx) = mpsc::channel::<Value>();
     let cancelling = Arc::clone(&current);
     std::thread::spawn(move || {
