@@ -43,7 +43,7 @@ The public entry point presents Lattice as **an event-sourced, composable AI age
 - Read current files before editing and preserve unrelated changes. Use exact editing operations for structural changes, not unchecked bulk string replacement.
 - Add regression tests for new logic. For critical counterexamples, observe the test fail against the incorrect implementation before verifying the fix. Restore intentional faults with precise edits, never whole-file resets that discard other changes.
 - Run affected, focused tests by default; explain why broader coverage is needed before running a full suite. Do not run multiple Cargo builds concurrently in the same workspace.
-- Common checks are `cargo fmt --all -- --check`, focused `cargo test --no-fail-fast`, and `cargo clippy --workspace --all-targets -- -D warnings`. Without `--workspace`, Cargo covers only the `lattice` package; add `-p lattice-core` for the core. CI also covers Rust and the JavaScript frontend.
+- Common checks are `cargo fmt --all -- --check`, focused `cargo test --no-fail-fast`, and `cargo clippy --workspace --all-targets -- -D warnings`. Without `--workspace`, Cargo covers only the `lattice` package; add `-p lattice-core` for the core. CI also covers Rust and a JavaScript client of the daemon.
 - Synchronize tests through observable causal events, not sleeps that depend on timing. Timeouts should only bound a failed wait.
 - Build scripts must declare `rerun-if-changed` only for paths that actually exist.
 - Distinguish verified results, static inferences, and uncovered behavior. A zero exit code must not hide zero tests executed or skipped acceptance checks.

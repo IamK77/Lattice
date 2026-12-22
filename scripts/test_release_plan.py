@@ -1,5 +1,4 @@
 from copy import deepcopy
-import json
 from pathlib import Path
 import tomllib
 import unittest
@@ -39,7 +38,7 @@ class VersionTests(unittest.TestCase):
 class ManifestTests(unittest.TestCase):
     def test_real_files_change_only_the_version_fields(self):
         root = Path(__file__).resolve().parent.parent
-        names = ["Cargo.toml", "Cargo.lock", "clients/ink/package.json", "clients/ink/package-lock.json", "CHANGELOG.md"]
+        names = ["Cargo.toml", "Cargo.lock", "CHANGELOG.md"]
         files = {name: (root / name).read_text() for name in names}
         original = deepcopy(files)
         updated = prepare_files(files, "2.4.7", [{"sha": "a" * 40, "message": "fix: verify packaging"}])
@@ -53,12 +52,7 @@ class ManifestTests(unittest.TestCase):
                 self.assertIn(package["name"], {"lattice", "lattice-core"})
                 package["version"] = "2.4.7"
         self.assertEqual(tomllib.loads(updated["Cargo.lock"]), lock)
-        package = json.loads(files["clients/ink/package.json"])
-        package["version"] = "2.4.7"
-        self.assertEqual(json.loads(updated["clients/ink/package.json"]), package)
-        frontend_lock = json.loads(files["clients/ink/package-lock.json"])
-        frontend_lock["version"] = frontend_lock["packages"][""]["version"] = "2.4.7"
-        self.assertEqual(json.loads(updated["clients/ink/package-lock.json"]), frontend_lock)
+        self.assertEqual(set(updated), set(names))
 
     def test_package_section_is_not_confused_with_dependency_versions(self):
         manifest = '[workspace.package]\nversion = "1.0.0" # selected\n\n[package]\nname = "app"\nversion.workspace = true\n\n[dependencies.other]\nversion = "1.0.0"\n'

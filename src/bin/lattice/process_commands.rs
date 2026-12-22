@@ -343,7 +343,7 @@ pub(super) fn daemon() -> std::io::Result<()> {
     })?;
     println!("lattice daemon · {title}");
     println!("socket: {}", daemon.socket_path().display());
-    println!("connect a client (clients/ink, or any language); Ctrl-C to stop");
+    println!("connect a client that speaks the daemon protocol; Ctrl-C to stop");
 
     let (tx, rx) = std::sync::mpsc::channel();
     ctrlc::set_handler(move || {

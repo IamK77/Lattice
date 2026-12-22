@@ -24,7 +24,7 @@ Choose one route; the other routes are not prerequisites:
 
 Other system versions and architectures are untested; a native Windows package is currently unavailable. Packages contain the program, attribution, licenses, build records and dependency reports; see [artifact contents](../maintenance/release-artifacts.md). macOS packages currently lack Apple Developer ID signing and notarization.
 
-Install the browser, desktop driver, language servers and Ink client as needed. Configure your model account at first startup.
+Install the browser, desktop driver and language servers as needed. Configure your model account at first startup.
 
 ## Source build available now
 

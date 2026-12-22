@@ -23,7 +23,6 @@ Choose what you want to adjust: connect a model, add project guidance, or config
 - [Project conventions](guides/getting-started.md#5-add-your-project-conventions): guide the agent with your project's rules.
 - [Optional tools](guides/getting-started.md#optional-tools): browser and code-navigation prerequisites.
 - [Desktop setup](guides/desktop.md): optional macOS driver and permissions.
-- [JavaScript/Ink client](../clients/ink/README.md): alternative client startup and controls.
 
 To write your own tools or change how Lattice runs, use Develop and maintain below.
 
@@ -38,7 +37,8 @@ The [development reference map](development/README.md) explains document ownersh
 | Assemble a runtime or migrate a custom assembly | [Assembly configuration (Chinese)](development/assembly-configuration.zh-CN.md) · [Capability migration](development/capability-split-migration.md) |
 | Implement the component interfaces | [Contract reference](contracts/README.md) · [JSON schemas](../schemas/) |
 | Work on the first-run frontend | [Setup implementation and verification](development/setup-development.md) |
-| Implement or test an optional integration | [Ink protocol and tests (Chinese)](../clients/ink/development.zh-CN.md) · [Desktop backend and tests (Chinese)](development/desktop-development.zh-CN.md) |
+| Write a client for the background service | [Daemon protocol (Chinese)](contracts/07-daemon-protocol.zh-CN.md) |
+| Implement or test an optional integration | [Desktop backend and tests (Chinese)](development/desktop-development.zh-CN.md) |
 | Contribute a focused change | [Contributing](../CONTRIBUTING.md) · [Branch and PR workflow](maintenance/workflow.md) |
 | Maintain dependencies, prepare or publish a release | [Maintainers](../MAINTAINERS.md) · [Maintainer handbook](maintenance/maintainer-handbook.md) |
 
@@ -52,6 +52,6 @@ cargo run --locked --example heartbeat
 
 This example uses preset replies to show events passing between components. Connect a real model with [First conversation](guides/getting-started.md); see [setup development notes](development/setup-development.md#developer-checks-without-a-provider) for developer checks.
 
-Browse the directories: [use and configuration](guides/README.md), [development](development/README.md), [contracts](contracts/README.md), [maintenance](maintenance/README.md), and [historical records](records/README.md). Ink documentation stays beside its client.
+Browse the directories: [use and configuration](guides/README.md), [development](development/README.md), [contracts](contracts/README.md), [maintenance](maintenance/README.md), and [historical records](records/README.md).
 
 Deep design documents are mainly Chinese, with their language identified in the English navigation. Filenames use English basenames and `.zh-CN.md` for Chinese documents.

@@ -1,12 +1,12 @@
 //! The cross-language wire contract, anchored to a golden file.
 //!
-//! The daemon protocol has consumers in other languages (clients/ink). Each
-//! side previously verified itself against its own idea of the format — the
-//! blind spot this file closes is DRIFT: a renamed field keeps both suites
-//! green while the real integration breaks. The golden file
-//! `clients/ink/test/golden/wire.jsonl` is the single reference: this test
-//! pins the Rust side to it, `clients/ink/test/golden.test.js` pins the Node
-//! side to the SAME file. Either side drifting reddens its suite.
+//! The daemon protocol has consumers in other languages, described for them in
+//! `docs/contracts/07-daemon-protocol.zh-CN.md`. If each side checks itself
+//! against its own idea of the format, a renamed field keeps both suites green
+//! while the real integration breaks. The golden file
+//! `tests/fixtures/daemon-wire.jsonl` is the single reference: this test pins
+//! the Rust side to it, and `scripts/daemon-client/protocol.test.mjs` pins the
+//! Node client CI uses to the SAME file.
 //!
 //! Regenerate deliberately (then review the diff — the golden is contract):
 //!   cargo test --test wire_contract rewrite_golden -- --ignored
@@ -16,7 +16,7 @@ use lattice::{EventEnvelope, StreamRef};
 use serde_json::{json, Value};
 
 fn golden_path() -> std::path::PathBuf {
-    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("clients/ink/test/golden/wire.jsonl")
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/daemon-wire.jsonl")
 }
 
 fn full_envelope() -> EventEnvelope {
@@ -113,6 +113,15 @@ fn samples() -> Vec<(&'static str, Value)> {
                 stream: "main".into(),
                 attachment: "binding-1".into(),
                 grant: "grant-1".into(),
+            }),
+        ),
+        (
+            "manage-experts",
+            client(&ClientMessage::ManageExperts {
+                stream: "main".into(),
+                request: "request-1".into(),
+                operation: "inspect".into(),
+                arguments: json!({"expert": "builtin:explorer"}),
             }),
         ),
         (
@@ -288,6 +297,24 @@ fn samples() -> Vec<(&'static str, Value)> {
     ]
 }
 
+/// Every message kind the type accepts, read from serde's own refusal: a new
+/// kind asks for a pinned sample without anybody having to keep a list.
+fn kinds<T: serde::de::DeserializeOwned>() -> std::collections::BTreeSet<String> {
+    let Err(refusal) = serde_json::from_value::<T>(json!({"no_such_kind": {}})) else {
+        panic!("an unknown kind was accepted");
+    };
+    let refusal = refusal.to_string();
+    let (_, expected) = refusal
+        .split_once("expected one of ")
+        .expect("serde names the known kinds");
+    expected
+        .split('`')
+        .skip(1)
+        .step_by(2)
+        .map(str::to_string)
+        .collect()
+}
+
 fn golden_lines() -> Vec<(String, Value)> {
     let text = std::fs::read_to_string(golden_path())
         .expect("golden file missing — run the rewrite_golden test and review the diff");
@@ -324,6 +351,22 @@ fn the_wire_format_matches_the_golden_file() {
             "wire drift on {label}: Rust now serializes differently from the pinned contract"
         );
     }
+}
+
+#[test]
+fn every_message_kind_has_a_pinned_sample() {
+    let (mut client, mut server) = (kinds::<ClientMessage>(), kinds::<ServerMessage>());
+    assert!(client.contains("interrupt") && server.contains("quiescent"));
+    for (_, message) in golden_lines() {
+        for kind in message.as_object().unwrap().keys() {
+            client.remove(kind);
+            server.remove(kind);
+        }
+    }
+    assert!(
+        client.is_empty() && server.is_empty(),
+        "no pinned sample for {client:?} {server:?}"
+    );
 }
 
 #[test]

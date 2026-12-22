@@ -1,7 +1,7 @@
-// A strict, small-history scripted-turn probe, not a general frontend.
+// A strict, small-history scripted-turn probe, not a general client.
 // Keep the evidence reducer independent of sockets so false-success cases
 // remain regression tests. This does not verify real provider behavior.
-import { decode } from '../src/protocol.js';
+import { decode } from './protocol.mjs';
 
 export class ReleaseProbe {
   constructor(stream, text, previousInput = null) {

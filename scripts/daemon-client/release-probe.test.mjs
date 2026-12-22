@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { ReleaseProbe } from '../scripts/release-probe.js';
+import { ReleaseProbe } from './release-probe.mjs';
 
 const stream = 'rehearsal';
 const text = 'unique installation input';

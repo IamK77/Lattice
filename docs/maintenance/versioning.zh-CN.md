@@ -1,6 +1,6 @@
 # 版本与变更记录
 
-`Cargo.toml` 是 Rust 产品正式版本号的唯一正本。一次发布中的清单版本、锁文件里的本包版本、标签 `vX.Y.Z`、程序输出、发布说明和安装包名称必须一致。私有前端包的版本在准备发布时同步，但不发布到 npm。
+`Cargo.toml` 是 Rust 产品正式版本号的唯一正本。一次发布中的清单版本、锁文件里的本包版本、标签 `vX.Y.Z`、程序输出、发布说明和安装包名称必须一致。
 
 版本号写在 `[workspace.package]`，两个 crate 都继承它：产品 `lattice`，和 `crates/lattice-core` 里的库 `lattice-core`。它们用同一个标签一起发布。别的项目可以按标签依赖 `lattice-core`：
 

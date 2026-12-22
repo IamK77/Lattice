@@ -13,6 +13,5 @@
 | 了解技能格式和当前宿主兼容缺口 | [技能兼容范围](skill-compatibility.zh-CN.md) |
 | 查找问题原因 | [故障排查](troubleshooting.zh-CN.md) |
 | 配置可选的桌面工具 | [桌面配置](desktop.zh-CN.md) |
-| 使用 JavaScript/Ink 客户端 | [Ink 指南](../../clients/ink/README.zh-CN.md) |
 
 编写工具、改变装配或修改前端，请看[开发参考](../development/README.zh-CN.md)。

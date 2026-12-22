@@ -6,7 +6,7 @@ import tomllib
 
 from release_plan import Version, prepare_files, propose, release_version
 
-FILES = ("Cargo.toml", "Cargo.lock", "clients/ink/package.json", "clients/ink/package-lock.json", "CHANGELOG.md")
+FILES = ("Cargo.toml", "Cargo.lock", "CHANGELOG.md")
 RECORD = ".release-candidate.json"
 BRANCHES = {"main": "release/next"}
 BRANCH = BRANCHES["main"]

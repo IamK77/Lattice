@@ -96,7 +96,6 @@ After your first conversation, prepare these tools as your tasks call for them:
 - **Browser:** install Chrome/Chromium. `LATTICE_BROWSER` selects the browser executable.
 - **Code navigation:** install your language's language server so Lattice can find definitions and references. The tool reports what is missing when needed.
 - **Desktop:** on macOS, follow [desktop setup](desktop.md) to install the driver and grant system permissions.
-- **Alternative client:** try [JavaScript/Ink](../../clients/ink/README.md).
 
 ## Data and permissions
 

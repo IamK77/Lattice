@@ -1,22 +1,22 @@
 // Cross-language smoke: this Node client connects to a REAL Rust daemon over
-// the Unix socket and drives one full turn. Not part of `npm test` (it needs a
-// running daemon); invoked by the repo's integration check with a socket path.
+// the Unix socket and drives one full turn. It needs a running daemon, so CI
+// runs it with a socket path, apart from the tests beside it.
 //
-//   node scripts/xlang-smoke.js [--send-after-idle] /path/to/daemon.sock
+//   node scripts/daemon-client/smoke.mjs [--send-after-idle] /path/to/daemon.sock
 //
-// It succeeds only on the turn its own input started (see xlang-turn.js).
+// It succeeds only on the turn its own input started (see turn.mjs).
 // --send-after-idle holds the input back until the daemon has gone idle once
 // after attaching, so the registration-settles-first ordering is exercised on
 // every run instead of only when the race happens to go that way.
 
-import { Connection } from '../src/connection.js';
-import { XlangTurn } from './xlang-turn.js';
+import { Connection } from './connection.mjs';
+import { XlangTurn } from './turn.mjs';
 
 const args = process.argv.slice(2);
 const sendAfterIdle = args[0] === '--send-after-idle';
 if (sendAfterIdle) args.shift();
 if (args.length !== 1 || !args[0] || args[0].startsWith('-')) {
-  console.error('usage: node xlang-smoke.js [--send-after-idle] <socket>');
+  console.error('usage: node smoke.mjs [--send-after-idle] <socket>');
   process.exit(2);
 }
 const [socketPath] = args;

@@ -11,7 +11,7 @@ Use this route when changing Lattice, implementing a component or maintaining a 
 | What is this system? | [Architecture overview (Chinese)](architecture-overview.zh-CN.md): the short mental model. |
 | Why are its boundaries shaped this way? | [Architecture decisions (Chinese)](architecture-decisions.zh-CN.md): mechanisms and reasons. |
 | What must contributors preserve? | [Contributor rules](../../CLAUDE.md), in English; [Contributing](../../CONTRIBUTING.md) and [workflow](../maintenance/workflow.md) describe the contribution path. |
-| What data and behavior must components agree on? | [Contract reference](../contracts/README.md): six human-readable notes, corresponding schemas and current implementation locations. |
+| What data and behavior must components agree on? | [Contract reference](../contracts/README.md): seven human-readable notes, corresponding schemas and current implementation locations. |
 | How is the chat product assembled? | [Assembly configuration (Chinese)](assembly-configuration.zh-CN.md) and [capability migration](capability-split-migration.md): product baseline, runtime positions and installation additions, not extra kernel concepts. |
 | How do I maintain and publish it? | [Maintainer entry](../../MAINTAINERS.md) and [handbook](../maintenance/maintainer-handbook.md): ownership, checks, dependency and release procedures. |
 
@@ -20,7 +20,7 @@ Contract meaning, machine-readable shape, current source and observed test evide
 ## Current implementation references
 
 - **Components:** [examples](../../examples/), [tool-building walkthrough (Chinese)](tool-building-walkthrough.zh-CN.md) and the [process bridge (Chinese)](../contracts/06-process-bridge.zh-CN.md). External components are not restricted to Rust. Read each example's purpose; test probes and scripted demonstrations are not necessarily ordinary installation recipes or side-effect-free programs.
-- **Frontend and integrations:** [setup implementation](setup-development.md), [Ink protocol/tests (Chinese)](../../clients/ink/development.zh-CN.md) and [Desktop backend/tests (Chinese)](desktop-development.zh-CN.md). Their user guides remain separate.
+- **Frontend and integrations:** [setup implementation](setup-development.md), the [daemon protocol (Chinese)](../contracts/07-daemon-protocol.zh-CN.md) for other clients, and [Desktop backend/tests (Chinese)](desktop-development.zh-CN.md). User guides remain separate.
 - **Authorization:** [operation and interface permissions (Chinese)](design-action-authorization.zh-CN.md), distinct from installation trust and operating-system isolation.
 - **Experts:** [definition, activation and execution snapshots (Chinese)](design-expert-execution.zh-CN.md). This is a current implementation reference, not an unimplemented proposal merely because its filename starts with `design`.
 
@@ -31,7 +31,7 @@ Read each record's scope before using it as evidence:
 | Record | What it establishes / does not establish |
 | --- | --- |
 | [Expert snapshot probe (Chinese)](../records/design-expert-snapshot-prototype.zh-CN.md) | A historical test-only architecture experiment. Its then-missing production work is not today's capability list. |
-| [Expert management experience (Chinese)](../records/expert-management-prototype.zh-CN.md) | First-version operation and acceptance notes. Issue #45 records human acceptance and delivery on 2026-09-30 (UTC); it does not accept later changes or equivalent Ink forms. |
+| [Expert management experience (Chinese)](../records/expert-management-prototype.zh-CN.md) | First-version operation and acceptance notes. Issue #45 records human acceptance and delivery on 2026-09-30 (UTC); it does not accept later changes. |
 | [Signed-preview acceptance](../records/signed-preview-acceptance.md) | Verification of specifically named source, runs and signed bytes, with negative cases. It is not approval to publish, a current-candidate status page, or an installation/upgrade/provider acceptance result. |
 
 Keep historical experiments and their counterexamples; label their stage and link their successors rather than rewriting the past as current functionality. Conversely, do not classify every design document as obsolete.

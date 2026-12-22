@@ -2,9 +2,7 @@
 
 `Cargo.toml` is the sole authority for the Rust product version. A release must
 use the same version in the package manifest, lockfile package entry, tag
-(`vX.Y.Z`), executable output, release notes, and artifact names. Private frontend
-package metadata is synchronized when preparing a release; it is not published
-to npm.
+(`vX.Y.Z`), executable output, release notes, and artifact names.
 
 The version lives in `[workspace.package]`, and both crates inherit it:
 `lattice`, the product, and `lattice-core`, the library under

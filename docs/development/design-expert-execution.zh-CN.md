@@ -56,7 +56,7 @@
 
 自定义完整装配不会自动获得这些接线；需显式配置定义服务与预检链。默认工具链现在是 `loop.run → expert-review.review → trust.review`，插入额外关卡时必须移除被替代的直连，不能保留旁路。
 
-终端管理面板已接入同一条管理与授权链，支持编辑、复制和受控删除，操作路径及当次验收见[专家管理体验](../records/expert-management-prototype.zh-CN.md)。脚本测试不代替人工体验验收；Ink 尚无同等管理表单。
+终端管理面板已接入同一条管理与授权链，支持编辑、复制和受控删除，操作路径及当次验收见[专家管理体验](../records/expert-management-prototype.zh-CN.md)。脚本测试不代替人工体验验收。
 
 ## 提交、冲突与恢复
 

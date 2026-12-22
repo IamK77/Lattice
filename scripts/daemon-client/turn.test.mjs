@@ -6,7 +6,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { XlangTurn } from '../scripts/xlang-turn.js';
+import { XlangTurn } from './turn.mjs';
 
 const stream = 'main';
 const text = 'hi from node';
@@ -125,10 +125,10 @@ test('xlang turn: malformed, foreign, duplicated or unexpected outcomes fail', (
 // The whole script against a socket that plays the #149 interleaving: the
 // registration's idle notice is written in the same chunk as `attached`, so
 // it always reaches the client before the input could have been processed.
-// XLANG_SMOKE_SCRIPT points this at another copy (e.g. the pre-fix script)
-// to show the old behaviour fails here.
-const script = process.env.XLANG_SMOKE_SCRIPT ??
-  fileURLToPath(new URL('../scripts/xlang-smoke.js', import.meta.url));
+// SMOKE_SCRIPT points this at another copy (e.g. the pre-fix script) to show
+// the old behaviour fails here.
+const script = process.env.SMOKE_SCRIPT ??
+  fileURLToPath(new URL('./smoke.mjs', import.meta.url));
 
 async function smokeAgainst(onSendText, { args = [] } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lx-'));

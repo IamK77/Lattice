@@ -28,11 +28,10 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --test bridge --no-fail-fast
 ```
 
-Replace `bridge` with the affected test target. The complete Rust suite is `cargo test --workspace --no-fail-fast`. Some tests start Python 3 subprocesses. Frontend checks run from `clients/ink` with Node.js (CI uses Node 22):
+Replace `bridge` with the affected test target. The complete Rust suite is `cargo test --workspace --no-fail-fast`. Some tests start Python 3 subprocesses. The scripts that check the daemon from another language need Node.js (CI uses Node 22) and no packages:
 
 ```sh
-npm ci
-node --test
+node --test scripts/daemon-client/*.test.mjs
 ```
 
 Real model endpoints, browser integrations, and desktop permissions require separate explicit verification. A skipped check is not a passing check.
@@ -43,7 +42,7 @@ Components communicate through serializable data. Rust is the implementation lan
 
 Each call has one outcome. An interruption is an unknown-effect ending, not proof of failure or permission to retry. Reuse the common settlement rules rather than adding a consumer-specific definition. Do not describe self-declared tool permissions or process isolation as a sandbox, and do not hide read errors by treating them as missing data.
 
-The [contributor rules](CLAUDE.md) are in English. The [overview](docs/development/architecture-overview.zh-CN.md), [design decisions](docs/development/architecture-decisions.zh-CN.md), and six detailed [contract notes](docs/contracts/) are in Chinese; machine-readable interfaces are in [schemas](schemas/). The [development reference map](docs/development/README.md) distinguishes normative contracts, current implementation references, historical probes and point-in-time acceptance records.
+The [contributor rules](CLAUDE.md) are in English. The [overview](docs/development/architecture-overview.zh-CN.md), [design decisions](docs/development/architecture-decisions.zh-CN.md), and seven detailed [contract notes](docs/contracts/) are in Chinese; machine-readable interfaces are in [schemas](schemas/). The [development reference map](docs/development/README.md) distinguishes normative contracts, current implementation references, historical probes and point-in-time acceptance records.
 
 ## Branches and pull requests
 

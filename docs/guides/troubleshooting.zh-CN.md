@@ -10,7 +10,7 @@
 
 程序无法启动时，记录系统版本、处理器架构和完整错误，对照[实测平台表](installation.zh-CN.md)。缺少动态库或符号时，查看包内的 `SYSTEM-DEPENDENCIES.txt`。旧系统可能需要换用表中已测试的环境，或从源码构建。下载包被系统拦截时，先按安装页验证来源，再根据具体报错处理。
 
-Linux 源码构建需要 OpenSSL 开发头文件与 `pkg-config`；请安装开发包。浏览器、桌面驱动、语言服务和 Ink 客户端的准备步骤见[第一次对话](getting-started.zh-CN.md#可选工具)。
+Linux 源码构建需要 OpenSSL 开发头文件与 `pkg-config`；请安装开发包。浏览器、桌面驱动和语言服务的准备步骤见[第一次对话](getting-started.zh-CN.md#可选工具)。
 
 ## 没有可用模型，或连到了意外的提供方
 
@@ -72,7 +72,7 @@ LATTICE_THINKING= "$LATTICE_BIN"
 - **代码导航：** 按提示安装对应语言的语言服务。
 - **浏览器：** 检查是否已安装 Chrome/Chromium。
 - **桌面操作：** 按[桌面配置](desktop.zh-CN.md)检查外部驱动和 macOS 权限。
-- **Ink 客户端：** 按[客户端说明](../../clients/ink/README.zh-CN.md)检查后台服务是否运行，以及两端连接路径是否一致。
+- **后台服务的客户端：** 检查 `lattice serve` 是否在运行，以及两端的 `LATTICE_SOCKET` 是否一致。
 
 自行定制过运行时的话，再检查完整装配与后来安装的扩展。`assembly.json` 通常记录的是后加的扩展，完整配置另见[装配配置](../development/assembly-configuration.zh-CN.md)。导出的配置可能含有密钥和提示词，分享前检查内容。
 
