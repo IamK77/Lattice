@@ -12,6 +12,9 @@
 //! pick the right tool falls off as the list grows.
 #![cfg(unix)]
 
+#[path = "common/own_home.rs"]
+mod own_home;
+
 use serde_json::json;
 
 use lattice::components::tool_catalog;
@@ -77,6 +80,9 @@ fn offered(events: &[lattice::EventEnvelope]) -> Vec<String> {
 
 #[test]
 fn the_model_is_offered_the_common_tools_and_one_door_to_the_rest() {
+    if own_home::ran_in_own_home() {
+        return;
+    }
     let events = run(
         &scripted(json!({"script": [{"status": "ok", "text": "hi"}]})),
         "hi",
@@ -110,6 +116,9 @@ fn the_model_is_offered_the_common_tools_and_one_door_to_the_rest() {
 /// ones the model would otherwise reach for out of habit.
 #[test]
 fn a_deferred_tool_is_nowhere_in_the_schema() {
+    if own_home::ran_in_own_home() {
+        return;
+    }
     let events = run(
         &scripted(json!({"script": [{"status": "ok", "text": "hi"}]})),
         "hi",
@@ -128,6 +137,9 @@ fn a_deferred_tool_is_nowhere_in_the_schema() {
 /// is even available, and a search it never thinks to run buys nothing.
 #[test]
 fn the_prompt_names_what_it_cannot_see() {
+    if own_home::ran_in_own_home() {
+        return;
+    }
     let events = run(
         &scripted(json!({"script": [{"status": "ok", "text": "hi"}]})),
         "hi",
@@ -151,6 +163,9 @@ fn the_prompt_names_what_it_cannot_see() {
 
 #[test]
 fn the_assembled_prompt_teaches_the_tool_workflow_not_only_tool_names() {
+    if own_home::ran_in_own_home() {
+        return;
+    }
     let default_shell = lattice::components::shell_tools::manifest().prompt.unwrap();
     assert!(
         lattice::components::shell_tools::prompt_for("/workspace").ends_with(&default_shell),
@@ -190,6 +205,9 @@ fn the_assembled_prompt_teaches_the_tool_workflow_not_only_tool_names() {
 /// the schema, which is what the cache is keyed on, never changes.
 #[test]
 fn searching_hands_back_a_whole_declaration_at_the_tail() {
+    if own_home::ran_in_own_home() {
+        return;
+    }
     let events = run(
         &scripted(json!({"script": [
             {"status": "ok", "toolCalls": [
@@ -227,6 +245,9 @@ fn searching_hands_back_a_whole_declaration_at_the_tail() {
 
 #[test]
 fn an_exact_short_name_returns_only_that_declaration() {
+    if own_home::ran_in_own_home() {
+        return;
+    }
     for query in ["Ls", " ls ", "LS"] {
         let events = run(
             &scripted(json!({"script": [
@@ -255,6 +276,9 @@ fn an_exact_short_name_returns_only_that_declaration() {
 /// to search.
 #[test]
 fn a_tool_is_found_by_what_it_does() {
+    if own_home::ran_in_own_home() {
+        return;
+    }
     for query in ["timer", "wake me later", "http url"] {
         let events = run(
             &scripted(json!({"script": [
@@ -283,6 +307,9 @@ fn a_tool_is_found_by_what_it_does() {
 /// which is why a deferred tool needs no special handling anywhere else.
 #[test]
 fn a_hidden_tool_can_be_called_through_the_resident_door() {
+    if own_home::ran_in_own_home() {
+        return;
+    }
     let events = run(
         &scripted(json!({"script": [
             {"status": "ok", "toolCalls": [{

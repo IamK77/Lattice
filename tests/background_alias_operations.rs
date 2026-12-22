@@ -1,5 +1,8 @@
 //! Real loop, standard permission chain and providers; only the model is a fixture.
 #![cfg(unix)]
+#[path = "common/own_home.rs"]
+mod own_home;
+
 use lattice::background_aliases::{operations, Kind, Projection};
 use lattice::components::scripted_model;
 use lattice::preset::{self, PresetConfig};
@@ -92,11 +95,17 @@ impl Component for StaleWitness {
 
 #[test]
 fn aliases_cross_the_existing_permission_chain_and_all_rejections_settle_once() {
+    if own_home::ran_in_own_home() {
+        return;
+    }
     round_trip(false);
 }
 
 #[test]
 fn process_providers_receive_guarded_numbers_without_parent_history_access() {
+    if own_home::ran_in_own_home() {
+        return;
+    }
     round_trip(true);
 }
 

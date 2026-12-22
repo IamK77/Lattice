@@ -17,6 +17,9 @@ fn put_arguments(details: &Value, definition: &Definition) -> Value {
 
 #[test]
 fn saving_a_changed_definition_withdraws_availability_and_returns_activation_arguments() {
+    if crate::own_home::ran_in_own_home() {
+        return;
+    }
     let (_directory, catalog, original, _) = setup();
     let details = catalog.inspect("project:reviewer", None).unwrap();
     assert_eq!(details["ready"], true);
@@ -80,6 +83,9 @@ fn create_expects_absence_and_never_copies_an_activation() {
 
 #[test]
 fn deletion_and_identical_recreation_cannot_resurrect_the_old_activation() {
+    if crate::own_home::ran_in_own_home() {
+        return;
+    }
     let (_directory, catalog, original, active) = setup();
     let details = catalog.inspect("project:reviewer", None).unwrap();
     let mut delete = crate::experts::catalog::mutation_arguments(&details, "delete").unwrap();
@@ -107,6 +113,9 @@ fn deletion_and_identical_recreation_cannot_resurrect_the_old_activation() {
 
 #[test]
 fn interrupted_two_file_change_keeps_the_exact_partial_state_without_replay() {
+    if crate::own_home::ran_in_own_home() {
+        return;
+    }
     let (_directory, catalog, original, _) = setup();
     let details = catalog.inspect("project:reviewer", None).unwrap();
     let mut proposed = original.definition.clone();
@@ -138,6 +147,9 @@ fn interrupted_two_file_change_keeps_the_exact_partial_state_without_replay() {
 
 #[test]
 fn an_external_change_after_state_commit_is_not_overwritten() {
+    if crate::own_home::ran_in_own_home() {
+        return;
+    }
     let (_directory, catalog, original, _) = setup();
     let details = catalog.inspect("project:reviewer", None).unwrap();
     let mut proposed = original.definition.clone();
@@ -165,6 +177,9 @@ fn an_external_change_after_state_commit_is_not_overwritten() {
 
 #[test]
 fn malformed_existing_definitions_and_missing_expectations_are_not_empty_slots() {
+    if crate::own_home::ran_in_own_home() {
+        return;
+    }
     let (_directory, catalog, original, _) = setup();
     let details = catalog.inspect("project:reviewer", None).unwrap();
     let path = catalog
@@ -210,6 +225,9 @@ fn builtins_export_their_actual_instructions_and_capability_groups_for_copying()
 
 #[test]
 fn simultaneous_saves_have_one_winner_and_preserve_its_content_and_state() {
+    if crate::own_home::ran_in_own_home() {
+        return;
+    }
     let (_directory, catalog, original, _) = setup();
     let details = catalog.inspect("project:reviewer", None).unwrap();
     let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));

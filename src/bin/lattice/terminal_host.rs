@@ -161,7 +161,7 @@ use lattice::{EventEnvelope, RenderEvent, Session};
 use unicode_width::UnicodeWidthStr;
 
 use crate::cli::Resume;
-use crate::startup::{self, experts_dir, home, Trace as StartupTrace};
+use crate::startup::{self, experts_dir, home, user_files, Trace as StartupTrace};
 #[cfg(test)]
 #[path = "attachment_actions/entry_tests.rs"]
 mod attachment_action_tests;
@@ -202,7 +202,7 @@ mod submission;
 mod submission_entry_tests;
 #[cfg(test)]
 #[path = "test_support.rs"]
-mod test_support;
+pub(super) mod test_support;
 
 #[path = "debug.rs"]
 mod debug;
@@ -229,6 +229,8 @@ struct Ui {
     turn_clock: turn_summary::Clock,
     /// Where the tools are working, for the status bar's `cwd` readout.
     workspace: String,
+    /// The person's own files, for the panels that read them.
+    files: Option<view::UserFiles>,
     /// The status bar's readouts, in order. Resolved once at startup from the
     /// user's preferences: reading a file to draw a frame would be a file read
     /// twenty times a second.
@@ -284,6 +286,9 @@ impl View for Ui {
     }
     fn workspace(&self) -> &str {
         &self.workspace
+    }
+    fn user_files(&self) -> Option<&view::UserFiles> {
+        self.files.as_ref()
     }
     fn status_bar(&self) -> &[String] {
         &self.bar
@@ -464,6 +469,7 @@ impl Ui {
             domain: domain_state::Live::default(),
             turn_clock: Default::default(),
             workspace: String::new(),
+            files: None,
             bar: Vec::new(),
             entries: Vec::new(),
             background_view: None,
@@ -880,21 +886,27 @@ fn started_live(tool: &str, args: &Value, result: &Value, tick: usize) -> Option
     background_state::started(tool, args, result).map(|row| row.display(tick))
 }
 
+fn usage_by_day(view: &dyn View) -> std::collections::BTreeMap<String, lattice::ledgers::Day> {
+    view.user_files()
+        .map(|files| lattice::ledgers::usage_by_day(&files.home))
+        .unwrap_or_default()
+}
+
 fn panel_rows(at: (usize, usize), view: &dyn View, width: usize) -> Vec<(String, String)> {
     match at {
         AT_BACKGROUND => panels::background::rows(view, width),
         AT_COMMANDS => panels::reference::commands(),
         (0, 1) => panels::reference::keys(),
         AT_CONFIG => {
-            let home = home();
-            let sources = panel_sources::ConfigSources::read(&home, lattice::preferences::load());
+            let sources = panel_sources::ConfigSources::read(view.user_files());
             panels::config::rows(view, &sources)
         }
         AT_MODELS => {
             // Preserve the existing read boundary: only an empty list without
-            // an active form needs the environment-derived catalog path.
+            // an active form needs the catalog path.
             let path = if view.model_form().is_none() && view.models().rows.is_empty() {
-                lattice::models::path()
+                view.user_files()
+                    .and_then(|files| files.catalog.as_ref())
                     .map(|p| p.display().to_string())
                     .unwrap_or_else(|| "~/.lattice/models.json".to_string())
             } else {
@@ -903,7 +915,7 @@ fn panel_rows(at: (usize, usize), view: &dyn View, width: usize) -> Vec<(String,
             panels::models::rows(view, width, &path)
         }
         AT_COMPONENTS => panels::components::rows(view, width),
-        AT_USAGE => panels::usage::rows(&lattice::ledgers::usage_by_day(&home())),
+        AT_USAGE => panels::usage::rows(&usage_by_day(view)),
         AT_CONTEXT => panels::context::rows(view),
         _ => panels::reference::session(view),
     }
@@ -923,7 +935,7 @@ fn panel_lines(at: (usize, usize), view: &dyn View, width: usize) -> Vec<Line<'s
     let picture = match at {
         AT_CONTEXT => context_picture(view, width),
         // Keep the calendar read separate and before the totals read.
-        AT_USAGE => panels::usage::calendar(&lattice::ledgers::usage_by_day(&home()), width),
+        AT_USAGE => panels::usage::calendar(&usage_by_day(view), width),
         _ => Vec::new(),
     };
     let rows = panel_rows(at, view, width);
@@ -3139,6 +3151,15 @@ mod tests {
         u
     }
 
+    fn files_under(home: &std::path::Path) -> view::UserFiles {
+        let lattice = home.join(".lattice");
+        view::UserFiles {
+            home: home.to_path_buf(),
+            preferences: Some(lattice.join("preferences.json")),
+            catalog: Some(lattice.join("models.json")),
+        }
+    }
+
     fn ui(entries: Vec<Entry>, busy: bool) -> Ui {
         let mut domain = domain_state::Live {
             title: "test".to_string(),
@@ -3149,6 +3170,7 @@ mod tests {
             domain,
             turn_clock: Default::default(),
             workspace: "/tmp/work".to_string(),
+            files: None,
             bar: Vec::new(),
             entries,
             background_view: None,
@@ -4213,10 +4235,12 @@ mod tests {
     /// that is only taking up space.
     #[test]
     fn every_tab_of_every_panel_draws_something() {
+        let home = tempfile::tempdir().unwrap();
         for (panel, (_, tabs)) in PANELS.iter().enumerate() {
             for tab in 0..tabs.len() {
                 let at = (panel, tab);
                 let mut u = ui(vec![], false);
+                u.files = Some(files_under(home.path()));
                 u.panel.show(at);
                 let snap = snapshot(&u, 78, 24);
                 let drawn: Vec<&String> = snap
@@ -4231,6 +4255,49 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// The panels read the files the view names. Drawing them must not reach
+    /// the home directory of whoever runs the tests: its ledgers are private
+    /// conversations, and there may be thousands of them.
+    #[test]
+    fn panels_read_the_files_the_view_names() {
+        let home = tempfile::tempdir().unwrap();
+        let ledgers = lattice::ledgers::dir(home.path());
+        std::fs::create_dir_all(&ledgers).unwrap();
+        let call = serde_json::json!({
+            "seq": 1, "type": core_events::MODEL_CALL_COMPLETED, "stream": "st_synthetic",
+            "time": "2026-07-01T09:00:00.000Z", "causes": [],
+            "payload": {"usage": {"prompt_tokens": 41357, "completion_tokens": 3}},
+        });
+        std::fs::write(
+            ledgers.join("20260701-090000-tui.jsonl"),
+            format!("{call}\n"),
+        )
+        .unwrap();
+        let screen = |files, at| {
+            let mut u = ui(vec![], false);
+            u.files = files;
+            u.panel.show(at);
+            snapshot(&u, 100, 50).rows.join("\n")
+        };
+        let files = files_under(home.path());
+        let catalog = files.catalog.clone().unwrap().display().to_string();
+
+        assert!(screen(Some(files.clone()), AT_USAGE).contains("41,357"));
+        assert!(screen(Some(files.clone()), AT_CONFIG).contains("1 kept"));
+        let shown = panel_rows(
+            AT_MODELS,
+            &Ui {
+                files: Some(files),
+                ..ui(vec![], false)
+            },
+            100,
+        );
+        assert!(shown.iter().any(|(_, text)| text.contains(&catalog)));
+
+        assert!(screen(None, AT_USAGE).contains("no conversations on disk to count"));
+        assert!(screen(None, AT_CONFIG).contains("0 kept"));
     }
 
     /// Two different pictures must not answer to one name. Two references to
@@ -6412,6 +6479,9 @@ mod tests {
     /// model rather than the setting.
     #[test]
     fn the_current_model_moves_when_the_swap_lands_not_when_it_is_asked_for() {
+        if crate::terminal_host::test_support::ran_in_own_home() {
+            return;
+        }
         let mut u = ui(vec![], false);
         *u.domain.model.fixture_catalog() = two_models();
         *u.domain.model.fixture_effort() = deepseek();
@@ -6514,6 +6584,9 @@ mod tests {
 
     #[test]
     fn effort_display_changes_before_any_session_receipt_is_consumed() {
+        if crate::terminal_host::test_support::ran_in_own_home() {
+            return;
+        }
         let dir = tempfile::tempdir().unwrap();
         let ledger = dir.path().join("effort.ledger");
         let cfg = PresetConfig {

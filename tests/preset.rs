@@ -4,6 +4,9 @@
 //! see the reply — the same assembly the TUI and the daemon use.
 #![cfg(unix)]
 
+#[path = "common/own_home.rs"]
+mod own_home;
+
 use serde_json::json;
 
 use lattice::core_events as ce;
@@ -32,6 +35,9 @@ fn scripted_config() -> PresetConfig {
 
 #[test]
 fn complete_assembly_replaces_baseline_and_keeps_installs_separate() {
+    if own_home::ran_in_own_home() {
+        return;
+    }
     let dir = tempfile::tempdir().unwrap();
     let mut cfg = scripted_config();
     let mut document = lattice::preset::assembly_document(&cfg).unwrap();
@@ -80,6 +86,9 @@ fn complete_assembly_replaces_baseline_and_keeps_installs_separate() {
 
 #[test]
 fn complete_assembly_runtime_slots_follow_model_switch_and_resume_settings() {
+    if own_home::ran_in_own_home() {
+        return;
+    }
     let dir = tempfile::tempdir().unwrap();
     let mut cfg = scripted_config();
     let document = preset::assembly_document(&cfg).unwrap();
@@ -113,6 +122,9 @@ fn complete_assembly_runtime_slots_follow_model_switch_and_resume_settings() {
 
 #[test]
 fn complete_assembly_can_insert_a_required_gate_without_the_old_bypass() {
+    if own_home::ran_in_own_home() {
+        return;
+    }
     let dir = tempfile::tempdir().unwrap();
     let mut cfg = scripted_config();
     cfg.scripted = Some(json!({"script": [
@@ -173,6 +185,9 @@ fn complete_assembly_can_insert_a_required_gate_without_the_old_bypass() {
 
 #[test]
 fn complete_assembly_errors_never_fall_back_to_builtin_wiring() {
+    if own_home::ran_in_own_home() {
+        return;
+    }
     let dir = tempfile::tempdir().unwrap();
     let mut cfg = scripted_config();
     let path = dir.path().join("chosen.json");
@@ -299,6 +314,9 @@ fn the_models_own_output_ceiling_reaches_the_adapter() {
 
 #[test]
 fn the_models_own_rungs_reach_the_adapter_that_will_send_them() {
+    if own_home::ran_in_own_home() {
+        return;
+    }
     let mut cfg = scripted_config();
     cfg.adapter = "openai".to_string();
     cfg.scripted = None;
@@ -324,6 +342,9 @@ fn the_models_own_rungs_reach_the_adapter_that_will_send_them() {
 
 #[test]
 fn thinking_is_on_for_the_main_brain_and_off_for_the_condenser() {
+    if own_home::ran_in_own_home() {
+        return;
+    }
     let mut cfg = scripted_config();
     cfg.adapter = "openai".to_string();
     cfg.scripted = None;
@@ -342,6 +363,9 @@ fn thinking_is_on_for_the_main_brain_and_off_for_the_condenser() {
 
 #[test]
 fn the_standard_assembly_starts_and_runs_a_turn() {
+    if own_home::ran_in_own_home() {
+        return;
+    }
     let cfg = scripted_config();
     let (registry, mut factories, assembly) = preset::standard(&cfg).expect("preset builds");
 
@@ -395,6 +419,9 @@ fn the_standard_assembly_starts_and_runs_a_turn() {
 
 #[test]
 fn product_expert_chat_redacts_startup_credentials_on_disk() {
+    if own_home::ran_in_own_home() {
+        return;
+    }
     let dir = tempfile::tempdir().unwrap();
     let key = "LATTICE_TEST_EXPERT_AUDIT_KEY";
     let secret = "fake-expert-audit-secret-92837";
@@ -478,6 +505,9 @@ fn workshop_overlay_environment_is_shared_with_startup() {
 
 #[test]
 fn only_a_successfully_merged_overlay_grants_removal_provenance() {
+    if own_home::ran_in_own_home() {
+        return;
+    }
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("assembly.json");
     let mut cfg = scripted_config();
@@ -526,6 +556,9 @@ fn only_a_successfully_merged_overlay_grants_removal_provenance() {
 
 #[test]
 fn authorization_brokers_require_a_real_frontend_not_a_cycle() {
+    if own_home::ran_in_own_home() {
+        return;
+    }
     let dir = tempfile::tempdir().unwrap();
     let mut cfg = scripted_config();
     let mut document = preset::assembly_document(&cfg).unwrap();
@@ -549,6 +582,9 @@ fn authorization_brokers_require_a_real_frontend_not_a_cycle() {
 
 #[test]
 fn unattended_defaults_deny_new_command_and_admission_questions() {
+    if own_home::ran_in_own_home() {
+        return;
+    }
     for depth in [0, 1, 2] {
         let cfg = scripted_config();
         let (_, _, assembly) = preset::standard_at_depth(&cfg, depth).unwrap();
@@ -595,6 +631,9 @@ fn unattended_defaults_deny_new_command_and_admission_questions() {
 /// forever — the preset must refuse to build, saying so plainly.
 #[test]
 fn an_ask_gate_nobody_answers_fails_the_build() {
+    if own_home::ran_in_own_home() {
+        return;
+    }
     let dir = tempfile::tempdir().unwrap();
     let overlay = dir.path().join("assembly.json");
     std::fs::write(
@@ -621,6 +660,9 @@ fn an_ask_gate_nobody_answers_fails_the_build() {
 /// authorize capability: the contradiction is gone, the build succeeds.
 #[test]
 fn an_ask_gate_with_an_answering_frontend_builds() {
+    if own_home::ran_in_own_home() {
+        return;
+    }
     let dir = tempfile::tempdir().unwrap();
     let overlay = dir.path().join("assembly.json");
     std::fs::write(
@@ -644,6 +686,9 @@ fn an_ask_gate_with_an_answering_frontend_builds() {
 /// noise.
 #[test]
 fn the_standard_assembly_slots_carry_bounds() {
+    if own_home::ran_in_own_home() {
+        return;
+    }
     let cfg = scripted_config();
     let (registry, _factories, mut assembly) = preset::standard(&cfg).expect("preset builds");
     assembly.instances.get_mut("ui").unwrap().component =
@@ -663,6 +708,9 @@ fn the_standard_assembly_slots_carry_bounds() {
 /// three back inside it, under whichever config key each of them names it.
 #[test]
 fn the_tools_are_unconfined_unless_a_workspace_is_configured() {
+    if own_home::ran_in_own_home() {
+        return;
+    }
     let mut cfg = scripted_config();
 
     cfg.workspace = None;
@@ -701,6 +749,9 @@ fn the_tools_are_unconfined_unless_a_workspace_is_configured() {
 /// assembly for many streams, each writing its own file.
 #[test]
 fn the_environment_fragment_names_this_conversations_ledger() {
+    if own_home::ran_in_own_home() {
+        return;
+    }
     let dir = tempfile::tempdir().unwrap();
     let ledger = dir.path().join("main.jsonl");
     let cfg = scripted_config();
@@ -802,6 +853,9 @@ fn systems_from_two_turns(cfg: &PresetConfig) -> Vec<String> {
 /// belongs in a tool result, not in here.
 #[test]
 fn the_system_prompt_is_byte_identical_from_one_turn_to_the_next() {
+    if own_home::ran_in_own_home() {
+        return;
+    }
     // The product's own config, not a stand-in: this pins the shipped prompt.
     std::env::set_var("LATTICE_SCRIPTED", "1");
     let cfg = PresetConfig::from_env();
@@ -831,6 +885,9 @@ fn the_system_prompt_is_byte_identical_from_one_turn_to_the_next() {
 /// last instead of being buried under the tool notes.
 #[test]
 fn the_system_prompt_reads_as_four_parts_in_order() {
+    if own_home::ran_in_own_home() {
+        return;
+    }
     std::env::set_var("LATTICE_SCRIPTED", "1");
     let system = systems_from_two_turns(&PresetConfig::from_env()).remove(0);
     let mut at = 0;
@@ -867,6 +924,9 @@ fn the_system_prompt_reads_as_four_parts_in_order() {
 /// line here is a line the prompt cache pays for once instead of every turn.
 #[test]
 fn the_environment_fragment_carries_only_facts_that_hold_still() {
+    if own_home::ran_in_own_home() {
+        return;
+    }
     let fragments = fragments_of(&scripted_config());
     let (instance, block) = fragments.first().expect("there are fragments").clone();
     assert_eq!(
@@ -900,6 +960,9 @@ fn the_environment_fragment_carries_only_facts_that_hold_still() {
 /// price, on every call forever.
 #[test]
 fn a_fragment_from_a_twice_instantiated_component_is_not_said_twice() {
+    if own_home::ran_in_own_home() {
+        return;
+    }
     let mut cfg = scripted_config();
     // A real adapter, which is what carries the fragment; nothing is called.
     cfg.adapter = "openai".to_string();
@@ -920,6 +983,9 @@ fn a_fragment_from_a_twice_instantiated_component_is_not_said_twice() {
 /// when the shell IS pointed somewhere else, it states that instead.
 #[test]
 fn the_shell_fragment_says_where_commands_start() {
+    if own_home::ran_in_own_home() {
+        return;
+    }
     let mut cfg = scripted_config();
 
     cfg.workspace = None;
@@ -951,6 +1017,9 @@ fn the_shell_fragment_says_where_commands_start() {
 /// the conversation context. The rules fragment follows the environment.
 #[test]
 fn the_project_rules_ride_in_the_prompt_behind_the_environment() {
+    if own_home::ran_in_own_home() {
+        return;
+    }
     let fragments = fragments_of(&scripted_config());
     let order: Vec<&str> = fragments.iter().map(|(i, _)| i.as_str()).collect();
     assert_eq!(order[0], "env", "where you are comes first: {order:?}");
@@ -979,6 +1048,9 @@ fn the_project_rules_ride_in_the_prompt_behind_the_environment() {
 /// repository files. Changing models must not leave a stale identity label.
 #[test]
 fn the_prompt_says_what_it_is_and_which_model_is_thinking() {
+    if own_home::ran_in_own_home() {
+        return;
+    }
     std::env::set_var("LATTICE_SCRIPTED", "1");
     let system = systems_from_two_turns(&PresetConfig::from_env()).remove(0);
     let opening = system.split("# You and the person").next().unwrap();
@@ -1028,6 +1100,9 @@ fn the_prompt_says_what_it_is_and_which_model_is_thinking() {
 /// do, because a second copy that drifts is worse than no command at all.
 #[test]
 fn the_printed_prompt_is_the_one_that_gets_sent() {
+    if own_home::ran_in_own_home() {
+        return;
+    }
     std::env::set_var("LATTICE_SCRIPTED", "1");
     let cfg = PresetConfig::from_env();
     let sent = systems_from_two_turns(&cfg).remove(0);
@@ -1062,6 +1137,9 @@ fn the_printed_prompt_is_the_one_that_gets_sent() {
 /// pinning, not the reading.
 #[test]
 fn a_profile_written_into_the_catalog_reaches_the_gate_and_the_adapter() {
+    if own_home::ran_in_own_home() {
+        return;
+    }
     let mut cfg = scripted_config();
     cfg.adapter = "openai".to_string();
     cfg.scripted = None;

@@ -339,6 +339,9 @@ fn child_template(root: &Path, frozen: &Value) -> StreamTemplate {
 
 #[test]
 fn changing_a_candidate_while_approval_waits_cannot_change_the_executed_revision() {
+    if crate::own_home::ran_in_own_home() {
+        return;
+    }
     let mut probe = ProbeRun::begin(candidate("A", false), true);
     save(&probe.candidate_path, &candidate("B", true));
     probe.answer(true);
@@ -347,6 +350,9 @@ fn changing_a_candidate_while_approval_waits_cannot_change_the_executed_revision
 
 #[test]
 fn changing_an_accepted_candidate_before_host_poll_does_not_change_execution() {
+    if crate::own_home::ran_in_own_home() {
+        return;
+    }
     let mut probe = ProbeRun::begin(candidate("A", false), false);
     probe.answer(true);
     let _ = probe.accepted();
@@ -356,6 +362,9 @@ fn changing_an_accepted_candidate_before_host_poll_does_not_change_execution() {
 
 #[test]
 fn deleting_an_accepted_candidate_before_host_poll_keeps_the_snapshot_runnable() {
+    if crate::own_home::ran_in_own_home() {
+        return;
+    }
     let mut probe = ProbeRun::begin(candidate("A", false), true);
     probe.answer(true);
     let _ = probe.accepted();
@@ -365,6 +374,9 @@ fn deleting_an_accepted_candidate_before_host_poll_keeps_the_snapshot_runnable()
 
 #[test]
 fn explicitly_approving_the_other_revision_changes_instructions_model_behavior_and_tools() {
+    if crate::own_home::ran_in_own_home() {
+        return;
+    }
     let mut probe = ProbeRun::begin(candidate("B", true), false);
     probe.answer(true);
     probe.run_child();

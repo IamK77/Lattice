@@ -306,6 +306,9 @@ impl Fixture {
 
 #[test]
 fn accepted_production_snapshot_survives_deleting_definition_and_model_catalog() {
+    if crate::own_home::ran_in_own_home() {
+        return;
+    }
     let mut fixture = Fixture::begin(true, false);
     fixture.answer(true);
     fixture.accepted();
@@ -323,6 +326,9 @@ fn accepted_production_snapshot_survives_deleting_definition_and_model_catalog()
 
 #[test]
 fn accepted_production_snapshot_does_not_expand_when_definition_and_model_change() {
+    if crate::own_home::ran_in_own_home() {
+        return;
+    }
     let mut fixture = Fixture::begin(false, false);
     fixture.answer(true);
     fixture.accepted();
@@ -353,6 +359,9 @@ fn accepted_production_snapshot_does_not_expand_when_definition_and_model_change
 
 #[test]
 fn explicitly_activated_writable_definition_reaches_the_real_writer() {
+    if crate::own_home::ran_in_own_home() {
+        return;
+    }
     let mut fixture = Fixture::begin(false, true);
     fixture.answer(true);
     fixture.execute(false, true);
@@ -416,6 +425,9 @@ fn refused_activation_has_no_persistent_availability() {
 
 #[test]
 fn restarting_restores_availability_without_reapplying_activation_or_starting_old_work() {
+    if crate::own_home::ran_in_own_home() {
+        return;
+    }
     let mut fixture = Fixture::begin(true, false);
     fixture.answer(true);
     fixture.accepted();

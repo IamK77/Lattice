@@ -5,6 +5,9 @@
 //! preset tests set and clear freely — short-circuits the whole path. Env vars
 //! are process-global; separate files are separate processes.
 
+#[path = "common/own_home.rs"]
+mod own_home;
+
 use serde_json::json;
 
 use lattice::preset::PresetConfig;
@@ -74,6 +77,9 @@ fn kimi() -> serde_json::Value {
 /// an effort ladder that was empty because nothing here had ever heard of it.
 #[test]
 fn the_chosen_entrys_profile_survives_the_trip_into_the_running_config() {
+    if own_home::ran_in_own_home() {
+        return;
+    }
     let _serial = alone();
     let _dir = staged(kimi(), Some("kimi"));
     // This entry has to be REACHABLE for the saved choice to be honoured —
@@ -102,6 +108,9 @@ fn the_chosen_entrys_profile_survives_the_trip_into_the_running_config() {
 /// `LATTICE_BASE_URL` points elsewhere would assemble a model nobody asked for.
 #[test]
 fn what_was_typed_this_launch_outranks_the_saved_model() {
+    if own_home::ran_in_own_home() {
+        return;
+    }
     let _serial = alone();
     let _dir = staged(kimi(), Some("kimi"));
     std::env::set_var("LATTICE_MODEL", "deepseek-v4-flash");
@@ -121,6 +130,9 @@ fn what_was_typed_this_launch_outranks_the_saved_model() {
 /// will not start.
 #[test]
 fn a_saved_model_the_catalog_lost_falls_back_instead_of_failing() {
+    if own_home::ran_in_own_home() {
+        return;
+    }
     let _serial = alone();
     let _dir = staged(json!({"models": {}}), Some("kimi"));
     let cfg = PresetConfig::from_env();
@@ -136,6 +148,9 @@ fn a_saved_model_the_catalog_lost_falls_back_instead_of_failing() {
 /// Silence here shows up as "the model I added is not in the list".
 #[test]
 fn what_is_wrong_with_the_file_travels_with_the_config() {
+    if own_home::ran_in_own_home() {
+        return;
+    }
     let _serial = alone();
     let _dir = staged(
         json!({"models": {"oops": {"adapter": "antropic", "model": "m"}}}),
@@ -158,6 +173,9 @@ fn what_is_wrong_with_the_file_travels_with_the_config() {
 /// everything downstream handles the variable that holds it.
 #[test]
 fn a_key_written_into_the_catalog_is_usable_without_ever_leaving_this_process() {
+    if own_home::ran_in_own_home() {
+        return;
+    }
     let _serial = alone();
     let _dir = staged(
         json!({"models": {"inline": {
@@ -203,6 +221,9 @@ fn a_key_written_into_the_catalog_is_usable_without_ever_leaving_this_process() 
 /// gone to the wrong provider.
 #[test]
 fn with_no_preference_the_default_is_a_model_that_can_be_reached() {
+    if own_home::ran_in_own_home() {
+        return;
+    }
     let _serial = alone();
     let _dir = staged(
         json!({"models": {

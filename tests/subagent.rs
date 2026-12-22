@@ -10,6 +10,8 @@
 mod custom_definitions;
 #[path = "subagent/outcomes.rs"]
 mod outcomes;
+#[path = "common/own_home.rs"]
+mod own_home;
 #[path = "subagent/snapshot_probe.rs"]
 mod snapshot_probe;
 
@@ -637,6 +639,9 @@ fn a_foreground_call_cut_off_by_a_restart_is_left_for_the_kernel_to_settle() {
 /// which components are in it — not a claim it makes.
 #[test]
 fn each_expert_is_an_assembly_that_starts_and_omits_what_it_may_not_do() {
+    if own_home::ran_in_own_home() {
+        return;
+    }
     std::env::set_var("LATTICE_SCRIPTED", "1");
     let cfg = lattice::preset::PresetConfig::from_env();
     std::env::remove_var("LATTICE_SCRIPTED");

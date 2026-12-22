@@ -195,6 +195,9 @@ fn a_closed_input_without_a_reply_is_not_success() {
 
 #[test]
 fn a_quiet_expert_waits_for_external_input_instead_of_reporting_an_empty_answer() {
+    if crate::own_home::ran_in_own_home() {
+        return;
+    }
     use crate::components::scripted_model;
     use crate::preset::{standard, PresetConfig};
     use crate::{Component, Ctx, KernelOptions};

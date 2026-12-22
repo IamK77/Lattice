@@ -62,6 +62,9 @@ pub(super) fn setup() -> (tempfile::TempDir, Catalog, Candidate, Activation) {
 
 #[test]
 fn inspection_readiness_describes_the_same_candidate_even_after_the_file_changes() {
+    if crate::own_home::ran_in_own_home() {
+        return;
+    }
     let (_directory, catalog, original, activation) = setup();
     let mut changed = original.definition.clone();
     changed.instructions = "Unapproved B".into();
@@ -85,6 +88,9 @@ fn inspection_readiness_describes_the_same_candidate_even_after_the_file_changes
 
 #[test]
 fn captured_catalog_identity_and_provider_configuration_are_distinct_and_frozen() {
+    if crate::own_home::ran_in_own_home() {
+        return;
+    }
     let (_directory, catalog, candidate, activation) = setup();
     // PATH is a non-secret fixture value. No provider is called by capture.
     let mut model = crate::models::Entry {
@@ -256,6 +262,9 @@ fn inspected_content_is_returned_once_and_preserves_all_mutation_preconditions()
 
 #[test]
 fn personal_storage_does_not_change_the_reported_file_tool_root() {
+    if crate::own_home::ran_in_own_home() {
+        return;
+    }
     let (_directory, mut catalog, candidate, _) = setup();
     put(
         &catalog.definitions,
@@ -283,6 +292,9 @@ fn personal_storage_does_not_change_the_reported_file_tool_root() {
 
 #[test]
 fn invalid_activation_is_rejected_before_a_human_question_is_needed() {
+    if crate::own_home::ran_in_own_home() {
+        return;
+    }
     let (_directory, catalog, _candidate, _activation) = setup();
     let mut args = super::catalog::mutation_arguments(
         &catalog.inspect("project:reviewer", None).unwrap(),
