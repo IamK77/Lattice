@@ -378,14 +378,16 @@ pub struct UserFiles {
 /// An HTTP failure is recorded as `API error 400: ` and the whole response
 /// body. When that body is JSON and says `error.message`, this is that sentence;
 /// anything else is shown as recorded, because guessing which part of an unknown
-/// body is the reason could hide the reason.
+/// body is the reason could hide the reason. That includes `error.metadata`,
+/// where a router puts what the provider behind it said.
 pub fn error_text(message: &str) -> String {
     const LIMIT: usize = 2_000;
     let body = message
         .strip_prefix("API error ")
         .and_then(|rest| rest.split_once(": "))
         .filter(|(status, _)| status.parse::<u16>().is_ok())
-        .and_then(|(_, body)| serde_json::from_str::<Value>(body).ok());
+        .and_then(|(_, body)| serde_json::from_str::<Value>(body).ok())
+        .filter(|body| body["error"]["metadata"].is_null());
     let sentence = body
         .as_ref()
         .and_then(|body| body["error"]["message"].as_str())
@@ -1187,6 +1189,11 @@ mod tests {
             (
                 r#"API error 400: {"error": {"message": " "}}"#,
                 r#"API error 400: {"error": {"message": " "}}"#,
+            ),
+            // The router only says that somebody else refused, and who and why.
+            (
+                r#"API error 400: {"error": {"message": "Provider returned error", "metadata": {"raw": "too long"}}}"#,
+                r#"API error 400: {"error": {"message": "Provider returned error", "metadata": {"raw": "too long"}}}"#,
             ),
             (
                 r#"could not read {"error": {"message": "inner"}}"#,
