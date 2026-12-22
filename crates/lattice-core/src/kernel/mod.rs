@@ -9,4 +9,5 @@ pub mod migrate;
 mod record;
 pub mod router;
 mod segmented;
+pub mod stream_driver;
 pub mod stream_host;

@@ -317,6 +317,62 @@ fn ledger() {
 }
 
 #[test]
+fn stream_driver() {
+    let assembly = AssemblyManifest {
+        instances: [].into(),
+        wires: vec![],
+    };
+    let kernel = Kernel::start(
+        &assembly,
+        &HashMap::new(),
+        &mut HashMap::new(),
+        KernelOptions::default(),
+    )
+    .unwrap();
+    let driver: StreamDriver = StreamDriver::spawn(kernel);
+    let events: Receiver<DriverEvent> = driver.subscribe();
+    let _: LogReader = driver.reader();
+    let _: Option<DriverEnd> = driver.ended();
+    let _: fn(&StreamDriver, &str, &str, EventDraft) -> Result<(), DriverError> =
+        StreamDriver::inject;
+    let _: Result<(), DriverError> = driver.interrupt("ui", "interrupt");
+    let read = |turn: TurnEnd| {
+        let _: (EventEnvelope, Option<EventEnvelope>) = (turn.event, turn.reply);
+        match turn.outcome {
+            TurnOutcome::Completed
+            | TurnOutcome::Unfinished
+            | TurnOutcome::Interrupted
+            | TurnOutcome::Failed
+            | TurnOutcome::Unanswered => {}
+            _ => {}
+        }
+    };
+    let _: Result<(), DriverError> = driver.wait_turn(0, Duration::ZERO).map(read);
+    driver.request_stop();
+    let _: Result<EventLog, DriverError> = driver.stop();
+    for event in events {
+        match event {
+            DriverEvent::Appended(event) => drop::<Arc<EventEnvelope>>(event),
+            DriverEvent::Notice {
+                source, payload, ..
+            } => drop::<(String, Value)>((source, payload)),
+            DriverEvent::Ended(end) => assert_eq!(end, DriverEnd::Stopped),
+            _ => {}
+        }
+    }
+    let describe = |error: DriverError| match error {
+        DriverError::Ended(DriverEnd::LedgerFailed(why))
+        | DriverError::Unreadable(why)
+        | DriverError::LoopFailed(why) => why,
+        DriverError::Ended(DriverEnd::Stopped | DriverEnd::Crashed) | DriverError::TimedOut => {
+            String::new()
+        }
+        other => other.to_string(),
+    };
+    let _: fn(DriverError) -> String = describe;
+}
+
+#[test]
 fn components() {
     let _: [(&str, fn() -> ComponentManifest); 8] = [
         (context_gate::NAME, context_gate::manifest),
