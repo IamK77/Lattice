@@ -27,6 +27,10 @@ release. Published artifacts and their publication dates are recorded in
   paths it does not cover as `unwatched`. Before, the whole watch failed.
 - On macOS, a `Watch` with `recursive: false` on a directory names the directory,
   not the file that was added or removed in it.
+- A `CLAUDE.md` or `AGENTS.md` that is a link is read only when it leads to a file
+  in the same repository, or in the same directory outside a repository. If yours
+  links to a file kept elsewhere, put the text in the project instead; Lattice
+  says at startup when it left one out.
 
 ### Removed
 

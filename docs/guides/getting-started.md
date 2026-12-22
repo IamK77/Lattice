@@ -87,7 +87,7 @@ Run the relevant tests and tell me the results.
 Discuss new dependencies with me before adding them.
 ```
 
-At startup, Lattice searches upward from the current directory and reads the nearest directory containing recognized rules files. Start a new session after editing them. Project guidance tells the model how to work; file access is governed by the system and tool configuration.
+At startup, Lattice searches upward from the current directory and reads the nearest directory containing recognized rules files. Start a new session after editing them. A rules file may be a link to another file in the same repository; Lattice does not read one that leads outside it, and tells you so. Project guidance tells the model how to work; file access is governed by the system and tool configuration.
 
 ## Optional tools
 
