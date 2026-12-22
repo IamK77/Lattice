@@ -360,6 +360,19 @@ pub struct GrantPanel {
     pub problem: Option<String>,
 }
 
+/// Where a person's own files are, for the panels that read them as they draw.
+/// The paths travel with the view: a panel that looked them up itself would
+/// read the real ones in every test that draws it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct UserFiles {
+    /// The home directory that holds `.lattice`.
+    pub home: std::path::PathBuf,
+    /// The preferences document, or `None` when there is nowhere to keep one.
+    pub preferences: Option<std::path::PathBuf>,
+    /// The model catalog, or `None` when there is nowhere to keep one.
+    pub catalog: Option<std::path::PathBuf>,
+}
+
 /// An app, a ledger replay, or a per-stream selector can feed the same draw.
 pub trait View {
     /// The title bar text (model, endpoint, …)
@@ -373,6 +386,11 @@ pub trait View {
     /// is what a replay or a headless view reports.
     fn workspace(&self) -> &str {
         ""
+    }
+    /// The files the configuration, model and usage panels read. `None` means
+    /// there are none to read, and those panels show only what ships.
+    fn user_files(&self) -> Option<&UserFiles> {
+        None
     }
     /// Which readouts the status bar carries, in order, by name. Empty leaves
     /// the choice to the frontend, which is what every view but a live TUI

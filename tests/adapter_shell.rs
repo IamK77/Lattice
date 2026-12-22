@@ -601,14 +601,12 @@ fn responses_profile_search_opt_in_does_not_change_json_compaction() {
 }
 
 #[test]
-#[ignore = "manual live endpoint check; sends a synthetic greeting only"]
+#[ignore = "manual live endpoint check; needs LATTICE_MODELS and sends a synthetic greeting only"]
 fn responses_live_rust_trigger_compaction() {
     use lattice::components::responses_model;
     let catalog: Value = serde_json::from_slice(
-        &std::fs::read(
-            std::path::PathBuf::from(std::env::var("HOME").unwrap()).join(".lattice/models.json"),
-        )
-        .unwrap(),
+        &std::fs::read(std::env::var_os("LATTICE_MODELS").expect("name the catalog to use"))
+            .unwrap(),
     )
     .unwrap();
     let entry = catalog["models"]["gpt-6-astra"].clone();

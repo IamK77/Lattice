@@ -46,6 +46,10 @@ fn check_prepared_build() {
     let mut actual_cfg = cfg.clone();
     Settings::restore(Some(&settings), &path, &mut actual_cfg).unwrap();
     let actual_running = preset::running_entry(&actual_cfg);
+    let files = lattice::view::UserFiles {
+        home: dir.path().join("home"),
+        ..Default::default()
+    };
     let ready = Prepared {
         record: Record {
             file: "side.jsonl".into(),
@@ -57,6 +61,7 @@ fn check_prepared_build() {
         reader,
         directory: dir.path().into(),
         workspace: "fixture-workspace".into(),
+        files: Some(files.clone()),
         bar: vec![],
         host_services: false,
         active_streams: vec!["parent".into()],
@@ -66,6 +71,11 @@ fn check_prepared_build() {
     assert_eq!(
         ready.ui.domain.title,
         "historical-side-model · fixture-workspace"
+    );
+    assert_eq!(
+        ready.ui.files,
+        Some(files),
+        "a side conversation's panels read the same files as its parent's"
     );
     assert_eq!(ready.ui.domain.model.running(), &actual_running);
     assert_eq!(ready.ui.domain.model.effort().now.as_deref(), Some("max"));

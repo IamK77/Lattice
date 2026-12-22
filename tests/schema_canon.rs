@@ -11,6 +11,9 @@
 //! hand-aligned JS client, the Rust types and the canon cannot drift apart
 //! silently.
 
+#[path = "common/own_home.rs"]
+mod own_home;
+
 use serde_json::{json, Value};
 
 use lattice::components::{
@@ -279,6 +282,9 @@ fn component_canon_rejects_out_of_contract_shapes() {
 
 #[test]
 fn the_standard_assembly_satisfies_the_canon() {
+    if own_home::ran_in_own_home() {
+        return;
+    }
     let canon = assembly_validator();
     let (registry, _factories, assembly) = standard(&scripted_cfg()).expect("preset builds");
     assert_valid(

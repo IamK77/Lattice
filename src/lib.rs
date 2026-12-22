@@ -14,6 +14,10 @@ pub use lattice_core::{
     WireSuggestion, DEFERRED_DISPATCHER, ENVELOPE_VERSION, KERNEL_SOURCE,
 };
 
+#[cfg(test)]
+#[path = "../tests/common/own_home.rs"]
+mod own_home;
+
 pub mod checkpoint;
 pub mod components;
 pub mod daemon;

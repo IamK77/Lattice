@@ -125,6 +125,15 @@ fn main_and_debug_keep_distinct_conflicting_history_precedence() {
         assert_eq!(debug.domain.model.effective_window(), Some(99999));
         assert_eq!(debug.domain.title, "debug-tui");
         assert!(debug.parts.is_empty());
+        // A launch reads the user's own files; only tests name other ones.
+        let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap());
+        let launched = lattice::view::UserFiles {
+            preferences: Some(home.join(".lattice/preferences.json")),
+            catalog: Some(home.join(".lattice/models.json")),
+            home,
+        };
+        assert_eq!(main.files.as_ref(), Some(&launched));
+        assert_eq!(debug.files.as_ref(), Some(&launched));
         // Both paths still accept later changes through the same actual live fold.
         for ui in [&mut main, &mut debug] {
             ui.try_absorb_profiled(&next, SETTLED_TICK * 2, None)

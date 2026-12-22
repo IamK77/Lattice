@@ -37,6 +37,7 @@ impl Main {
             },
             turn_clock: Default::default(),
             workspace: self.workspace,
+            files: Some(user_files()),
             bar: configured_bar(),
             entries: Vec::new(),
             background_view: None,
@@ -111,6 +112,7 @@ impl Debug {
         ui.parts = self.parts;
         ui.domain.title = "debug-tui".to_string();
         ui.workspace = self.workspace.display().to_string();
+        ui.files = Some(user_files());
         ui.bar = configured_bar();
         ui.documents = Some(self.documents);
         if self.vision {

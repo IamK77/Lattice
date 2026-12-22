@@ -39,6 +39,9 @@ fn effective_profile_preserves_authored_text_and_inherits_unrelated_defaults() {
 
 #[test]
 fn saved_entry_identity_selects_the_supplement_even_with_identical_connections() {
+    if crate::own_home::ran_in_own_home() {
+        return;
+    }
     let _serial = alone();
     std::env::set_var("PROFILE_PROMPT_TEST_KEY", "synthetic-not-a-secret");
     let row = |text: &str| {
@@ -74,6 +77,9 @@ fn saved_entry_identity_selects_the_supplement_even_with_identical_connections()
 
 #[test]
 fn malformed_selected_supplements_fail_assembly_instead_of_silently_disappearing() {
+    if crate::own_home::ran_in_own_home() {
+        return;
+    }
     let _serial = alone();
     for bad in [json!(null), json!(false), json!(12), json!([]), json!({})] {
         std::env::set_var("PROFILE_PROMPT_TEST_KEY", "synthetic-not-a-secret");
