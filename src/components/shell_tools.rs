@@ -15,6 +15,7 @@
 
 mod capture;
 mod recovery;
+mod requests;
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
@@ -24,6 +25,7 @@ use crate::contracts::component::{ComponentManifest, EffectSurface, PortDecl, Ru
 use crate::contracts::core_events as ce;
 use crate::contracts::event::{EventDraft, EventEnvelope, EventTypeDecl};
 use crate::kernel::host::{Component, Ctx};
+use requests::{Asked, Requests};
 
 pub const NAME: &str = "shell-tools";
 
@@ -300,16 +302,20 @@ impl ShellTools {
         }
         // One thread decides how this call ends, in this order: a command that
         // has exited gives its result, whatever else was asked meanwhile.
-        let mut read_to = request.seq;
+        let mut requests = Requests::new(request.started_id, request.seq, &self.controllers);
         let cancelled = loop {
             match child.try_wait() {
                 Ok(Some(status)) => break Err(status),
                 Ok(None) => {
-                    if ctx.cancelled() {
+                    let asked = match ctx.cancelled() {
+                        true => Some(Asked::Stop),
+                        false => requests.look(ctx.log()),
+                    };
+                    if asked == Some(Asked::Stop) {
                         kill_group(&mut child);
                         break Ok(());
                     }
-                    if let Some(moved_by) = self.move_request(request, &mut read_to, ctx) {
+                    if let Some(Asked::Move(moved_by)) = asked {
                         self.handoff(
                             RunningCommand {
                                 child,
@@ -373,53 +379,6 @@ impl ShellTools {
         })
     }
 
-    /// The person's request to move this command to the background, if one has
-    /// been recorded since the last look.
-    ///
-    /// Read from the ledger, where it is before anyone is handed it. Its
-    /// delivery may have to queue behind the very commands it is about, which
-    /// can keep every worker busy. The wire still matters: it makes this
-    /// instance a witness, so that the receipt may cite the request.
-    fn move_request(
-        &self,
-        request: &RunRequest<'_>,
-        read_to: &mut u64,
-        ctx: &Ctx,
-    ) -> Option<String> {
-        let log = ctx.log();
-        let through = log.snapshot_end();
-        if through <= *read_to {
-            return None;
-        }
-        let from = std::mem::replace(read_to, through) + 1;
-        let find = || -> std::io::Result<Option<String>> {
-            let mut inputs = Vec::new();
-            log.try_visit_header_range(from, through, |headers| {
-                let wanted = headers.iter().filter(|header| {
-                    header.event_type == ce::EXTERNAL_INPUT
-                        && self.controllers.contains(&header.source)
-                });
-                inputs.extend(wanted.map(|header| header.id.clone()));
-                Ok(())
-            })?;
-            for id in inputs {
-                let asks = log.get(&id)?.is_some_and(|input| {
-                    input.payload["channel"] == MOVE_CHANNEL
-                        && input.payload["started"] == request.started_id
-                });
-                if asks {
-                    return Ok(Some(id));
-                }
-            }
-            Ok(None)
-        };
-        find().unwrap_or_else(|error| {
-            // The command goes on; the person can ask again.
-            eprintln!("cannot look for a request to move a command: {error}");
-            None
-        })
-    }
-
     /// Complete the tool call with a receipt, then deliver the process result
     /// as a wake. `moved_by` is the person's request, if that is why.
     fn handoff(
@@ -452,17 +411,18 @@ impl ShellTools {
         }});
         ack["call"] = call.clone();
         ack["result"]["commandPreview"] = json!(command_preview);
-        if moved_by.is_some() {
+        if let Some(moved_by) = moved_by {
+            // Not a cause: the kernel accepts only what this instance was
+            // handed, and refusing the receipt would leave the call open.
+            ack["result"]["movedBy"] = json!(moved_by);
             ack["result"]["note"] = json!(
                 "The user moved this command to the background; it is still running. \
                  You will be woken when it finishes. Stop it with Run(\"kill -TERM -<pid>\")."
             );
         }
-        // The request comes first: recovery finds the call by it.
-        let causes: Vec<&str> = std::iter::once(started_id).chain(moved_by).collect();
         ctx.emit(
             "outcome",
-            EventDraft::new(ce::TOOL_EXEC_COMPLETED, &causes, ack),
+            EventDraft::new(ce::TOOL_EXEC_COMPLETED, &[started_id], ack),
         );
 
         // The detached waiter: on exit, wake the loop with the result
@@ -632,8 +592,8 @@ impl Component for ShellTools {
 
     fn handle(&mut self, port: &str, event: &EventEnvelope, ctx: &mut Ctx) {
         if port != "execute" {
-            // Nothing left to do. An interrupt cancelled the waiting commands
-            // on its way here, and they find a request to move in the ledger.
+            // Nothing left to do: the waiting commands find both an interrupt
+            // and a request to move in the ledger. The wires say who may ask.
             return;
         }
         let tool = event.payload["tool"].as_str().unwrap_or("");

@@ -98,6 +98,16 @@ impl Component for Quiet {
 /// A shell, and a frontend that asks it for commands itself. What it sends
 /// from `held` only reaches a gate that never forwards anything.
 fn assembled(shell: ComponentManifest, config: Value, options: KernelOptions) -> Kernel {
+    assembled_without("", shell, config, options)
+}
+
+/// As [`assembled`], with nothing connected to this port.
+fn assembled_without(
+    port: &str,
+    shell: ComponentManifest,
+    config: Value,
+    options: KernelOptions,
+) -> Kernel {
     let mut ui = silent_ui::manifest();
     for port in ["run", "held"] {
         let port = PortDecl::new(port, &[ce::TOOL_EXEC_STARTED]);
@@ -115,7 +125,7 @@ fn assembled(shell: ComponentManifest, config: Value, options: KernelOptions) ->
         shell_tools::NAME.into(),
         Box::new(|c| Box::new(shell_tools::ShellTools::from_config(c))),
     );
-    let assembly = AssemblyManifest {
+    let mut assembly = AssemblyManifest {
         instances: [
             ("ui".into(), ComponentInstance::new(silent_ui::NAME, None)),
             (
@@ -137,6 +147,7 @@ fn assembled(shell: ComponentManifest, config: Value, options: KernelOptions) ->
             Wire::new("phone.answer", "shell.answer"),
         ],
     };
+    assembly.wires.retain(|wire| wire.to != port);
     let registry = [
         (silent_ui::NAME.into(), ui),
         ("gate".into(), gate),
@@ -374,6 +385,41 @@ fn an_interrupt_stops_every_waiting_command() {
     assert_cancelled(&events, "two");
 }
 
+/// The kernel cancels what it knows to be running. A worker that has just taken
+/// the next command from the queue is ahead of that knowledge: here the kernel
+/// is held up while the first command ends and the second one starts, with the
+/// interrupt already on its way.
+#[test]
+fn an_interrupt_stops_a_command_that_a_worker_took_just_before() {
+    let directory = tempfile::tempdir().unwrap();
+    let [mut first, second] = ["first", "second"].map(|name| Work::new(directory.path(), name));
+    let mut shell = shell_tools::manifest();
+    shell.concurrency = Some(1);
+    let mut kernel = assembled(shell, json!({}), KernelOptions::default());
+    let (go_on, held) = mpsc::channel();
+    kernel.subscribe_log(move |event| {
+        if event.payload["channel"] == "hold" {
+            held.recv_timeout(PATIENCE).unwrap();
+        }
+    });
+    let mut stream = Stream::of(kernel);
+    stream.run("first", &first);
+    let command = json!({"command": second.command});
+    stream.ask("run", "second", &[], command);
+    stream.until("second request", |e| e.payload["call"] == "second");
+    let hold = json!({"channel": "hold"});
+    stream.emit("answer", EventDraft::new(ce::EXTERNAL_INPUT, &[], hold));
+    stream.driver.interrupt("ui", "interrupt").unwrap();
+    first.release();
+    second.up();
+    go_on.send(()).unwrap();
+    stream.outcome("second");
+    assert!(!second.survived());
+    let events = stream.close();
+    assert_eq!(endings(&events, "first").len(), 1);
+    assert_cancelled(&events, "second");
+}
+
 /// Neither one that queued behind the running commands, nor one a gate was
 /// still holding and forwards afterwards. What is asked for later runs.
 #[test]
@@ -431,9 +477,8 @@ fn a_moved_command_keeps_its_process_and_output_and_wakes_once() {
     assert!(result["note"].as_str().unwrap().contains("still running"));
     let log = result["logs"]["stdout"]["path"].as_str().unwrap();
     assert_eq!(std::fs::read_to_string(log).unwrap(), "before\n");
-    // The request it answers, and the person's, in that order.
-    assert_eq!(receipt.causes[0], target);
-    let request = stream.until("request", |e| e.id == receipt.causes[1]);
+    assert_eq!(receipt.causes, std::slice::from_ref(&target));
+    let request = stream.until("request", |e| result["movedBy"] == e.id);
     assert_eq!(request.source, "ui");
     assert_eq!(request.payload["started"], target);
 
@@ -481,11 +526,11 @@ fn a_command_that_finished_first_gives_its_result() {
     stream.move_command(&started.causes[0]);
     let outcome = stream.outcome("work");
     assert_eq!(outcome.payload["result"]["exit_code"], 0);
+    assert!(outcome.payload["result"].get("movedBy").is_none());
     // Too late by any measure now.
     stream.move_command(&started.causes[0]);
     let events = stream.close();
     assert_eq!(endings(&events, "work").len(), 1);
-    assert_eq!(outcome.causes.len(), 1);
     assert!(of_type(&events, ce::WAKE).is_empty());
 }
 
@@ -499,6 +544,24 @@ fn exited(pid: u64) {
         let error = std::io::Error::last_os_error();
         assert_eq!(error.raw_os_error(), Some(libc::ECHILD), "reaped already");
     }
+}
+
+/// A host may inject the request into an assembly that does not connect the two.
+/// The call still ends, once.
+#[test]
+fn a_request_over_no_wire_still_gets_a_receipt() {
+    let directory = tempfile::tempdir().unwrap();
+    let work = Work::new(directory.path(), "work");
+    let shell = shell_tools::manifest();
+    let options = KernelOptions::default();
+    let mut stream = Stream::of(assembled_without("shell.answer", shell, json!({}), options));
+    let started = stream.run("work", &work);
+    stream.move_command(&started.causes[0]);
+    let receipt = stream.outcome("work");
+    assert_eq!(receipt.payload["result"]["background"], true);
+    let events = stream.close();
+    assert_eq!(endings(&events, "work").len(), 1);
+    assert!(work.survived());
 }
 
 /// Only the frontends named may ask, and the kernel stamps who did.
@@ -515,7 +578,7 @@ fn a_request_counts_only_from_a_controller() {
     let request = EventDraft::new(ce::EXTERNAL_INPUT, &[], request);
     stream.driver.inject("phone", "answer", request).unwrap();
     let receipt = stream.outcome("work");
-    let asked = stream.until("request", |e| e.id == receipt.causes[1]);
+    let asked = stream.until("request", |e| receipt.payload["result"]["movedBy"] == e.id);
     assert_eq!(asked.source, "phone");
     stream.close();
     assert!(work.survived());

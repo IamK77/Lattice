@@ -6,6 +6,12 @@ use std::io;
 
 use crate::{core_events as ce, EventEnvelope, LogReader};
 
+/// Whether this `core.control.interrupted` is the person stopping everything,
+/// and not the outcome of one call.
+pub(super) fn is_stop(event: &EventEnvelope) -> bool {
+    event.payload["by"] == "user" && event.payload.get("call").is_none()
+}
+
 /// Whether the person interrupted after `request` was first made.
 ///
 /// Gates can forward an old request after the stop has been delivered, so the
@@ -44,11 +50,7 @@ pub(super) fn covers(log: &LogReader, request: &EventEnvelope) -> io::Result<boo
         Ok(None)
     })?;
     for id in stops {
-        // A call-specific outcome is not a new global stop.
-        if log
-            .get(&id)?
-            .is_some_and(|stop| stop.payload["by"] == "user" && stop.payload.get("call").is_none())
-        {
+        if log.get(&id)?.is_some_and(|event| is_stop(&event)) {
             return Ok(true);
         }
     }

@@ -840,15 +840,15 @@ impl Session {
     /// `shell.command_started`.
     ///
     /// The outcome of that request says what became of this: a background
-    /// receipt caused by it, or the ordinary result if the command was done
-    /// first. Asking twice, or for a command that has ended, changes nothing.
+    /// receipt with the event of this one in `result.movedBy`, or the ordinary
+    /// result if the command was done first. Asking twice, or for a command
+    /// that has ended, changes nothing.
     pub fn move_to_background(&self, started: &str) -> Result<(), String> {
         use crate::components::shell_tools::MOVE_CHANNEL;
         if self.stopping.load(Ordering::Acquire) {
             return Err("This interface is closing".into());
         }
-        // Without the wire the shell could not answer for the request, and the
-        // kernel would refuse its receipt.
+        // The wire is how an assembly says that its shell takes these requests.
         if !self.moves_commands {
             return Err("This assembly does not support moving commands".into());
         }
