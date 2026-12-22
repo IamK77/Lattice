@@ -101,15 +101,14 @@ impl Resolve for Guard {
 
 /// Where to connect for a name with these addresses. None when it is not public.
 ///
-/// One private address is enough to refuse: a device on the local network can
-/// have a public address as well, and is the same device under both. Only next
-/// to a stand-in are private ones merely skipped, because some proxies add an
-/// IPv6 stand-in from a private range.
+/// A device on the local network can have a public IPv6 address besides its
+/// private ones, and is the same device under all of them, so one private
+/// address is enough to refuse. Except an IPv6 one next to a public IPv4: some
+/// proxies and networks add one from a private range for every public name.
 fn usable(found: Vec<SocketAddr>) -> Option<Vec<SocketAddr>> {
-    let stand_in = found.iter().any(|address| is_stand_in(address.ip()));
-    let total = found.len();
-    let public: Vec<_> = found.into_iter().filter(|a| is_public(a.ip())).collect();
-    (public.len() == total || stand_in && !public.is_empty()).then_some(public)
+    let (public, private): (Vec<_>, Vec<_>) = found.into_iter().partition(|a| is_public(a.ip()));
+    let added = public.iter().any(SocketAddr::is_ipv4) && private.iter().all(SocketAddr::is_ipv6);
+    (private.is_empty() || added).then_some(public)
 }
 
 /// 198.18.0.0/15 is reserved for benchmarks. A proxy in "fake IP" mode answers
@@ -302,6 +301,13 @@ mod tests {
         assert_eq!(usable(vec![public]), Some(vec![public]));
         assert_eq!(usable(vec![]), Some(vec![]));
 
+        assert_eq!(
+            usable(vec![at("10.0.0.1"), public]),
+            None,
+            "a private IPv4 address is never an addition"
+        );
+        assert_eq!(usable(vec![at("fd00::5"), public]), Some(vec![public]));
+
         let stand_in = at("198.18.0.7");
         assert_eq!(usable(vec![stand_in]), Some(vec![stand_in]));
         assert_eq!(usable(vec![stand_in, at("fc00::7")]), Some(vec![stand_in]));
@@ -364,9 +370,9 @@ mod tests {
         };
         let redirected = failure(&start);
         assert!(refusal(&redirected).is_some(), "{redirected:?}");
-        // The next host counts as this fetch's too, before it is looked up
-        let elsewhere = failure(&start);
-        assert!(refusal(&elsewhere).is_none(), "{elsewhere:?}");
+        // The next host counts as this fetch's too, before it is looked up.
+        // Whether the name leads anywhere is up to the network.
+        let _ = runtime.block_on(async { client.get(&start).send().await });
         assert!(guard.hosts().contains("name.invalid"));
         server.join().unwrap();
 
