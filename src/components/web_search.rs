@@ -259,13 +259,22 @@ pub struct WebSearch {
     runtime: tokio::runtime::Runtime,
 }
 
+fn backend(config: Option<&Value>) -> Backend {
+    let named = config.and_then(|c| c["backend"].as_str());
+    named.and_then(Backend::parse).unwrap_or(Backend::Brave)
+}
+
+/// The variable an instance with this config reads its key from.
+pub(crate) fn key_env(config: Option<&Value>) -> Option<String> {
+    let named = config.and_then(|c| c["apiKeyEnv"].as_str());
+    let name = named.or_else(|| backend(config).default_key_env());
+    name.map(str::to_string)
+}
+
 impl WebSearch {
     pub fn from_config(config: Option<&Value>) -> Self {
         let get = |key: &str| config.and_then(|c| c.get(key));
-        let backend = get("backend")
-            .and_then(Value::as_str)
-            .and_then(Backend::parse)
-            .unwrap_or(Backend::Brave);
+        let backend = backend(config);
         let endpoint = get("endpoint")
             .and_then(Value::as_str)
             .map(str::to_string)
@@ -273,17 +282,10 @@ impl WebSearch {
         // The key is read from the ENVIRONMENT, never from the assembly: a
         // manifest is a document people commit, and a secret in it is a secret
         // published. Same rule the model adapters follow.
-        let key_env = get("apiKeyEnv")
-            .and_then(Value::as_str)
-            .map(str::to_string)
-            .or_else(|| backend.default_key_env().map(str::to_string));
-        if let Some(name) = &key_env {
-            crate::models::note_key_env(name);
-        }
         Self {
             backend,
             endpoint,
-            key: key_env.and_then(|name| std::env::var(name).ok()),
+            key: key_env(config).and_then(|name| std::env::var(name).ok()),
             default_results: get("maxResults")
                 .and_then(Value::as_u64)
                 .map(|n| n as usize)

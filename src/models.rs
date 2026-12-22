@@ -290,8 +290,9 @@ pub fn load_reported() -> (Vec<Entry>, Vec<String>) {
     }
 }
 
-/// Every environment variable this installation might hold a model key in:
-/// the catalog's, the well-known ones, plus whatever the running config named.
+/// Every environment variable this installation might hold a key in: the
+/// catalog's, the well-known ones, whatever the running config named, and
+/// every one noted besides (see [`note_key_env`]).
 ///
 /// Used to keep those variables away from component subprocesses. A process
 /// -form component is somebody else's code running next door, and it inherits
@@ -300,14 +301,9 @@ pub fn load_reported() -> (Vec<Entry>, Vec<String>) {
 /// values: the list says which variables to withhold, and nothing here ever
 /// reads one.
 pub fn key_env_names(running: &str) -> Vec<String> {
-    let (catalog, _) = load_reported();
-    let mut names: Vec<String> = catalog
-        .iter()
-        .map(|entry| entry.key_env.clone())
-        .chain(WELL_KNOWN_KEY_ENVS.iter().map(|name| name.to_string()))
-        .chain(std::iter::once(running.to_string()))
-        .filter(|name| !name.is_empty())
-        .collect();
+    let _ = load_reported(); // notes the variable of every entry
+    note_key_env(running);
+    let mut names = known_key_envs();
     names.sort();
     names.dedup();
     names

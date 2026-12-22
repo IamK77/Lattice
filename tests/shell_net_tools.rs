@@ -466,11 +466,9 @@ fn a_command_does_not_receive_the_keys_lattice_uses() {
         std::env::set_var(name, value);
     }
     // What a start does: load the catalog, which also stages the written key in
-    // a variable, and build the assembly and its search component
+    // a variable, and build the assembly
     let config = lattice::preset::PresetConfig::from_env();
-    let (_, mut factories, assembly) = lattice::preset::standard(&config).unwrap();
-    let search = &assembly.instances["search-web"];
-    factories.get_mut(&search.component).unwrap()(search.config.as_ref());
+    lattice::preset::standard(&config).unwrap();
     assert!(std::env::vars().any(|(_, value)| value == "synthetic-written-in-catalog"));
 
     let seen = environment_of_a_command();
@@ -497,21 +495,40 @@ fn a_command_does_not_receive_the_keys_lattice_uses() {
     assert!(!seen.contains("synthetic-launch"), "only the named ones");
 }
 
-/// Which key web search reads can also come from its default or an assembly.
+/// Web search has a default service, and an assembly can name keys of its own.
 #[test]
-fn a_command_does_not_receive_the_key_web_search_reads() {
+fn a_command_does_not_receive_the_keys_an_assembly_uses() {
     if own_home::ran_in_own_home() {
         return;
     }
+    let settings = std::path::PathBuf::from(std::env::var_os("HOME").unwrap()).join(".lattice");
+    std::fs::create_dir(&settings).unwrap();
+    let added = json!({"component": lattice::components::openai_model::NAME, "config": {
+        "model": "m", "baseUrl": "https://api.example.invalid", "apiKeyEnv": "NAMED_IN_ASSEMBLY",
+    }});
+    let installed = json!({"instances": {"second-model": added}});
+    std::fs::write(settings.join("assembly.json"), installed.to_string()).unwrap();
+    std::env::set_var("NAMED_IN_ASSEMBLY", "synthetic-assembly");
     std::env::set_var("BRAVE_API_KEY", "synthetic-brave");
     std::env::set_var("TAVILY_API_KEY", "synthetic-tavily");
-    lattice::components::web_search::WebSearch::from_config(None);
-    let seen = environment_of_a_command();
-    assert!(!seen.contains("synthetic-brave"));
+    let start = || {
+        let config = lattice::preset::PresetConfig::from_env();
+        let (_, _, assembly) = lattice::preset::standard(&config).unwrap();
+        assert!(assembly.instances.contains_key("second-model"));
+        environment_of_a_command()
+    };
+    let seen = start();
+    assert!(!seen.contains("synthetic-assembly"), "{seen}");
+    assert!(!seen.contains("synthetic-brave"), "{seen}");
     assert!(seen.contains("synthetic-tavily"), "not in use here");
-    let chosen = json!({"backend": "tavily"});
-    lattice::components::web_search::WebSearch::from_config(Some(&chosen));
-    assert!(!environment_of_a_command().contains("synthetic-tavily"));
+    std::env::set_var("LATTICE_SEARCH", "tavily");
+    assert!(!start().contains("synthetic-tavily"));
+
+    // Components in their own process are kept from the same variables
+    let withheld = lattice::models::key_env_names("");
+    for name in ["NAMED_IN_ASSEMBLY", "TAVILY_API_KEY"] {
+        assert!(withheld.contains(&name.to_string()), "{name}");
+    }
 }
 
 #[test]

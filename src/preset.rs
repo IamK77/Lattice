@@ -817,9 +817,6 @@ pub fn standard_at_depth(cfg: &PresetConfig, depth: u64) -> Result<StandardAssem
     let (registry, factories) = builtin_implementations();
     let scripted = cfg.adapter == "scripted";
     let entry = running_entry(cfg);
-    // Chosen at launch or restored with a conversation, it need not be in the
-    // catalog
-    crate::models::note_key_env(&entry.key_env);
     let supplement = entry.system_prompt_supplement()?;
     let model_config = if scripted {
         cfg.scripted
@@ -1095,6 +1092,19 @@ pub fn standard_at_depth(cfg: &PresetConfig, depth: u64) -> Result<StandardAssem
     }
 
     check_ask_has_an_answerer(&registry, &assembly)?;
+
+    // Every key this assembly uses, whichever component reads it: a model
+    // chosen at launch or named only in a custom assembly is not in the catalog
+    crate::models::note_key_env(&cfg.key_env);
+    for instance in assembly.instances.values() {
+        let config = instance.config.as_ref();
+        let key = if instance.component == web_search::NAME {
+            web_search::key_env(config)
+        } else {
+            config.and_then(|c| Some(c["apiKeyEnv"].as_str()?.to_string()))
+        };
+        crate::models::note_key_env(&key.unwrap_or_default());
+    }
 
     Ok((registry, factories, assembly))
 }
