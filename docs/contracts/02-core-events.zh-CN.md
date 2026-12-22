@@ -65,7 +65,27 @@ Responses 适配件以 `responsesOutput` 保留原始输出项，以推理零件
 
 | 类型 | 含义 | payload 要点 |
 |---|---|---|
-| `core.output.reply` | agent 的对外回复——前端显示的正是它 | `text`、`cancelled`、`error`（判断字段对象） |
+| `core.output.reply` | agent 的对外回复——前端显示的正是它 | `text`、`cancelled`、`error`（判断字段对象）；货主循环配置了结束方式时另有 `finishedBy` 或 `finished`、`reason`，见下 |
+
+### 随货主循环的结束方式
+
+默认情况下，模型不再调用工具、直接用文字回答，这一轮就结束。循环实例的 `config.finish` 可以改变这一点。三个选项不写就不生效，只有 `require` 要求同时配置 `tools`：
+
+```json
+{"finish": {"tools": ["act"], "maxToolRounds": 8, "require": {"reminder": "请用 act 交出你的行动"}}}
+```
+
+| 选项 | 行为 |
+|---|---|
+| `tools` | 终结工具。一批工具调用全部有结局以后，只要其中有终结工具以 `status: ok` 返回，就结束这一轮，不再问模型。回复的 `text` 为 null，`finishedBy` 写明调用编号和工具名，回复和 `turn_completed` 的原因都是那条工具结果和发起它的模型回答。终结工具返回错误或取消不算结束，照常回去问模型。带 `continuation: "wait"` 的成功回执同样结束这一轮，不暂停 |
+| `maxToolRounds` | 本轮已经发起这么多批工具调用以后，之后的请求只提供终结工具；没有配置终结工具时不提供任何工具。它只收窄循环提供给模型的工具清单，不拦截执行，也不强行结束这一轮；上下文关卡若把终结工具列为延迟提供，模型看到的是通用调用入口 |
+| `require` | 必须以终结工具结束，要求 `tools` 非空。模型第一次直接用文字回答时不结束，带上 `reminder` 再问一次；提醒是请求末尾的一条内联消息，只出现在那一次请求里。同一轮再次用文字回答就结束，回复带 `finished: false` 和 `reason: "finish_tool_missing"`。取消或出错的模型调用照常结束，不提醒 |
+
+一轮从收到输入开始，到本循环发出 `turn_completed` 为止；等后台结果而暂停（`loop.waiting`）和进程重启都不算结束，批数和“是否提醒过”接着算，重启后从流水重新数出。
+
+收窄工具清单和只出现一次的提醒都会改变后续请求的前文。部分模型服务要求带签名的思考原样接在不变的前文之后（例如 Anthropic 的 [prefix check](https://platform.claude.com/docs/en/build-with-claude/preserved-thinking/prefix-checks)），这类模型开着思考时可能拒绝请求；循环不处理这种差异，由方言适配件负责。
+
+选项写错（类型不对、有不认识的字段、工具名或提醒为空、`maxToolRounds` 为 0、`require` 没有配 `tools`）时，循环在启动时记 `core.component_failed` 并停用，不回退到默认值。
 
 ## 错误的判断字段（ErrorInfo，所有 error 字段共用）
 

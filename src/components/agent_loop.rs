@@ -6,6 +6,8 @@ use crate::contracts::core_events as ce;
 use crate::contracts::event::{EventDraft, EventEnvelope, EventTypeDecl};
 use crate::kernel::host::{Component, Ctx};
 
+#[path = "agent_loop_finish.rs"]
+mod finish;
 #[path = "minimal_loop_material.rs"]
 mod material_store;
 #[path = "minimal_loop_model.rs"]
@@ -111,6 +113,7 @@ pub struct AgentLoop {
     /// re-derives its material list from the record (it IS just pointers, so
     /// the ledger is its natural backing store).
     rebuilt: bool,
+    finish: finish::Finish,
 }
 
 impl AgentLoop {
@@ -142,6 +145,7 @@ impl AgentLoop {
             unseen_inputs: Vec::new(),
             work_inputs: Vec::new(),
             rebuilt: false,
+            finish: finish::Finish::from_config(config),
         }
     }
 
@@ -177,7 +181,13 @@ impl AgentLoop {
     }
 
     fn ask(&mut self, causes: &[&str], ctx: &mut Ctx) {
-        let input = match self.material_input().or_else(|error| {
+        self.ask_with(causes, None, ctx);
+    }
+
+    /// `reminder` is the last message of this one request. It is not material,
+    /// so no later request repeats it.
+    fn ask_with(&mut self, causes: &[&str], reminder: Option<&str>, ctx: &mut Ctx) {
+        let mut input = match self.material_input().or_else(|error| {
             eprintln!("slow recovery for live material: {error}");
             self.repair_material_pages(ctx.log())?;
             self.material_input()
@@ -189,6 +199,11 @@ impl AgentLoop {
                 return;
             }
         };
+        if let (Some(text), Some(parts)) = (reminder, input["parts"].as_array_mut()) {
+            parts.push(json!({"inline": {"role": "user", "content": text}}));
+            let fingerprint = super::model_common::material_fingerprint(parts);
+            input["fingerprint"] = json!(fingerprint);
+        }
         let new_inputs = std::mem::take(&mut self.unseen_inputs);
         let mut causes = causes.to_vec();
         for id in &new_inputs {
@@ -204,6 +219,7 @@ impl AgentLoop {
         // install) plus any hand-written extras from this loop's config
         let mut tools = ctx.tool_decls();
         tools.extend(self.tools.iter().cloned());
+        let tools = self.finish.offer(tools);
         self.awaiting_model = Some(model_outcome::PendingModel::new(
             ctx.source(),
             ctx.log().snapshot_end(),
@@ -223,9 +239,56 @@ impl AgentLoop {
             ),
         );
     }
+
+    /// The reply is the data channel; the turn event is a pure boundary. Both
+    /// are caused by `causes` — sibling causes, since an emission cannot know
+    /// the id its sibling will receive at append time.
+    fn end_turn(&mut self, causes: &[&str], reply: Value, ctx: &mut Ctx) {
+        ctx.emit("out", EventDraft::new(ce::OUTPUT_REPLY, causes, reply));
+        ctx.emit(
+            "out",
+            EventDraft::new(ce::TURN_COMPLETED, causes, json!({})),
+        );
+        self.work_inputs.clear();
+        self.finish.reset();
+    }
+
+    /// Something arrived while the turn was ending. The reply belongs to what
+    /// was asked before it; this asks again so the newcomer is answered too,
+    /// rather than lying in the material unread until someone types again.
+    fn ask_about_unseen_inputs(&mut self, cause: &str, ctx: &mut Ctx) {
+        if !self.unseen_inputs.is_empty() {
+            self.ask(&[cause], ctx);
+        }
+    }
+
+    /// Whether a finish tool succeeded in the round that just closed; if so,
+    /// the turn has ended.
+    fn finish_round(&mut self, ctx: &mut Ctx) -> bool {
+        let Some(done) = self.finish.take_finished() else {
+            return false;
+        };
+        self.gathered.clear();
+        let reply = json!({"text": Value::Null, "error": Value::Null, "cancelled": false,
+                           "finishedBy": done.by});
+        self.end_turn(&[&done.result, &done.answer], reply, ctx);
+        self.ask_about_unseen_inputs(&done.result, ctx);
+        true
+    }
 }
 
 impl Component for AgentLoop {
+    fn restore(&mut self, ctx: &mut Ctx) {
+        if let Some(problem) = self.finish.invalid() {
+            let problem = problem.to_string();
+            ctx.fail("read loop configuration", problem, &[]);
+            return;
+        }
+        if let Err(error) = self.finish.restore(ctx.log(), ctx.source()) {
+            ctx.fail("restore the open turn", error.to_string(), &[]);
+        }
+    }
+
     fn handle(&mut self, port: &str, event: &EventEnvelope, ctx: &mut Ctx) {
         match super::call_purpose::auxiliary(ctx.log(), event) {
             Ok(true) => return,
@@ -306,6 +369,7 @@ impl Component for AgentLoop {
                         self.pending_unnamed = calls.len() - self.pending_calls.len();
                         self.gathered.clear();
                         self.only_wait_receipts = true;
+                        self.finish.round_started(&event.id);
                         let mut references =
                             crate::background_aliases::operations::Resolver::default();
                         for call in calls {
@@ -332,34 +396,21 @@ impl Component for AgentLoop {
                         }
                     }
                     _ => {
-                        // The reply is the data channel; the turn event is a pure
-                        // boundary again (both caused by the completing call —
-                        // sibling causes, since an emission cannot know the id
-                        // its sibling will receive at append time)
-                        ctx.emit(
-                            "out",
-                            EventDraft::new(
-                                ce::OUTPUT_REPLY,
-                                &[&event.id],
-                                json!({
-                                    "text": event.payload["text"],
-                                    "error": event.payload["error"],
-                                    "cancelled": event.payload["status"] == "cancelled",
-                                }),
-                            ),
-                        );
-                        ctx.emit(
-                            "out",
-                            EventDraft::new(ce::TURN_COMPLETED, &[&event.id], json!({})),
-                        );
-                        // Something arrived while that answer was on its way. The
-                        // reply above belongs to what was asked before it; this
-                        // asks again so the newcomer is answered too, rather than
-                        // lying in the material unread until someone types again.
-                        self.work_inputs.clear();
-                        if !self.unseen_inputs.is_empty() {
-                            self.ask(&[&event.id], ctx);
+                        let mut reply = json!({
+                            "text": event.payload["text"],
+                            "error": event.payload["error"],
+                            "cancelled": event.payload["status"] == "cancelled",
+                        });
+                        match self.finish.judge(&event.payload) {
+                            finish::Answer::Final => {}
+                            finish::Answer::Remind(text) => {
+                                self.ask_with(&[&event.id], Some(&text), ctx);
+                                return;
+                            }
+                            finish::Answer::Unfinished => finish::mark_unfinished(&mut reply),
                         }
+                        self.end_turn(&[&event.id], reply, ctx);
+                        self.ask_about_unseen_inputs(&event.id, ctx);
                     }
                 }
             }
@@ -375,23 +426,12 @@ impl Component for AgentLoop {
                 // adapter did not answer is that it is gone, and asking again
                 // would be a loop with no way out of it.
                 if model_ended {
-                    self.work_inputs.clear();
                     self.pending_calls.clear();
                     self.pending_unnamed = 0;
                     self.gathered.clear();
-                    ctx.emit(
-                        "out",
-                        EventDraft::new(
-                            ce::OUTPUT_REPLY,
-                            &[&event.id],
-                            json!({"text": Value::Null, "error": Value::Null,
-                                   "cancelled": true}),
-                        ),
-                    );
-                    ctx.emit(
-                        "out",
-                        EventDraft::new(ce::TURN_COMPLETED, &[&event.id], json!({})),
-                    );
+                    let reply = json!({"text": Value::Null, "error": Value::Null,
+                                       "cancelled": true});
+                    self.end_turn(&[&event.id], reply, ctx);
                     return;
                 }
                 let closed: Vec<Option<String>> = ended
@@ -413,6 +453,9 @@ impl Component for AgentLoop {
                     }
                 }
                 if freed && !self.round_open() {
+                    if self.finish_round(ctx) {
+                        return;
+                    }
                     let gathered = std::mem::take(&mut self.gathered);
                     let mut causes: Vec<&str> = gathered.iter().map(String::as_str).collect();
                     causes.push(&event.id);
@@ -433,7 +476,14 @@ impl Component for AgentLoop {
                 self.only_wait_receipts &=
                     event.payload["status"] == "ok" && event.payload["continuation"] == "wait";
                 self.gathered.push(event.id.clone());
+                if let Err(error) = self.finish.observe_result(ctx.log(), event) {
+                    ctx.fail("read the finished tool call", error.to_string(), &[]);
+                    return;
+                }
                 if !self.round_open() {
+                    if self.finish_round(ctx) {
+                        return;
+                    }
                     let gathered = std::mem::take(&mut self.gathered);
                     let causes: Vec<&str> = gathered.iter().map(String::as_str).collect();
                     // A wake can beat its receipt to this component. Likewise,
