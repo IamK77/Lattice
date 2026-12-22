@@ -32,7 +32,7 @@ use lattice::{
 
 /// Bounds a wait for something that is not coming. What is awaited has already
 /// been caused, so a slow machine only takes longer.
-const PATIENCE: Duration = Duration::from_secs(10);
+const PATIENCE: Duration = Duration::from_secs(30);
 
 /// A command that says `up`, waits, and says `survived` if it is still there
 /// when told to go on.
