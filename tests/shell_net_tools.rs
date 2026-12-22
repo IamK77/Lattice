@@ -21,6 +21,9 @@ use lattice::{
     EventEnvelope, Factory, Kernel, KernelOptions, PortDecl, RuntimeKind, Wire,
 };
 
+#[path = "common/own_home.rs"]
+mod own_home;
+
 struct Driver;
 impl Component for Driver {
     fn handle(&mut self, _p: &str, _e: &EventEnvelope, _c: &mut Ctx) {}
@@ -422,6 +425,93 @@ fn allowed_under_policy(
         .any(|e| e.event_type == ce::TOOL_EXEC_STARTED && e.source == "policy");
     kernel.shutdown();
     forwarded
+}
+
+/// Everything a command can see of the environment, as it would print it.
+fn environment_of_a_command() -> String {
+    let mut kernel = tool_kernel(
+        shell_tools::manifest(),
+        Box::new(|c| Box::new(shell_tools::ShellTools::from_config(c))),
+    );
+    let outcome = call(&mut kernel, "env", "Run", json!({"command": "env"}));
+    kernel.shutdown();
+    assert_eq!(outcome["result"]["exit_code"], 0, "{outcome}");
+    outcome["result"]["stdout"].as_str().unwrap().to_string()
+}
+
+#[test]
+fn a_command_does_not_receive_the_keys_lattice_uses() {
+    if own_home::ran_in_own_home() {
+        return;
+    }
+    let catalog = std::path::PathBuf::from(std::env::var_os("HOME").unwrap()).join("models.json");
+    let entry = |key: &str, value: &str| json!({"adapter": "openai", "model": "m", "baseUrl": "https://api.example.invalid", key: value});
+    let models = json!({"models": {
+        "named": entry("apiKeyEnv", "NAMED_IN_CATALOG"),
+        "written": entry("apiKey", "synthetic-written-in-catalog"),
+    }});
+    std::fs::write(&catalog, models.to_string()).unwrap();
+    for (name, value) in [
+        ("LATTICE_MODELS", catalog.to_str().unwrap()),
+        ("LATTICE_MODEL", "chosen-at-launch"),
+        ("LATTICE_API_KEY_ENV", "CHOSEN_AT_LAUNCH"),
+        ("LATTICE_SEARCH_KEY_ENV", "CHOSEN_FOR_SEARCH"),
+        ("CHOSEN_AT_LAUNCH", "synthetic-launch"),
+        ("CHOSEN_FOR_SEARCH", "synthetic-search"),
+        ("NAMED_IN_CATALOG", "synthetic-named"),
+        ("ANTHROPIC_API_KEY", "synthetic-well-known"),
+        ("ADDED_LATER", "synthetic-later"),
+        ("GITHUB_TOKEN", "not-one-of-lattice-s"),
+    ] {
+        std::env::set_var(name, value);
+    }
+    // What a start does: load the catalog, which also stages the written key in
+    // a variable, and build the assembly and its search component
+    let config = lattice::preset::PresetConfig::from_env();
+    let (_, mut factories, assembly) = lattice::preset::standard(&config).unwrap();
+    let search = &assembly.instances["search-web"];
+    factories.get_mut(&search.component).unwrap()(search.config.as_ref());
+    assert!(std::env::vars().any(|(_, value)| value == "synthetic-written-in-catalog"));
+
+    let seen = environment_of_a_command();
+    for key in ["launch", "search", "named", "well-known", "written"] {
+        assert!(!seen.contains(&format!("synthetic-{key}")), "{key}: {seen}");
+    }
+    assert!(seen.contains("synthetic-later"), "no model uses it yet");
+    assert!(
+        seen.contains("not-one-of-lattice-s"),
+        "the rest is the user's"
+    );
+
+    // A model added while running counts once it is loaded, which is before it
+    // can be used
+    let more = json!({"models": {"new": entry("apiKeyEnv", "ADDED_LATER")}});
+    std::fs::write(&catalog, more.to_string()).unwrap();
+    lattice::models::load();
+    assert!(!environment_of_a_command().contains("synthetic-later"));
+
+    // And the person can pass chosen ones on
+    std::env::set_var("LATTICE_PASS_KEYS", "ANTHROPIC_API_KEY, ADDED_LATER");
+    let seen = environment_of_a_command();
+    assert!(seen.contains("synthetic-well-known") && seen.contains("synthetic-later"));
+    assert!(!seen.contains("synthetic-launch"), "only the named ones");
+}
+
+/// Which key web search reads can also come from its default or an assembly.
+#[test]
+fn a_command_does_not_receive_the_key_web_search_reads() {
+    if own_home::ran_in_own_home() {
+        return;
+    }
+    std::env::set_var("BRAVE_API_KEY", "synthetic-brave");
+    std::env::set_var("TAVILY_API_KEY", "synthetic-tavily");
+    lattice::components::web_search::WebSearch::from_config(None);
+    let seen = environment_of_a_command();
+    assert!(!seen.contains("synthetic-brave"));
+    assert!(seen.contains("synthetic-tavily"), "not in use here");
+    let chosen = json!({"backend": "tavily"});
+    lattice::components::web_search::WebSearch::from_config(Some(&chosen));
+    assert!(!environment_of_a_command().contains("synthetic-tavily"));
 }
 
 #[test]

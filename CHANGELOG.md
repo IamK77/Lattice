@@ -27,6 +27,10 @@ release. Published artifacts and their publication dates are recorded in
   paths it does not cover as `unwatched`. Before, the whole watch failed.
 - On macOS, a `Watch` with `recursive: false` on a directory names the directory,
   not the file that was added or removed in it.
+- Commands started by `Run`, and language servers, no longer receive the keys
+  Lattice uses for models and web search, nor `ANTHROPIC_API_KEY` and
+  `DEEPSEEK_API_KEY` in any case. If a project needs one, name its variable
+  at launch: `LATTICE_PASS_KEYS=ANTHROPIC_API_KEY lattice`.
 
 ### Removed
 

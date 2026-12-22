@@ -44,7 +44,7 @@ Lattice opens setup when you first connect a model. Choose **Language / 语言**
 
 Press Esc to go back, or to exit from the first page. See [Returning and saving](model-configuration.md#language-navigation-and-saving) for more controls.
 
-**Looking after your key:** Prefer an environment-variable reference to reduce copies of the key in configuration files. Tools can read both files and environment variables; keys they read enter conversation records and may be sent to the model service with the conversation. Check for keys before committing code or sharing records.
+**Looking after your key:** Prefer an environment-variable reference to reduce copies of the key in configuration files. Commands and language servers start without the keys Lattice uses for models and web search. [Key storage](model-configuration.md#store-a-key) explains how to pass one on. This prevents accidents and is not isolation: a tool can still read a file or another program's environment, and keys it reads enter conversation records and may be sent to the model service with the conversation. Check for keys before committing code or sharing records.
 
 ### Manual configuration (optional)
 

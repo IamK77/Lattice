@@ -277,6 +277,9 @@ impl WebSearch {
             .and_then(Value::as_str)
             .map(str::to_string)
             .or_else(|| backend.default_key_env().map(str::to_string));
+        if let Some(name) = &key_env {
+            crate::models::note_key_env(name);
+        }
         Self {
             backend,
             endpoint,

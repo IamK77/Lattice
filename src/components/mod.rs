@@ -10,6 +10,7 @@ pub use lattice_core::unstable::components::{
 
 pub mod browser_driver;
 pub mod browser_tools;
+mod child_env;
 pub mod code_tools;
 pub mod desktop_cua;
 pub mod desktop_driver;

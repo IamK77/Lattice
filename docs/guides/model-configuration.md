@@ -145,7 +145,13 @@ The supplement is sent to the selected service and retained in the conversation 
 
 `apiKeyEnv` records an environment-variable name in the configuration; `apiKey` records the key itself. Prefer environment variables to reduce copies of keys in files.
 
-Tools can read either location. Keys read from files or command output are saved with tool results in conversation records and may be sent to the model service. Check for keys and other sensitive material before committing configuration or sharing records.
+Commands started by `Run` and language servers do not receive these variables, nor the one web search uses. `ANTHROPIC_API_KEY` and `DEEPSEEK_API_KEY` are left out even when Lattice does not use them. If your project needs one, for example because its tests call a model, name it when you start Lattice; separate several names with commas:
+
+```bash
+LATTICE_PASS_KEYS=ANTHROPIC_API_KEY lattice
+```
+
+Tools can still read the configuration file, and the environment of other programs you run. Keys read from files or command output are saved with tool results in conversation records and may be sent to the model service. Check for keys and other sensitive material before committing configuration or sharing records.
 
 On Unix, setup writes keys with owner-only file permissions; the running agent can read the file too. Platforms that cannot set those permissions use the environment-variable method. Setup leaves your shell startup files in place.
 

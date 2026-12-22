@@ -56,6 +56,9 @@ impl Peer {
             .stdout(Stdio::piped())
             .stderr(Stdio::from(stderr))
             .kill_on_drop(true);
+        // A language server may run the project's own build scripts
+        cmd.env_clear()
+            .envs(crate::components::child_env::inherited());
         if let Some(names) = config["removeEnv"].as_array() {
             for name in names {
                 cmd.env_remove(

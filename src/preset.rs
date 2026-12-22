@@ -817,6 +817,9 @@ pub fn standard_at_depth(cfg: &PresetConfig, depth: u64) -> Result<StandardAssem
     let (registry, factories) = builtin_implementations();
     let scripted = cfg.adapter == "scripted";
     let entry = running_entry(cfg);
+    // Chosen at launch or restored with a conversation, it need not be in the
+    // catalog
+    crate::models::note_key_env(&entry.key_env);
     let supplement = entry.system_prompt_supplement()?;
     let model_config = if scripted {
         cfg.scripted

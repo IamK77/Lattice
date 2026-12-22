@@ -25,7 +25,9 @@
 //! same rule the web-search component already follows.
 
 use crate::kernel::log::REDACTED;
+use std::collections::BTreeSet;
 use std::path::PathBuf;
+use std::sync::Mutex;
 
 use serde_json::Value;
 
@@ -311,6 +313,31 @@ pub fn key_env_names(running: &str) -> Vec<String> {
     names
 }
 
+/// Every variable this process has taken a key from, or may yet.
+static KNOWN_KEY_ENVS: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+
+/// Note that `name` holds a key Lattice uses, before the key is used or staged.
+/// Loading the catalog does this for its entries; whoever takes a key from a
+/// variable the catalog does not name does it for that one.
+pub fn note_key_env(name: &str) {
+    if !name.is_empty() {
+        let mut known = KNOWN_KEY_ENVS.lock().unwrap_or_else(|e| e.into_inner());
+        known.insert(name.to_string());
+    }
+}
+
+/// The variables known to hold a key by now: the well-known ones and every one
+/// noted, a model added since the start included.
+///
+/// Unlike [`key_env_names`] this reads no file. A tool asks each time it starts
+/// a program, on its own thread, where loading the catalog would also stage
+/// keys and so change the environment under everyone else.
+pub fn known_key_envs() -> Vec<String> {
+    let known = KNOWN_KEY_ENVS.lock().unwrap_or_else(|e| e.into_inner());
+    let well_known = WELL_KNOWN_KEY_ENVS.iter().map(|name| name.to_string());
+    well_known.chain(known.iter().cloned()).collect()
+}
+
 /// The VALUES of every key this installation might use, for keeping them off
 /// the ledger.
 ///
@@ -442,6 +469,7 @@ pub(crate) fn merge(document: &Value, here: &str) -> (Vec<Entry>, Vec<String>) {
                 // distinct catalog names into the same credential slot.
                 let encoded: String = id.bytes().map(|byte| format!("{byte:02X}")).collect();
                 let name = format!("LATTICE_KEY_V2_{encoded}");
+                note_key_env(&name);
                 std::env::set_var(&name, literal);
                 Some(name)
             }
@@ -487,6 +515,7 @@ pub(crate) fn merge(document: &Value, here: &str) -> (Vec<Entry>, Vec<String>) {
                  nothing that did — every call to it will fail for want of a key"
             ));
         }
+        note_key_env(&entry.key_env);
         match existing {
             Some(at) => merged[at] = entry,
             None => merged.push(entry),
