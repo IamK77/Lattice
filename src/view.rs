@@ -455,6 +455,15 @@ pub trait View {
     fn transcript_position(&self) -> Option<(TranscriptPosition, isize)> {
         None
     }
+    /// The commands this turn is waiting for, in the order they started.
+    fn commands(&self) -> &[commands::Command] {
+        &[]
+    }
+    /// The command selected in the list for moving one to the background, by
+    /// its request, while that list is open. It may have ended meanwhile.
+    fn command_choice(&self) -> Option<&str> {
+        None
+    }
     /// Which item is highlighted in the input's completion menu (the slash
     /// candidate list). Defaults to the first — a frontend without a selectable
     /// menu (or a ledger replay) need not implement it.

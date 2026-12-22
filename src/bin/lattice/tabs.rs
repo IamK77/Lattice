@@ -1143,6 +1143,7 @@ mod tests {
         let running = lattice::components::shell_tools::COMMAND_STARTED;
         wait_for(&main, &mut ui, running);
         assert!(ui.busy());
+        assert_eq!(ui.commands().len(), 1);
         let mut side_cfg = config();
         side_cfg.scripted = Some(json!({"script":[
             {"status":"ok","text":"test answer"},
@@ -1151,6 +1152,7 @@ mod tests {
         let mut tabs = Tabs::new(&main, side_cfg, &ledger, &mut ui, false);
         assert!(tabs.navigate(&mut ui, Navigation::Open("independent question".into())));
         assert!(ui.tab_line.contains("1:main working"), "{}", ui.tab_line);
+        assert!(ui.commands().is_empty(), "it is the parent that waits");
         finish(tabs.session(), &mut ui);
         assert!(crate::terminal_host::cards::tests::materialize(&ui)
             .iter()
@@ -1162,8 +1164,9 @@ mod tests {
             .iter()
             .any(|event| event.event_type == core_events::TOOL_EXEC_COMPLETED));
         assert!(tabs.navigate(&mut ui, Navigation::Parent));
-        assert!(
-            ui.busy(),
+        assert_eq!(
+            ui.commands().len(),
+            1,
             "switching away did not finish or cancel the parent"
         );
         release.0.write_all(b"go\n").unwrap();

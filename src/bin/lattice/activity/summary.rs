@@ -96,7 +96,7 @@ fn compact(value: u64) -> String {
     value.to_string()
 }
 
-fn elapsed(ms: Option<u64>) -> String {
+pub(in crate::terminal_host) fn elapsed(ms: Option<u64>) -> String {
     let Some(ms) = ms else {
         return "—".into();
     };

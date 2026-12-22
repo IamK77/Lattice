@@ -114,6 +114,8 @@ mod initialization;
 mod modal_key_tests;
 #[path = "recovery.rs"]
 mod recovery;
+#[path = "running_commands.rs"]
+mod running_commands;
 #[path = "shutdown.rs"]
 mod shutdown;
 #[path = "status.rs"]
@@ -378,6 +380,12 @@ impl View for Ui {
             .unwrap_or(self.domain.background.rows())
     }
 
+    fn commands(&self) -> &[view::commands::Command] {
+        self.domain.commands.waiting()
+    }
+    fn command_choice(&self) -> Option<&str> {
+        self.domain.commands.choice()
+    }
     fn skills(&self) -> &[(String, String)] {
         &self.domain.skills
     }
@@ -744,6 +752,7 @@ impl Ui {
             trace,
         )?;
         recovered.apply(self)?;
+        self.domain.commands.recover(reader, through)?;
         if let Some(reason) = &recovered.cold_reason {
             eprintln!("slow recovery for terminal state: {reason}");
         }
@@ -759,6 +768,9 @@ impl Ui {
     ) {
         if self.domain.absorb(event, tick, trace) {
             self.flash = None;
+        }
+        if let Some(note) = self.domain.commands.take_note() {
+            self.flash = Some(note);
         }
         self.turn_clock
             .observe(&self.domain.turn_summary, event, std::time::Instant::now());
@@ -1312,6 +1324,7 @@ fn fold_render(ui: &mut Ui, render: RenderEvent) -> std::io::Result<()> {
         RenderEvent::LedgerFailed(msg) => {
             ui.push_local_card(Entry::Error(format!("{msg}. This conversation has ended.")));
             ui.domain.turns.abandon();
+            ui.domain.commands.abandon();
             ui.domain.authorizations.restore(Vec::new());
             ui.ended = Some(msg);
         }
@@ -1435,6 +1448,9 @@ fn on_key(
                 _ => {}
             }
         }
+        return false;
+    }
+    if running_commands::key(ui, session, key) {
         return false;
     }
     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
@@ -1913,7 +1929,9 @@ where
     // — through tool runs too, so it never blinks out mid-work — and stays put
     // after the turn ends, settling into "Done" rather than vanishing. It only
     // hides before the very first turn.
-    let show_line = view.busy() || view.waiting() || view.done_at().is_some();
+    // While commands are waited for, their rows take that line's place.
+    let mut status = running_commands::lines(view, input_width);
+    let show_line = !status.is_empty() || view.busy() || view.waiting() || view.done_at().is_some();
     // Input submitted while busy waits beside the editor until an ordinary
     // request includes it. Idle submissions go straight into the transcript.
     let queued = view.unseen();
@@ -1925,10 +1943,11 @@ where
     // The receipt brings its own leading blank, so it counts as "something
     // waits below" for the same reason the queued lines do — otherwise two
     // blanks stack up between the line and the receipt.
+    let status_h = status.len().max(1) as u16;
     let think_h: u16 = match (show_line, queued_h > 0 || flash_h > 0) {
         (false, _) => 0,
-        (true, true) => 2,
-        (true, false) => 3,
+        (true, true) => status_h + 1,
+        (true, false) => status_h + 2,
     };
     // The transcript is full-width with one column of padding a side, and the
     // card heads have to be built to fit it — a head is one line by design, so
@@ -2121,12 +2140,14 @@ where
         // a tool, else thinking); finished → the dot settles and the phrase is
         // wiped and typed over to "Done".
         if think_h > 0 {
-            let think = activity::line(view, areas[1].width as usize);
+            if status.is_empty() {
+                status.push(activity::line(view, areas[1].width as usize));
+            }
             frame.render_widget(
-                Paragraph::new(think),
+                Paragraph::new(std::mem::take(&mut status)),
                 ratatui::layout::Rect {
                     y: areas[1].y + 1,
-                    height: 1,
+                    height: areas[1].height.saturating_sub(1).clamp(1, status_h),
                     ..areas[1]
                 },
             );
@@ -2236,6 +2257,11 @@ where
         // half of the bar is not configurable.
         let (keys, mode): (Vec<Span>, bool) = if authorization.is_some() {
             (vec![Span::styled(authorization_panel::KEYS, dimmed)], true)
+        } else if view.command_choice().is_some() {
+            (
+                vec![Span::styled(running_commands::LIST_KEYS, dimmed)],
+                true,
+            )
         } else if view.panel() == Some(AT_COMPONENTS) {
             (
                 vec![Span::styled(

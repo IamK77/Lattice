@@ -25,8 +25,11 @@ release. Published artifacts and their publication dates are recorded in
   or `open_observing`.
 - `Run` waits for its command, however long it takes. Before, a command that ran
   longer than a second moved to the background by itself. While it waits, an
-  interrupt stops the command, and so does closing the conversation. The agent
-  can still start a command in the background itself.
+  interrupt stops the command, and so does closing the conversation. To let a
+  command go on without the agent waiting for it, press Ctrl+B in the terminal
+  interface; when several run, choose one from the list. Inside tmux, whose own
+  prefix is Ctrl+B, press it twice. The agent can still start a command in the
+  background itself.
 - `yieldAfterMs` in the configuration of the shell component is accepted and
   ignored. An assembly of your own needs two more wires: `ui.interrupt` to
   `shell.control`, or an interrupt does not reach a command, and `ui.answer` to
