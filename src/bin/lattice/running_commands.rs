@@ -36,6 +36,9 @@ pub(super) struct RunningCommands {
     /// The command selected in the list, while the list is open. Rows shift
     /// when a command ends, so it is never a row number.
     choice: Option<String>,
+    /// The list closed by itself, and this is why. The person may be about to
+    /// press a key for it.
+    closed: Option<&'static str>,
     note: Option<String>,
     /// The time to show instead of the clock's
     #[cfg(test)]
@@ -66,8 +69,12 @@ impl RunningCommands {
             };
             self.note = Some(format!("{told}\n{}", clip(&command.summary, 56)));
         }
-        if self.movable().next().is_none() {
+        if self.choice.is_some() && self.movable().next().is_none() {
             self.choice = None;
+            self.closed = Some(match self.waiting() {
+                [] => ALL_ENDED,
+                _ => "Those commands are already being moved",
+            });
         }
     }
 
@@ -95,7 +102,11 @@ impl RunningCommands {
 
     /// The conversation is over, and no outcome will come.
     pub fn abandon(&mut self) {
-        *self = Self::default();
+        let closed = self.choice.is_some().then_some(ALL_ENDED);
+        *self = Self {
+            closed,
+            ..Self::default()
+        };
     }
 
     fn movable(&self) -> impl DoubleEndedIterator<Item = &Command> {
@@ -123,6 +134,13 @@ impl RunningCommands {
 pub(super) fn key(ui: &mut Ui, session: Option<&Session>, key: KeyEvent) -> bool {
     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
     let commands = &mut ui.domain.commands;
+    if let Some(told) = commands.closed.take() {
+        // Meant for the list, not for the draft or the turn.
+        if matches!(key.code, KeyCode::Enter | KeyCode::Esc) {
+            ack(ui, told);
+            return true;
+        }
+    }
     let target = match (key.code, commands.choice.take()) {
         (KeyCode::Char('b'), None) if ctrl => {
             let mut movable = commands.movable().map(|command| command.started.clone());
@@ -172,25 +190,41 @@ pub(super) fn key(ui: &mut Ui, session: Option<&Session>, key: KeyEvent) -> bool
 }
 
 /// The rows of the running-status area, or none when nothing is waited for.
-pub(super) fn lines(view: &dyn View, width: usize) -> Vec<Line<'static>> {
+/// Never more than `height`, but always the selected command: what Enter would
+/// move has to be on screen.
+pub(super) fn lines(view: &dyn View, width: usize, height: usize) -> Vec<Line<'static>> {
     let commands = view.commands();
     let now = view.now();
     let elapsed = |command: &Command| {
         let ms = command.since.map(|since| (now - since).max(0) as u64);
         activity::elapsed(ms)
     };
-    let mut lines = vec![match commands {
+    let head = match commands {
         [] => return Vec::new(),
         [only] => activity::running(view, "Running", &elapsed(only)),
         _ => activity::running(view, &format!("Running {} commands", commands.len()), ""),
-    }];
+    };
     // While a card waits for an answer the keys are its own.
     let answering = view.pending_auth().is_some();
     let choice = view.command_choice().filter(|_| !answering);
     let selected = commands
         .iter()
         .position(|command| Some(command.started.as_str()) == choice);
-    let shown = if choice.is_some() { LIST_ROWS } else { ROWS };
+    let hint = match commands {
+        [only] if only.moving => Some(MOVING),
+        _ if answering || choice.is_some() => None,
+        _ if commands.iter().all(|command| command.moving) => None,
+        _ => Some("Ctrl+B Move to background"),
+    };
+    let room = height.saturating_sub(1 + usize::from(hint.is_some()));
+    let shown = match choice {
+        Some(_) => LIST_ROWS.min(room).max(1),
+        None => ROWS.min(room),
+    };
+    let mut lines = Vec::new();
+    if choice.is_none() || height > 1 {
+        lines.push(head);
+    }
     // The window follows the selection.
     let first = selected.map_or(0, |at| (at + 1).saturating_sub(shown));
     let hidden = commands.len().saturating_sub(shown);
@@ -217,15 +251,11 @@ pub(super) fn lines(view: &dyn View, width: usize) -> Vec<Line<'static>> {
             Span::styled(suffix, dim),
         ]));
     }
-    let hint = match commands {
-        [only] if only.moving => Some(MOVING),
-        _ if answering || choice.is_some() => None,
-        _ if commands.iter().all(|command| command.moving) => None,
-        _ => Some("Ctrl+B Move to background"),
-    };
     lines.extend(hint.map(|hint| Line::from(Span::styled(format!("{INDENT}{hint}"), dim))));
+    lines.truncate(height.max(1));
     lines
 }
 
+const ALL_ENDED: &str = "Those commands have already ended";
 const INDENT: &str = "   ";
 const MOVING: &str = "Moving to background…";

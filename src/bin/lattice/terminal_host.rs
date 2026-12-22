@@ -1915,12 +1915,10 @@ where
     let sel = view.hint_sel().min(hint.len().saturating_sub(1));
     // Rendering and cursor navigation use the same wrapped screen rows.
     let input = view.input();
-    let input_width = term
+    let size = term
         .size()
-        .map_err(backend_error::IntoIoError::into_io_error)?
-        .width
-        .saturating_sub(4)
-        .max(1) as usize;
+        .map_err(backend_error::IntoIoError::into_io_error)?;
+    let input_width = size.width.saturating_sub(4).max(1) as usize;
     let input_layout = lattice::editor::InputLayout::new(&input, input_width);
     let input_h = if mode_h > 0 {
         mode_h
@@ -1932,9 +1930,8 @@ where
     // — through tool runs too, so it never blinks out mid-work — and stays put
     // after the turn ends, settling into "Done" rather than vanishing. It only
     // hides before the very first turn.
-    // While commands are waited for, their rows take that line's place.
-    let mut status = running_commands::lines(view, input_width);
-    let show_line = !status.is_empty() || view.busy() || view.waiting() || view.done_at().is_some();
+    let show_line =
+        !view.commands().is_empty() || view.busy() || view.waiting() || view.done_at().is_some();
     // Input submitted while busy waits beside the editor until an ordinary
     // request includes it. Idle submissions go straight into the transcript.
     let queued = view.unseen();
@@ -1946,11 +1943,29 @@ where
     // The receipt brings its own leading blank, so it counts as "something
     // waits below" for the same reason the queued lines do — otherwise two
     // blanks stack up between the line and the receipt.
+    //
+    // While commands are waited for, their rows take that line's place, in as
+    // much room as everything else leaves. The transcript gives way to a list
+    // to choose from, and the blank rows give way to both.
+    let transcript_h = match view.command_choice() {
+        Some(_) if authorization.is_none() => 0,
+        _ => 3,
+    };
+    let tabs_h = u16::from(!view.tabs().is_empty());
+    let taken = tabs_h + transcript_h + queued_h + hint_h + flash_h + input_h + 2 + 1;
+    let room = size.height.saturating_sub(taken);
+    let above = u16::from(view.commands().is_empty() || room > 1);
+    let mut status = running_commands::lines(view, input_width, (room - above.min(room)) as usize);
     let status_h = status.len().max(1) as u16;
-    let think_h: u16 = match (show_line, queued_h > 0 || flash_h > 0) {
-        (false, _) => 0,
-        (true, true) => status_h + 1,
-        (true, false) => status_h + 2,
+    let below = match (status.is_empty(), queued_h > 0 || flash_h > 0) {
+        (_, true) => 0,
+        (true, false) => 1,
+        (false, false) => u16::from(room > above + status_h),
+    };
+    let think_h: u16 = if show_line {
+        above + status_h + below
+    } else {
+        0
     };
     // The transcript is full-width with one column of padding a side, and the
     // card heads have to be built to fit it — a head is one line by design, so
@@ -1976,7 +1991,7 @@ where
         // thinking line), so the menu hugs the box the user is typing in
         // rather than floating up by the "Done" line.
         let areas = Layout::vertical([
-            Constraint::Min(3),              // transcript
+            Constraint::Min(transcript_h),   // transcript
             Constraint::Length(think_h),     // thinking line + blank (0 when idle)
             Constraint::Length(queued_h),    // said but not yet in front of the model
             Constraint::Length(hint_h),      // slash candidates (0 when not typing /)
@@ -2149,8 +2164,8 @@ where
             frame.render_widget(
                 Paragraph::new(std::mem::take(&mut status)),
                 ratatui::layout::Rect {
-                    y: areas[1].y + 1,
-                    height: areas[1].height.saturating_sub(1).clamp(1, status_h),
+                    y: areas[1].y + above,
+                    height: areas[1].height.saturating_sub(above).clamp(1, status_h),
                     ..areas[1]
                 },
             );

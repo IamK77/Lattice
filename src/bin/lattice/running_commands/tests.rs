@@ -122,11 +122,17 @@ impl Screen {
         assert_eq!(self.ui.draft.editor().cursor(), "half a ".len());
     }
 
-    /// The commands this screen asked to move, once the session is closed.
-    fn asked(self) -> Vec<String> {
+    /// What this screen sent, once the session is closed.
+    fn sent(self) -> Vec<EventEnvelope> {
         let log = self.session.finish_shutdown().unwrap().log;
         let events = log.replay(1).unwrap().into_iter();
-        let moves = events.filter(|e| e.payload["channel"] == MOVE_CHANNEL);
+        events.filter(|e| e.source == "ui").collect()
+    }
+
+    /// The commands among that which it asked to move.
+    fn asked(self) -> Vec<String> {
+        let sent = self.sent().into_iter();
+        let moves = sent.filter(|e| e.payload["channel"] == MOVE_CHANNEL);
         moves
             .map(|e| e.payload["started"].as_str().unwrap().to_string())
             .collect()
@@ -282,6 +288,86 @@ fn leaving_the_list_and_choosing_what_has_ended_move_nothing() {
     assert_eq!(screen.status(60)[1], " ▸ three");
     screen.assert_draft_kept();
     assert!(screen.asked().is_empty());
+}
+
+/// The person is about to press Enter or Esc for the list when the last command
+/// ends and closes it. That key must not reach the draft or the turn.
+#[test]
+fn a_key_meant_for_a_list_that_just_closed_goes_nowhere() {
+    let told = "Those commands have already ended";
+    for key in [KeyCode::Enter, KeyCode::Esc] {
+        let mut screen = Screen::new();
+        let commands = ["one", "two"].map(|name| (name, screen.run(name)));
+        screen.ctrl_b();
+        for (name, started) in &commands {
+            screen.complete(name, started, "ok", json!({"exit_code": 0}));
+        }
+        assert!(screen.ui.command_choice().is_none());
+        assert!(screen.ui.busy(), "so Esc would interrupt");
+        screen.press(key, KeyModifiers::NONE);
+        assert_eq!(screen.ui.flash.as_deref(), Some(told));
+        screen.assert_draft_kept();
+        // Only that one. The next Enter is for the draft again.
+        screen.press(KeyCode::Enter, KeyModifiers::NONE);
+        let sent = screen.sent();
+        assert_eq!(sent.len(), 1, "{sent:#?}");
+        assert_eq!(sent[0].payload["text"], "half a thought");
+    }
+    // Any other key does what it does, and then so does Enter.
+    let mut screen = Screen::new();
+    let commands = ["one", "two"].map(|name| (name, screen.run(name)));
+    screen.ctrl_b();
+    for (name, started) in &commands {
+        screen.complete(name, started, "ok", json!({"exit_code": 0}));
+    }
+    screen.press(KeyCode::Char('n'), KeyModifiers::NONE);
+    screen.press(KeyCode::Enter, KeyModifiers::NONE);
+    let sent = screen.sent();
+    assert_eq!(sent.len(), 1, "{sent:#?}");
+    assert_eq!(sent[0].payload["text"], "half a nthought");
+    // The conversation may end under the list as well.
+    let mut screen = Screen::new();
+    screen.run("one");
+    screen.run("two");
+    screen.ctrl_b();
+    let failed = RenderEvent::LedgerFailed("disk full".into());
+    fold_render(&mut screen.ui, failed).unwrap();
+    screen.press(KeyCode::Enter, KeyModifiers::NONE);
+    assert_eq!(screen.ui.flash.as_deref(), Some(told));
+    screen.assert_draft_kept();
+    assert!(screen.sent().is_empty());
+}
+
+/// Whatever Enter would move can be seen, down to a terminal with one row to
+/// spare, with a draft of several lines and with lines waiting to be read.
+#[test]
+fn the_selected_command_is_on_screen_at_any_height() {
+    let mut screen = Screen::new();
+    screen.ui.tab_line = "[1:main working]".into();
+    for name in 1..=8 {
+        screen.run(&format!("job-{name}"));
+    }
+    screen.ctrl_b();
+    for name in 1..=8 {
+        for (draft, rows) in [("one line", 1), ("a\nb\nc\nd", 4)] {
+            screen.ui.draft.edit().set(draft);
+            // The tabs, the box around the draft, the keys, and one more.
+            for height in rows + 5..=30 {
+                let frame = snapshot(&screen.ui, 60, height);
+                let selected = format!(" ▸ job-{name} ");
+                assert!(frame.has(&selected), "{height}: {:#?}", frame.rows);
+                assert!(frame.has(LIST_KEYS), "{height}: {:#?}", frame.rows);
+                assert!(frame.has("❯ "), "{height}: {:#?}", frame.rows);
+            }
+        }
+        screen.press(KeyCode::Down, KeyModifiers::NONE);
+    }
+    // Without the list, what runs and the key go last.
+    screen.press(KeyCode::Esc, KeyModifiers::NONE);
+    screen.ui.draft.edit().set("one line");
+    let frame = snapshot(&screen.ui, 60, 11);
+    assert!(frame.has("Running 8 commands"), "{:#?}", frame.rows);
+    assert!(frame.has("Ctrl+B Move to background"), "{:#?}", frame.rows);
 }
 
 /// Nine rows cannot be shown, and the one selected always is.
