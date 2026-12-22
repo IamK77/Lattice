@@ -1622,3 +1622,96 @@ fn a_derived_stream_records_where_it_came_from() {
 
     daemon.stop();
 }
+
+/// A stream whose ledger cannot be written ends and says so; the daemon and
+/// its other streams go on.
+#[test]
+fn a_failed_ledger_write_ends_one_stream_and_not_the_daemon() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("lattice.sock");
+    let root = dir.path().to_path_buf();
+    let daemon = Daemon::serve(&socket, move || {
+        StreamHost::new([("chat".to_string(), chat_template())].into())
+            .with_ledger_path(move |stream| Some(root.join(format!("{stream}.ledger"))))
+    })
+    .unwrap();
+    let mut client = Client::connect(&socket);
+    for stream in ["broken", "healthy"] {
+        client.send(&ClientMessage::Attach {
+            stream: stream.into(),
+            template: Some("chat".into()),
+            derive_from: None,
+            capabilities: vec![],
+        });
+        client.read_until(|m| matches!(m, ServerMessage::Attached { .. }));
+    }
+    // The start of a record nobody finished: the next append notices it.
+    let active = std::fs::read_dir(dir.path().join("broken.ledger"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|kind| kind == "jsonl"))
+        .max()
+        .unwrap();
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(active)
+        .unwrap()
+        .write_all(b"{")
+        .unwrap();
+    client.send(&ClientMessage::SendText {
+        stream: "broken".into(),
+        text: "lost".into(),
+    });
+    let said = client.read_until(|m| matches!(m, ServerMessage::Error { .. }));
+    let Some(ServerMessage::Error { stream, message }) = said.last() else {
+        panic!("no error arrived: {said:?}");
+    };
+    assert_eq!(stream.as_deref(), Some("broken"));
+    assert!(
+        message.starts_with("cannot write the ledger: "),
+        "{message}"
+    );
+    // Whoever asks for it afterwards is told as well, not left waiting.
+    client.send(&ClientMessage::SendText {
+        stream: "broken".into(),
+        text: "anyone there?".into(),
+    });
+    let again = client.read_until(|m| matches!(m, ServerMessage::Error { .. }));
+    assert_eq!(
+        serde_json::to_value(again.last()).unwrap(),
+        serde_json::to_value(said.last()).unwrap()
+    );
+    let mut late = Client::connect(&socket);
+    late.send(&ClientMessage::Attach {
+        stream: "broken".into(),
+        template: Some("chat".into()),
+        derive_from: None,
+        capabilities: vec![],
+    });
+    let refused = late.read_until(|_| true);
+    assert_eq!(
+        serde_json::to_value(refused.last()).unwrap(),
+        serde_json::to_value(said.last()).unwrap()
+    );
+    // Refused at the door, and still answered.
+    late.send(&ClientMessage::SendText {
+        stream: "broken".into(),
+        text: "hello?".into(),
+    });
+    let refused = late.read_until(|_| true);
+    assert_eq!(
+        serde_json::to_value(refused.last()).unwrap(),
+        serde_json::to_value(said.last()).unwrap()
+    );
+
+    client.send(&ClientMessage::SendText {
+        stream: "healthy".into(),
+        text: "hello".into(),
+    });
+    let said = client
+        .read_until(|m| matches!(m, ServerMessage::Quiescent { stream } if stream == "healthy"));
+    assert!(said.iter().any(|m| matches!(m, ServerMessage::Appended { event, .. }
+        if event.event_type == ce::OUTPUT_REPLY && event.payload["text"] == "hello from the daemon")));
+    drop(client);
+    daemon.stop();
+}

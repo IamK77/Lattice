@@ -22,7 +22,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -32,7 +32,7 @@ use super::history::{self, Projection};
 use crate::contracts::core_events as ce;
 use crate::contracts::event::EventDraft;
 use crate::daemon::protocol::{AttachmentHistory, ClientMessage, HistoryCursor, ServerMessage};
-use crate::kernel::host::{Injector, Kernel};
+use crate::kernel::host::{Injector, Kernel, KernelError};
 use crate::kernel::log::LogReader;
 use crate::kernel::stream_host::StreamHost;
 
@@ -86,6 +86,8 @@ struct StreamDriver {
     injector: Injector,
     bindings: Watchers,
     provenance: Option<(String, String)>,
+    /// Why this stream is over, once its ledger could not be written.
+    failure: Arc<OnceLock<String>>,
     /// Kept so a stopping daemon can WAIT for this stream to wind down.
     /// Without it the process simply ended and every stream's kernel was
     /// still holding its in-flight work — no stop protocol, no sealing.
@@ -366,6 +368,16 @@ fn core_loop(
             // protocol happened at all.
             CoreMessage::Shutdown => break,
         };
+        if let Some((stream, reason)) = message
+            .input_for()
+            .and_then(|stream| Some((stream, drivers.get(stream)?.failure.get()?)))
+        {
+            let _ = outbox.send(ServerMessage::Error {
+                stream: Some(stream.to_string()),
+                message: reason.clone(),
+            });
+            continue;
+        }
         // EOF ends a binding, not commands already parsed from the socket.
         // Bindings independently reject dead subscriptions and scoped controls;
         // ordinary accepted input still reaches the flow without live permission.
@@ -682,14 +694,18 @@ fn open_driver(
         .expect("configured stream bindings")
         .clone();
     let watchers = bindings.clone();
-    let thread =
-        std::thread::spawn(move || drive_stream(stream_id, kernel, watchers, cmd_rx, projection));
+    let failure = Arc::<OnceLock<String>>::default();
+    let failed = Arc::clone(&failure);
+    let thread = std::thread::spawn(move || {
+        drive_stream(stream_id, kernel, watchers, cmd_rx, projection, failed)
+    });
     Ok(StreamDriver {
         cmd: cmd_tx,
         reader,
         injector,
         bindings,
         provenance,
+        failure,
         thread: Some(thread),
     })
 }
@@ -705,6 +721,7 @@ fn drive_stream(
     watchers: Watchers,
     commands: mpsc::Receiver<DriverCmd>,
     projection: Arc<Mutex<Projection>>,
+    failure: Arc<OnceLock<String>>,
 ) {
     // The daemon is a host: it owns a kernel, so it is the one that can rewire
     // one. Same locations the terminal UI installs into, so a tool installed
@@ -861,6 +878,11 @@ fn drive_stream(
                 // Same moment, same reason as the session behind the terminal
                 // UI: an install rewires the kernel, so only its host can do it
                 if let Err(err) = workshop.run(&mut kernel) {
+                    if matches!(err, KernelError::Ledger(_)) {
+                        // Set first: input sent after a client has seen the
+                        // error is answered with it.
+                        let _ = failure.set(err.to_string());
+                    }
                     broadcast(
                         &watchers,
                         ServerMessage::Error {
@@ -868,6 +890,10 @@ fn drive_stream(
                             message: err.to_string(),
                         },
                     );
+                    if matches!(err, KernelError::Ledger(_)) {
+                        let _ = kernel.shutdown();
+                        return refuse_commands(&stream, &err.to_string(), commands);
+                    }
                 }
                 broadcast(
                     &watchers,
@@ -879,6 +905,33 @@ fn drive_stream(
         }
     }
     let _ = kernel.shutdown();
+}
+
+/// What is left of a driver whose ledger failed: the stream is over, and every
+/// client that still asks for it is told why. Input is refused before it gets
+/// here. The other streams have their own drivers and go on; this one opens
+/// again when the daemon restarts.
+fn refuse_commands(stream: &str, reason: &str, commands: mpsc::Receiver<DriverCmd>) {
+    while let Ok(command) = commands.recv() {
+        match command {
+            DriverCmd::Stop => return,
+            // A timer or a watcher may outlive the kernel and go on waking it.
+            DriverCmd::Unsubscribe { .. } | DriverCmd::Wake => {}
+            DriverCmd::Subscribe { outbox, .. } => {
+                let _ = outbox.send(ServerMessage::Error {
+                    stream: Some(stream.to_string()),
+                    message: reason.to_string(),
+                });
+            }
+            DriverCmd::History { cursor, outbox, .. } => {
+                let _ = outbox.send(ServerMessage::HistoryError {
+                    stream: stream.to_string(),
+                    cursor,
+                    message: reason.to_string(),
+                });
+            }
+        }
+    }
 }
 
 /// The handshake's capability check: what this assembly may expect of a

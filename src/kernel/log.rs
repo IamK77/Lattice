@@ -3,7 +3,7 @@ use std::fmt;
 use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -31,6 +31,7 @@ mod storage_tests;
 
 /// Audit violation: an event rejected at the log's entry point
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum AuditViolation {
     /// Unregistered event type
     UnregisteredType(String),
@@ -42,6 +43,9 @@ pub enum AuditViolation {
     MissingReason(String),
     /// Payload does not conform to the type's registered schema
     InvalidPayload { event_type: String, problem: String },
+    /// The event could not be made durable. Every later append is refused too:
+    /// see [`EventLog::write_failure`].
+    LedgerWrite(String),
 }
 
 impl fmt::Display for AuditViolation {
@@ -58,6 +62,7 @@ impl fmt::Display for AuditViolation {
                 f,
                 "payload rejected by the schema of {event_type}: {problem}"
             ),
+            Self::LedgerWrite(problem) => write!(f, "cannot write the ledger: {problem}"),
         }
     }
 }
@@ -222,6 +227,7 @@ pub struct LogReader {
     history: SharedHistory,
     pending: Arc<Mutex<checkpoint::PendingCache>>,
     cost: Arc<ReadCost>,
+    closed: Arc<AtomicBool>,
 }
 
 #[path = "log_reader.rs"]
@@ -236,8 +242,8 @@ mod reader;
 ///
 /// Invariant: delivery never precedes recording (the event is fsynced before
 /// `append` returns). Group commit can become a performance knob later; a
-/// failed write crashes the kernel — fail-stop, the log is the source of
-/// truth.
+/// failed write closes the log to further events — fail-stop, the log is the
+/// source of truth.
 pub struct EventLog {
     /// The stream this log is the ledger of — one log, one stream
     stream: String,
@@ -249,6 +255,9 @@ pub struct EventLog {
     validators: HashMap<String, jsonschema::Validator>,
     handlers: Vec<(u64, Handler)>,
     next_handler_id: u64,
+    /// Set by the first failed write; see [`EventLog::write_failure`].
+    write_failure: Option<std::io::Error>,
+    closed: Arc<AtomicBool>,
     /// Byte position of the next append in the sole backing writer.
     writer_position: u64,
     /// Applied to every event on its way in (see [`Redactor`])
@@ -608,6 +617,8 @@ impl EventLog {
             validators,
             handlers: Vec::new(),
             next_handler_id: 0,
+            write_failure: None,
+            closed: Arc::default(),
             writer_position,
             redactor: Redactor::default(),
             cost: Arc::default(),
@@ -706,7 +717,14 @@ impl EventLog {
             history: Arc::clone(&self.history),
             pending: Arc::clone(&self.pending),
             cost: Arc::clone(&self.cost),
+            closed: Arc::clone(&self.closed),
         }
+    }
+
+    /// Set the moment a write fails, for threads that must not start on the
+    /// next recorded event once nothing can be recorded about it.
+    pub(super) fn closed(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.closed)
     }
 
     /// Move this payload's documents out to files, leaving references (see
@@ -728,6 +746,9 @@ impl EventLog {
         mut draft: EventDraft,
         source: &str,
     ) -> Result<EventEnvelope, AuditViolation> {
+        if let Some(error) = &self.write_failure {
+            return Err(AuditViolation::LedgerWrite(error.to_string()));
+        }
         let decl = self
             .types
             .get(&draft.event_type)
@@ -806,15 +827,17 @@ impl EventLog {
         // cost more than the thing being measured.
         let line = serde_json::to_string(&event).expect("envelope serialization cannot fail");
         if let Some(ledger) = &self.segmented {
-            let mut ledger = ledger.lock().map_err(|_| {
-                AuditViolation::HistoryRead("segmented ledger lock poisoned".into())
-            })?;
-            ledger
-                .validate_append(&event)
-                .map_err(|error| AuditViolation::HistoryRead(error.to_string()))?;
-            ledger
-                .append_validated_line(&event, line.as_bytes())
-                .expect("durable segmented ledger append failed");
+            let written = match ledger.lock() {
+                Ok(mut ledger) => {
+                    ledger
+                        .validate_append(&event)
+                        .map_err(|error| AuditViolation::HistoryRead(error.to_string()))?;
+                    ledger.append_validated_line(&event, line.as_bytes())
+                }
+                // Whoever held it panicked, perhaps halfway through a write.
+                Err(_) => Err(std::io::Error::other("segmented ledger lock poisoned")),
+            };
+            written.map_err(|error| self.fail_write(error))?;
         }
         if let Some(writer) = &mut self.writer {
             // External writers are unsupported. Refuse a displaced append
@@ -834,19 +857,38 @@ impl EventLog {
                 }
                 Ok(())
             })();
-            commit.expect("failed to commit the log at its indexed position");
+            commit.map_err(|error| self.fail_write(error))?;
         }
 
-        self.history
+        // The event is durable but cannot be found again, so nothing after it
+        // can be checked against it. The next open rebuilds the index.
+        let indexed = self
+            .history
             .write()
             .expect("log history lock poisoned")
-            .push(&event, self.writer_position, line.as_bytes())
-            .expect("failed to index the committed event");
+            .push(&event, self.writer_position, line.as_bytes());
+        indexed.map_err(|error| self.fail_write(error))?;
         self.writer_position += line.len() as u64 + 1;
         for (_, handler) in &mut self.handlers {
             handler(&event);
         }
         Ok(event)
+    }
+
+    /// Why this ledger stopped accepting events, if a write failed.
+    ///
+    /// A failed write is final for this handle: what reached the disk is
+    /// unknown until the ledger is opened again, and an event recorded after a
+    /// lost one would hide the gap. Reading stays possible.
+    pub fn write_failure(&self) -> Option<&std::io::Error> {
+        self.write_failure.as_ref()
+    }
+
+    fn fail_write(&mut self, error: std::io::Error) -> AuditViolation {
+        let violation = AuditViolation::LedgerWrite(error.to_string());
+        self.write_failure = Some(error);
+        self.closed.store(true, Ordering::Release);
+        violation
     }
 
     pub fn get(&self, id: &str) -> std::io::Result<Option<EventEnvelope>> {

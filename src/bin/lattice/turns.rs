@@ -22,6 +22,8 @@ pub(super) struct Turns {
     done_at: Option<usize>,
     optimistic: bool,
     ended: bool,
+    /// The conversation is over: see [`Turns::abandon`].
+    abandoned: bool,
 }
 
 impl Turns {
@@ -61,7 +63,7 @@ impl Turns {
     }
     /// Side-conversation submission only marks activity; it has never reset Done.
     pub fn activate(&mut self) {
-        self.busy = true;
+        self.busy = !self.abandoned;
     }
     /// Local operations such as model switching finish on a quiet notice.
     pub fn optimistic_activity(&mut self) {
@@ -71,7 +73,7 @@ impl Turns {
     /// Chat input must return through the ledger before old notices can settle it.
     pub fn submitted_input(&mut self) {
         self.optimistic_activity();
-        self.optimistic = true;
+        self.optimistic = !self.abandoned;
     }
     pub fn quiescent(&mut self, tick: usize) {
         // An uncorrelated quiet notice cannot settle an audited active turn,
@@ -83,6 +85,16 @@ impl Turns {
             self.done_at = Some(tick);
         }
         self.busy = false;
+    }
+
+    /// No boundary will ever arrive, neither for what was running nor for
+    /// anything still asked of this conversation.
+    pub fn abandon(&mut self) {
+        self.abandoned = true;
+        self.busy = false;
+        self.optimistic = false;
+        self.history.busy = false;
+        self.history.waiting = false;
     }
 
     /// Returns whether the coordinator must clear the receipt and turn tally.

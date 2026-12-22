@@ -1009,10 +1009,16 @@ pub fn service(
         return Ok(false);
     }
     for req in removals {
+        if kernel.check_ledger().is_err() {
+            return Ok(true); // running the kernel again reports it
+        }
         let outcome = remove(kernel, &req, overlay);
         answer(kernel, UNINSTALL_TOOL, &req, Ok(outcome));
     }
     for req in fetches {
+        if kernel.check_ledger().is_err() {
+            return Ok(true); // running the kernel again reports it
+        }
         let outcome = fetch_and_install(
             kernel,
             &req,
@@ -1024,6 +1030,9 @@ pub fn service(
         answer(kernel, INSTALL_FROM_TOOL, &req, outcome);
     }
     for req in builds {
+        if kernel.check_ledger().is_err() {
+            return Ok(true); // running the kernel again reports it
+        }
         let outcome = build_and_install(
             kernel,
             &req,
@@ -1106,9 +1115,12 @@ fn remove_installed(
     overlay: Option<&Path>,
     reason: &str,
 ) -> Result<(), String> {
-    // With exclusive access to the kernel, uninstall's only rejection (an
-    // absent instance) is checked before committing persistence. A failed
-    // disk write leaves the live instance untouched.
+    // With exclusive access to the kernel, what makes uninstall refuse is
+    // checked before committing persistence: a ledger that already failed, or
+    // an absent instance. A failed overlay write leaves the live instance
+    // untouched. If recording the removal is the write that fails, the overlay
+    // is already changed, which is what was asked for.
+    kernel.check_ledger().map_err(|error| error.to_string())?;
     if !kernel.assembly().instances.contains_key(instance) {
         return Err(format!("no instance named {instance} is assembled"));
     }

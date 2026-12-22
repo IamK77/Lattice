@@ -80,6 +80,25 @@ pub enum ClientMessage {
     Interrupt { stream: String },
 }
 
+impl ClientMessage {
+    /// The stream this message puts something into, if it does. An interrupt
+    /// does not count: there is nothing to answer when nothing is running.
+    pub(super) fn input_for(&self) -> Option<&str> {
+        match self {
+            Self::SendText { stream, .. }
+            | Self::Authorize { stream, .. }
+            | Self::SetPermission { stream, .. }
+            | Self::AuthorizeOperation { stream, .. }
+            | Self::RevokeGrant { stream, .. }
+            | Self::ManageExperts { stream, .. } => Some(stream),
+            Self::Attach { .. }
+            | Self::History { .. }
+            | Self::Detach { .. }
+            | Self::Interrupt { .. } => None,
+        }
+    }
+}
+
 pub const PERMISSIONS_CAPABILITY: &str = "operation-permissions-v1";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

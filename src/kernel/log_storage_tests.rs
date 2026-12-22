@@ -222,11 +222,12 @@ fn external_length_changes_fail_before_publishing_an_unreadable_event() {
                 .unwrap();
         }
         let observed = std::fs::read(file.path()).unwrap();
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            append(&mut log, "must not publish")
-        }));
+        let result = log.append(
+            EventDraft::new("fixture.event", &[], json!({"text": "must not publish"})),
+            "ui",
+        );
         assert!(
-            result.is_err(),
+            matches!(result, Err(AuditViolation::LedgerWrite(_))),
             "a displaced writer must fail-stop before delivery"
         );
         assert_eq!(log.reader().len(), 1);

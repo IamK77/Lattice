@@ -35,7 +35,13 @@ impl LogReader {
             history: Arc::new(std::sync::RwLock::new(history)),
             pending: Arc::default(),
             cost: Arc::default(),
+            closed: Arc::default(),
         })
+    }
+
+    /// Whether the ledger behind this handle has stopped taking events.
+    pub(crate) fn is_closed(&self) -> bool {
+        self.closed.load(std::sync::atomic::Ordering::Acquire)
     }
 
     pub(crate) fn identity(&self) -> super::ReaderIdentity {

@@ -55,6 +55,7 @@ impl Main {
             tick: 0,
             browsing: browsing::Browsing::default(),
             flash: None,
+            ended: None,
             recovery: None,
             parts: self.parts,
             panel: panels::navigation::PanelNavigation::default(),
