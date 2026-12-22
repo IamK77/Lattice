@@ -1,7 +1,7 @@
 {
-  "previous": null,
+  "previous": "0.1.0",
   "schema": 1,
-  "source": "25627f0c0f4ca0aa815091254431a9d47dbab305",
-  "source_branch": "develop",
-  "version": "0.1.0"
+  "source": "1493e66db4ec8d00c25e8f76a1cd131b08979bb3",
+  "source_branch": "main",
+  "version": "0.2.0"
 }

@@ -7,6 +7,8 @@ release. Published artifacts and their publication dates are recorded in
 
 ## [Unreleased]
 
+## [0.2.0]
+
 ### Security
 
 - Before a component is installed, Lattice runs it to test it. These test runs could see the environment variables that hold your model keys; now they are withheld, as they already were after installation. `lattice prompt` withholds them from installed components too. Lattice withholds the variables named in your model catalog and in the assembly, the one for web search included, the one the model in use needs, and `DEEPSEEK_API_KEY` and `ANTHROPIC_API_KEY`; a model added later counts for components that start after that. A component still receives a variable that its own configuration names, unless Lattice uses the same one. Other variables, including other keys, stay visible to components. If you installed, or tried to install, components that you do not trust with 0.1.0, replace the keys that were set at the time.
