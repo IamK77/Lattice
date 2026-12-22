@@ -948,7 +948,11 @@ fn panel_lines(at: (usize, usize), view: &dyn View, width: usize) -> Vec<Line<'s
         return panels::grants::lines(view, width);
     }
     let picture = match at {
-        AT_CONTEXT => context_picture(view, width),
+        AT_CONTEXT => {
+            let mut top = panels::context::summary(view, width);
+            top.extend(context_picture(view, width));
+            top
+        }
         // Keep the calendar read separate and before the totals read.
         AT_USAGE => panels::usage::calendar(&usage_by_day(view), width),
         _ => Vec::new(),

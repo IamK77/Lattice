@@ -77,6 +77,10 @@ impl View for Context {
     }
 }
 
+fn text(lines: &[Line]) -> Vec<String> {
+    lines.iter().map(Line::to_string).collect()
+}
+
 #[test]
 fn compaction_panel_explains_the_pause_and_retry_without_usage_data() {
     use lattice::components::context_gate::{CompactionFailure, CompactionStatus};
@@ -93,25 +97,71 @@ fn compaction_panel_explains_the_pause_and_retry_without_usage_data() {
         }),
         ..Default::default()
     };
+    let reason = "  Auto-compact paused: fixture transport failure";
+    let retry = "  Messages stop when nearly full · /compact tries again";
+    assert_eq!(text(&summary(&view, 60)), [reason, retry, ""]);
+    // The event to look the failure up by is kept, away from the summary.
     let output = rows(&view);
-    assert!(output[0].1.contains("paused"));
-    assert!(output
-        .iter()
-        .any(|(key, value)| key == "failure"
-            && value == "stream_read_error: fixture transport failure"));
-    assert!(output
-        .iter()
-        .any(|(key, value)| key == "recorded at" && value == "failed-call"));
-    assert!(output.iter().any(|(_, value)| value.contains("/compact")));
+    assert!(output.contains(&(
+        "compact error".into(),
+        "stream_read_error · failed-call".into()
+    )));
     assert!(output
         .iter()
         .any(|(_, value)| value.contains("nothing sent yet")));
+    // An attempt under way does not end the pause; it cannot be asked for twice.
     view.compaction.as_mut().unwrap().in_flight = true;
-    assert!(rows(&view)[0].1.contains("remains paused"));
-    view.compaction.as_mut().unwrap().failure = None;
-    assert_eq!(rows(&view)[0].1, "Compaction in progress");
-    view.compaction.as_mut().unwrap().in_flight = false;
-    assert_eq!(rows(&view)[0].1, "No recorded compaction pause");
+    let running = "  Messages stop when nearly full";
+    assert_eq!(text(&summary(&view, 60)), [reason, running, ""]);
+    // Without a failure there is nothing to explain, running or not.
+    for in_flight in [true, false] {
+        view.compaction = Some(CompactionStatus {
+            in_flight,
+            failure: None,
+        });
+        assert!(summary(&view, 60).is_empty());
+        assert_eq!(rows(&view).len(), 1);
+    }
+}
+
+#[test]
+fn a_long_reason_wraps_to_the_panel_and_leaves_room_for_the_rest() {
+    use lattice::components::context_gate::{CompactionFailure, CompactionStatus};
+    let mut view = Context {
+        compaction: Some(CompactionStatus {
+            in_flight: false,
+            failure: Some(CompactionFailure {
+                event: "failed-call".into(),
+                code: "code".into(),
+                message: "one word after another ".repeat(4).trim().into(),
+            }),
+        }),
+        ..Default::default()
+    };
+    let whole = text(&summary(&view, 60));
+    assert_eq!(whole[0], "  40% full · 400 of 1,000");
+    assert_eq!(whole.len(), 7, "{whole:?}");
+    assert_eq!(
+        whole[2..5]
+            .iter()
+            .map(|row| row.trim())
+            .collect::<Vec<_>>()
+            .join(" "),
+        "Auto-compact paused: one word after another one word after another \
+         one word after another one word after another"
+    );
+    view.compaction
+        .as_mut()
+        .unwrap()
+        .failure
+        .as_mut()
+        .unwrap()
+        .message = "word ".repeat(400);
+    let cut = text(&summary(&view, 60));
+    assert_eq!(cut.len(), 8, "four rows of it at most: {cut:?}");
+    assert!(cut[5].ends_with('…'), "{cut:?}");
+    assert!(cut[6].contains("/compact tries again"), "{cut:?}");
+    assert!(cut.iter().all(|row| wrap::str_cols(row) <= 60), "{cut:?}");
 }
 
 #[test]
@@ -138,7 +188,7 @@ fn every_kind_of_material_is_drawn_in_its_own_colour() {
 fn context_cells_follow_measured_occupancy_and_bounded_column_counts() {
     let view = Context::default();
     let lines = picture(&view, 26);
-    let cells: Vec<_> = lines[2..7]
+    let cells: Vec<_> = lines[..5]
         .iter()
         .flat_map(|line| line.spans.iter().skip(1))
         .collect();
@@ -146,16 +196,12 @@ fn context_cells_follow_measured_occupancy_and_bounded_column_counts() {
     assert_eq!(cells.iter().filter(|span| span.content == "█").count(), 40);
     for (width, columns) in [(0, 20), (26, 20), (102, 96), (usize::MAX, 96)] {
         let lines = picture(&view, width);
-        assert!(lines[2..7]
+        assert!(lines[..5]
             .iter()
             .all(|line| line.spans.len() == columns + 1));
     }
-    let text = lines
-        .iter()
-        .map(Line::to_string)
-        .collect::<Vec<_>>()
-        .join("\n");
-    assert!(text.contains("40% full · 400 of 1,000 · 600 free · 40 cells"));
+    assert_eq!(text(&summary(&view, 80)), ["  40% full · 400 of 1,000", ""]);
+    let text = text(&lines).join("\n");
     assert!(text
         .lines()
         .find(|line| line.contains("system prompt"))
@@ -176,17 +222,19 @@ fn missing_measurement_or_denominator_never_invents_a_proportion() {
         ..Default::default()
     };
     assert!(picture(&view, 80).is_empty());
+    assert!(summary(&view, 80).is_empty());
     assert!(rows(&view)[0].1.contains("nothing sent yet"));
     view.usage = Context::default().usage;
     for window in [None, Some(0)] {
         view.window = window;
         assert!(picture(&view, 80).is_empty());
+        assert!(summary(&view, 80).is_empty());
         assert!(rows(&view)[0].1.contains("declares no window"));
     }
     view.window = Some(1000);
     view.parts.clear();
     assert!(picture(&view, 80).is_empty());
-    assert!(rows(&view)[0].1.contains("40%"));
+    assert!(summary(&view, 80)[0].to_string().contains("40%"));
     view.parts = vec![("tool results", 0)];
     assert!(picture(&view, 80).is_empty());
 }

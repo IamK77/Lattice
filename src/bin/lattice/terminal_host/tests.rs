@@ -879,15 +879,16 @@ fn context_reports_what_the_last_call_actually_cost() {
     };
 
     // Before any call, silence rather than a claim of zero
-    let before = panel_rows(AT_CONTEXT, &u, 100);
-    let text = |rows: &[(String, String)]| {
-        rows.iter()
-            .map(|(k, v)| format!("{k} {v}"))
+    let text = |u: &Ui| {
+        panel_lines(AT_CONTEXT, u, 100)
+            .iter()
+            .map(Line::to_string)
             .collect::<Vec<_>>()
             .join("\n")
     };
-    assert!(text(&before).contains("nothing sent yet"), "{:?}", before);
-    assert!(!text(&before).contains("0%"));
+    let before = text(&u);
+    assert!(before.contains("nothing sent yet"), "{before}");
+    assert!(!before.contains('%'), "{before}");
 
     // A real completion, in this model's own field names
     let mut done = test_event(core_events::MODEL_CALL_COMPLETED, &[]);
@@ -898,24 +899,16 @@ fn context_reports_what_the_last_call_actually_cost() {
                   "prompt_cache_hit_tokens": 48_000},
     });
     u.absorb(&done, 0);
-    let after = text(&panel_rows(AT_CONTEXT, &u, 100));
-    assert!(after.contains("25%"), "50k of 200k is a quarter: {after}");
-    // The drawing agrees with the number rather than being a second claim.
-    // Measured off the drawn bar, so changing its width cannot make this
-    // test wrong in a way that hides the bar disagreeing with the figure.
-    let drawn = after
-        .split_whitespace()
-        .find(|w| w.starts_with('\u{2588}') || w.starts_with('\u{2591}'))
-        .expect("a bar is drawn");
-    let filled = drawn.chars().filter(|c| *c == '\u{2588}').count();
-    let total = drawn.chars().count();
-    assert_eq!(
-        (filled as f64 / total as f64 * 100.0).round() as u64,
-        25,
-        "the bar is a quarter full too: {drawn}"
+    let after = text(&u);
+    assert!(
+        after.contains("25% full · 50,000 of 200,000"),
+        "50k of 200k is a quarter: {after}"
     );
+    // Nothing is known about what fills the window, so nothing is drawn of it:
+    // the figure stands alone, with no second claim it could disagree with.
+    assert_eq!(after.matches("25%").count(), 1, "{after}");
+    assert!(!after.contains(['\u{2588}', '\u{2591}']), "{after}");
     assert!(after.contains("50,000"), "with the real number: {after}");
-    assert!(after.contains("150,000"), "and what is left: {after}");
     assert!(after.contains("48,000"), "cache hits are reported: {after}");
 
     // THREE SCOPES, and they must not be the same number by construction.
@@ -1109,12 +1102,13 @@ fn the_context_picture_draws_what_the_numbers_say() {
         "the prompt's own weight is counted too: {parts:?}"
     );
 
-    let lines = context_picture(&u, 80);
+    let lines = panel_lines(AT_CONTEXT, &u, 80);
     let text: String = lines
         .iter()
         .flat_map(|l| l.spans.iter().map(|s| s.content.to_string()))
         .collect();
     assert!(text.contains("40% full"), "40k of 100k: {text}");
+    assert_eq!(text.matches("40%").count(), 1, "said once: {text}");
     assert!(text.contains("split by size"), "and says the split is ours");
 
     // The drawing agrees with the figure: filled cells over total cells is

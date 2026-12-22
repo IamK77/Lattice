@@ -3,10 +3,12 @@
 
 use super::{thousands, thousands_wide};
 use crate::terminal_host::material::accumulates;
+use crate::terminal_host::text::ELLIPSIS;
 use crate::terminal_host::theme::{
-    ACCENT, ATMO, DIM, FG, LAND_DK, LAND_LT, LAND_MD, OCEAN_LT, OCEAN_MD,
+    ACCENT, ATMO, DIM, FG, LAND_DK, LAND_LT, LAND_MD, OCEAN_LT, OCEAN_MD, WARM,
 };
 use lattice::view::View;
+use lattice::wrap;
 use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 
@@ -15,7 +17,14 @@ use ratatui::text::{Line, Span};
 mod tests;
 
 pub(crate) fn rows(view: &dyn View) -> Vec<(String, String)> {
-    let mut rows = compaction_rows(view);
+    let mut rows = Vec::new();
+    if let Some(failure) = view.compaction_status().and_then(|s| s.failure.as_ref()) {
+        rows.push((
+            "compact error".to_string(),
+            format!("{} · {}", failure.code, failure.event),
+        ));
+        rows.push((String::new(), String::new()));
+    }
     let window = view.models().current().and_then(|m| m.window);
     let Some(report) = view.usage() else {
         // No measurement is not a measurement of zero.
@@ -28,34 +37,15 @@ pub(crate) fn rows(view: &dyn View) -> Vec<(String, String)> {
         }
         return rows;
     };
-    match window {
-        Some(w) if w > 0 && !view.composition().is_empty() => {
-            let _ = w;
-        }
-        Some(w) if w > 0 => {
-            let fraction = report.call.prompt as f64 / w as f64;
-            rows.push((
-                "context".to_string(),
-                format!(
-                    "{}  {}%   {} of {}",
-                    bar(fraction, 20),
-                    (fraction * 100.0).round() as u64,
-                    thousands(report.call.prompt),
-                    thousands(w)
-                ),
-            ));
-            rows.push((
-                "room left".to_string(),
-                format!("{} tokens", thousands(w.saturating_sub(report.call.prompt))),
-            ));
-        }
-        _ => rows.push((
+    // With a window, the share of it is said above the picture.
+    if window.is_none_or(|w| w == 0) {
+        rows.push((
             "prompt".to_string(),
             format!(
                 "{} tokens (this model declares no window)",
                 thousands(report.call.prompt)
             ),
-        )),
+        ));
     }
     rows.push((String::new(), String::new()));
     rows.push((
@@ -144,30 +134,49 @@ pub(crate) fn rows(view: &dyn View) -> Vec<(String, String)> {
     rows
 }
 
-fn compaction_rows(view: &dyn View) -> Vec<(String, String)> {
-    let Some(status) = view.compaction_status() else {
-        return Vec::new();
+/// What a person needs before the picture: how full the window is and, once
+/// automatic compaction has stopped, why, how far they can go on, and what to do.
+/// A compaction that is running is on the activity line, which stays on screen.
+pub(crate) fn summary(view: &dyn View, width: usize) -> Vec<Line<'static>> {
+    // The rest of a longer error is in the event named below the picture.
+    const REASON_ROWS: usize = 4;
+    let line = |text: String, colour| {
+        Line::from(Span::styled(
+            format!("  {text}"),
+            Style::default().fg(colour),
+        ))
     };
-    let state = match (status.in_flight, status.failure.is_some()) {
-        (true, true) => "One attempt in progress; automatic compaction remains paused until a summary is applied",
-        (true, false) => "Compaction in progress",
-        (false, true) => "Automatic compaction is paused; it will not retry on its own",
-        (false, false) => "No recorded compaction pause",
-    };
-    let mut rows = vec![("compaction".into(), state.into())];
-    if let Some(failure) = &status.failure {
-        rows.push((
-            "failure".into(),
-            format!("{}: {}", failure.code, failure.message),
-        ));
-        rows.push(("recorded at".into(), failure.event.clone()));
+    let mut out = Vec::new();
+    let window = view.models().current().and_then(|m| m.window);
+    if let (Some(report), Some(window)) = (view.usage(), window.filter(|w| *w > 0)) {
+        let used = report.call.prompt;
+        let percent = (used as f64 / window as f64 * 100.0).round() as u64;
+        let (used, window) = (thousands(used), thousands(window));
+        out.push(line(format!("{percent}% full · {used} of {window}"), FG));
+        out.push(Line::default());
     }
-    rows.push((
-        "manual".into(),
-        "/compact requests one attempt; /context shows the recorded status".into(),
-    ));
-    rows.push((String::new(), String::new()));
-    rows
+    let status = view.compaction_status();
+    let Some(failure) = status.and_then(|status| status.failure.as_ref()) else {
+        return out;
+    };
+    let reason = lattice::view::error_text(&failure.message);
+    let reason = wrap::Run::new(format!("Auto-compact paused: {reason}"), 0);
+    let rows = wrap::wrap(&[reason], width.saturating_sub(4));
+    let hidden = rows.len() > REASON_ROWS;
+    for (at, row) in rows.into_iter().take(REASON_ROWS).enumerate() {
+        let mut text: String = row.into_iter().map(|run| run.text).collect();
+        if hidden && at + 1 == REASON_ROWS {
+            text.push(ELLIPSIS);
+        }
+        out.push(line(text, WARM));
+    }
+    let mut advice = "Messages stop when nearly full".to_string();
+    if !view.compacting() {
+        advice.push_str(" · /compact tries again");
+    }
+    out.push(line(advice, FG));
+    out.push(Line::default());
+    out
 }
 
 pub(crate) fn picture(view: &dyn View, width: usize) -> Vec<Line<'static>> {
@@ -198,18 +207,8 @@ pub(crate) fn picture(view: &dyn View, width: usize) -> Vec<Line<'static>> {
     }
     let total_cells = ROWS * cols;
     cells.truncate(total_cells);
-    let filled = cells.len();
     cells.resize(total_cells, ('·', Color::Rgb(52, 58, 74)));
-    let mut out = vec![
-        Line::from(Span::styled(
-            format!(
-                "  what is in the window — one cell is {} tokens",
-                thousands(per_cell)
-            ),
-            Style::default().fg(DIM),
-        )),
-        Line::default(),
-    ];
+    let mut out = Vec::new();
     for row in cells.chunks(cols) {
         let mut spans = vec![Span::styled("   ", Style::default())];
         for (ch, colour) in row {
@@ -219,18 +218,6 @@ pub(crate) fn picture(view: &dyn View, width: usize) -> Vec<Line<'static>> {
     }
     out.push(Line::default());
     let used = report.call.prompt;
-    out.push(Line::from(Span::styled(
-        format!(
-            "   {}% full · {} of {} · {} free · {} cells",
-            (used as f64 / window as f64 * 100.0).round() as u64,
-            thousands(used),
-            thousands(window),
-            thousands(window.saturating_sub(used)),
-            filled
-        ),
-        Style::default().fg(FG),
-    )));
-    out.push(Line::default());
     // One combined legend and growth table instead of repeating the names.
     let (turn, session) = view.growth();
     let scale = |kind: &str, list: &[(&'static str, u64)]| -> u64 {
@@ -332,9 +319,4 @@ fn material_colour(kind: &str) -> Color {
         "tool calls" => LAND_DK,
         _ => DIM,
     }
-}
-
-fn bar(fraction: f64, width: usize) -> String {
-    let filled = ((fraction.clamp(0.0, 1.0)) * width as f64).round() as usize;
-    format!("{}{}", "█".repeat(filled), "░".repeat(width - filled))
 }

@@ -658,6 +658,10 @@ pub trait View {
     fn compaction_status(&self) -> Option<&crate::components::context_gate::CompactionStatus> {
         None
     }
+    /// Is a compaction running, whoever asked for it?
+    fn compacting(&self) -> bool {
+        self.compaction_status().is_some_and(|s| s.in_flight)
+    }
 
     /// The add-a-model form while it is open. `None` — the usual state —
     /// means the model panel is a list.
