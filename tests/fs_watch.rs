@@ -313,6 +313,112 @@ fn a_change_on_a_watched_directory_wakes_with_causality() {
 }
 
 #[test]
+fn a_relative_watch_reports_absolute_changed_paths() {
+    let _serial = one_at_a_time();
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    // Climb from the working directory to `/`, then back down to the watched directory.
+    let relative: std::path::PathBuf = std::env::current_dir()
+        .unwrap()
+        .canonicalize()
+        .unwrap()
+        .components()
+        .skip(1)
+        .map(|_| std::path::Component::ParentDir)
+        .chain(root.components().skip(1))
+        .collect();
+    assert!(relative.is_relative());
+    let mut kernel = open(None);
+    let wake_rx = kernel.take_wake_receiver().unwrap();
+    drive(
+        &kernel,
+        "w1",
+        "Watch",
+        json!({"path": relative, "debounce_ms": 50}),
+    );
+    settle_until(&mut kernel, Duration::from_secs(10), |k| {
+        completed(k).is_some()
+    });
+    let fired = fires_beyond(&mut kernel, &wake_rx, &root, 0, Duration::from_secs(20));
+    let changed = fired[0].payload["body"]["changed"].as_array().unwrap();
+    assert!(!changed.is_empty());
+    for path in changed {
+        let path = Path::new(path.as_str().unwrap());
+        assert!(path.is_absolute(), "not absolute: {}", path.display());
+        assert!(path.canonicalize().unwrap().starts_with(&root));
+    }
+    kernel.shutdown();
+}
+
+/// Watch `root` while `locked` cannot be read, and return the call's outcome.
+/// `None` when this user reads directories regardless of their mode.
+fn watch_with_locked(kernel: &mut Kernel, root: &Path, locked: &Path) -> Option<EventEnvelope> {
+    use std::os::unix::fs::PermissionsExt;
+    let set_mode = |mode| {
+        std::fs::set_permissions(locked, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    set_mode(0o000);
+    if std::fs::read_dir(locked).is_ok() {
+        eprintln!("skipped: this user reads directories regardless of their mode");
+        return None;
+    }
+    drive(
+        kernel,
+        "w1",
+        "Watch",
+        json!({"path": root, "debounce_ms": 50}),
+    );
+    settle_until(kernel, Duration::from_secs(10), |k| completed(k).is_some());
+    set_mode(0o755); // so the temporary directory can be removed
+    completed(kernel)
+}
+
+#[test]
+fn a_watch_names_the_subdirectories_it_could_not_cover() {
+    let _serial = one_at_a_time();
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let locked = root.join("locked");
+    std::fs::create_dir(&locked).unwrap();
+    let mut kernel = open(None);
+    let wake_rx = kernel.take_wake_receiver().unwrap();
+    let Some(answer) = watch_with_locked(&mut kernel, &root, &locked) else {
+        return;
+    };
+    assert_eq!(answer.payload["status"], "ok");
+    assert_eq!(answer.payload["result"]["unwatched"], json!([locked]));
+    let note = answer.payload["result"]["note"].as_str().unwrap();
+    assert!(
+        note.contains("1 path(s) could not be fully watched"),
+        "{note}"
+    );
+    // The rest of the tree is still watched.
+    fires_beyond(&mut kernel, &wake_rx, &root, 0, Duration::from_secs(20));
+    kernel.shutdown();
+}
+
+#[test]
+fn a_link_to_an_unreadable_directory_is_not_reported_as_covered() {
+    let _serial = one_at_a_time();
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().canonicalize().unwrap();
+    let (root, locked) = (base.join("root"), base.join("locked"));
+    std::fs::create_dir(&root).unwrap();
+    std::fs::create_dir(&locked).unwrap();
+    std::os::unix::fs::symlink(&locked, root.join("link")).unwrap();
+    let mut kernel = open(None);
+    let Some(answer) = watch_with_locked(&mut kernel, &root, &locked) else {
+        return;
+    };
+    assert_eq!(answer.payload["status"], "ok");
+    // Only inotify names the link; kqueue leaves the watched root as the best answer.
+    let unwatched = answer.payload["result"]["unwatched"].as_array().unwrap();
+    assert_eq!(unwatched.len(), 1);
+    assert!(Path::new(unwatched[0].as_str().unwrap()).starts_with(&root));
+    kernel.shutdown();
+}
+
+#[test]
 fn unwatch_stops_the_fires() {
     let _serial = one_at_a_time();
     let dir = tempfile::tempdir().unwrap();

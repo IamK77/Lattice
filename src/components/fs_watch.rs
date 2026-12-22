@@ -145,10 +145,20 @@ impl FsWatch {
         let id = self.next_id;
         self.next_id += 1;
         match self.arm(id, 0, args, path, Some(started_id.to_string()), ctx) {
-            Ok(()) => json!({"status": "ok", "result": {
+            Ok(unwatched) if unwatched.is_empty() => json!({"status": "ok", "result": {
                 "watch": id,
                 "path": path,
                 "note": "watching — a change on this path wakes you",
+            }}),
+            Ok(unwatched) => json!({"status": "ok", "result": {
+                "watch": id,
+                "path": path,
+                "note": format!(
+                    "watching — a change on this path wakes you, but {} path(s) could not be \
+                     fully watched",
+                    unwatched.len()
+                ),
+                "unwatched": unwatched.iter().take(20).collect::<Vec<_>>(),
             }}),
             Err(e) => error(
                 "watch.failed",
@@ -160,7 +170,7 @@ impl FsWatch {
 
     /// Put the OS notification on the path and hand everything to a firing
     /// thread. One shape for a fresh `Watch` and a restored re-arm, so the
-    /// two can never drift.
+    /// two can never drift. Returns the paths that could not be watched.
     fn arm(
         &self,
         id: u64,
@@ -169,13 +179,13 @@ impl FsWatch {
         path: &str,
         started: Option<String>,
         ctx: &mut Ctx,
-    ) -> Result<(), notify::Error> {
+    ) -> Result<Vec<String>, notify::Error> {
         let recursive = if args["recursive"].as_bool().unwrap_or(true) {
             RecursiveMode::Recursive
         } else {
             RecursiveMode::NonRecursive
         };
-        let (watcher, rx) = os_watch(&[path.to_string()], recursive)?;
+        let (watcher, rx, unwatched) = os_watch(&[path.to_string()], recursive)?;
         let injector = ctx.injector();
         let cancelled = Arc::clone(&self.cancelled);
         let debounce = args["debounce_ms"].as_u64().unwrap_or(200);
@@ -205,7 +215,7 @@ impl FsWatch {
                 move || cancelled.lock().unwrap().contains(&id),
             );
         });
-        Ok(())
+        Ok(unwatched)
     }
 
     fn unwatch(&self, args: &Value) -> Value {
@@ -310,7 +320,7 @@ pub fn arm_standing(injector: Injector, port: &str, paths: &[String], debounce_m
     if existing.is_empty() {
         return;
     }
-    let Ok((watcher, rx)) = os_watch(&existing, RecursiveMode::Recursive) else {
+    let Ok((watcher, rx, _)) = os_watch(&existing, RecursiveMode::Recursive) else {
         return; // no notification backend: the standing watch is best-effort
     };
     let port = port.to_string();
@@ -348,19 +358,40 @@ struct FireIdentity {
     note: Value,
 }
 
-/// Put the OS notification on the paths; events arrive on the receiver.
+/// Put the OS notification on the paths; events arrive on the receiver. The
+/// list names the paths below them that could not be watched: notify reports
+/// those as errors before `watch` returns and keeps the rest.
+#[allow(clippy::type_complexity)]
 fn os_watch(
     paths: &[String],
     mode: RecursiveMode,
-) -> Result<(RecommendedWatcher, Receiver<notify::Result<notify::Event>>), notify::Error> {
+) -> Result<(RecommendedWatcher, Receiver<notify::Event>, Vec<String>), notify::Error> {
     let (tx, rx) = std::sync::mpsc::channel();
-    let mut watcher = notify::recommended_watcher(move |res| {
-        let _ = tx.send(res);
+    let (error_tx, errors) = std::sync::mpsc::channel();
+    let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
+        let _ = match res {
+            Ok(event) => tx.send(event).is_ok(),
+            Err(error) => error_tx.send(error).is_ok(),
+        };
     })?;
+    let mut unwatched = BTreeSet::new();
     for path in paths {
-        watcher.watch(Path::new(path), mode)?;
+        // notify reports paths as registered; keep the recorded ones absolute.
+        let path = std::path::absolute(path)?;
+        watcher.watch(&path, mode)?;
+        for error in errors.try_iter() {
+            // Other kinds lose nothing: a symbolic link loop leads back into the tree.
+            if !matches!(error.kind, notify::ErrorKind::Io(_)) {
+                continue;
+            }
+            if error.paths.is_empty() {
+                // kqueue does not name a link to a directory it cannot read.
+                unwatched.insert(path.display().to_string());
+            }
+            unwatched.extend(error.paths.iter().map(|path| path.display().to_string()));
+        }
     }
-    Ok((watcher, rx))
+    Ok((watcher, rx, unwatched.into_iter().collect()))
 }
 
 /// Only content-affecting changes fire; reads and metadata chatter do not.
@@ -379,7 +410,7 @@ fn relevant(event: &notify::Event) -> bool {
 #[allow(clippy::too_many_arguments)]
 fn fire_loop(
     watcher: RecommendedWatcher,
-    rx: Receiver<notify::Result<notify::Event>>,
+    rx: Receiver<notify::Event>,
     injector: &Injector,
     port: &str,
     identity: FireIdentity,
@@ -395,7 +426,7 @@ fn fire_loop(
         // Wait for the first relevant change, polling the stop flag
         let first = loop {
             match rx.recv_timeout(Duration::from_millis(500)) {
-                Ok(Ok(event)) if relevant(&event) => break event,
+                Ok(event) if relevant(&event) => break event,
                 Ok(_) => continue,
                 Err(RecvTimeoutError::Timeout) => {
                     if stop() {
@@ -419,7 +450,7 @@ fn fire_loop(
                 break;
             }
             match rx.recv_timeout(window_closes - now) {
-                Ok(Ok(event)) if relevant(&event) => collect_paths(&mut changed, &event),
+                Ok(event) if relevant(&event) => collect_paths(&mut changed, &event),
                 Ok(_) => continue,
                 Err(_) => break,
             }

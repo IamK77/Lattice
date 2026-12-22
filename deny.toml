@@ -14,6 +14,8 @@ allow = [
     "CC0-1.0", "Zlib", "MIT-0",
 ]
 confidence-threshold = 0.8
+# Accepted for this crate only; notify's polling watcher hashes files with it.
+exceptions = [{ allow = ["BSL-1.0"], crate = "xxhash-rust" }]
 
 [licenses.private]
 ignore = false
