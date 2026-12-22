@@ -687,7 +687,7 @@ fn foreign_transcript_digest(
              Each bracketed event id identifies an original record in the parent ledger. \
              Missing text is not evidence that something did not happen.\n{}\n{}\n{}",
             through.expect("an included event implies a snapshot"),
-            reader.path().map(super::environment::ledger_reading_note)
+            reader.path().map(crate::ledgers::reading_note)
                 .unwrap_or_else(|| "Original records are not available as local files.".into()),
             if omitted { "[Earlier messages or part of a message omitted by the excerpt budget.]" }
             else { "[All eligible messages fit the excerpt budget.]" },

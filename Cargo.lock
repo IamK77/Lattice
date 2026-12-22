@@ -1534,6 +1534,7 @@ dependencies = [
  "inquire",
  "jiff",
  "jsonschema",
+ "lattice-core",
  "libc",
  "notify",
  "png",
@@ -1554,6 +1555,25 @@ dependencies = [
  "unicode-segmentation",
  "unicode-width",
  "vt100",
+]
+
+[[package]]
+name = "lattice-core"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "futures-util",
+ "jiff",
+ "jsonschema",
+ "libc",
+ "png",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "tokio",
+ "tokio-util",
 ]
 
 [[package]]

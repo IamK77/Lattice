@@ -6,7 +6,10 @@ use std::path::Path;
 
 fn open(root: &Path) -> EventLog {
     let mut declarations = ce::core_event_decls();
-    declarations.extend(crate::components::subagent::manifest().events);
+    declarations.push(crate::EventTypeDecl::new(
+        EXPERT_REQUESTED,
+        "Declared by the subagent component, which lives outside this crate",
+    ));
     EventLog::open_segmented(declarations, "alias-stream", root.into(), 4096).unwrap()
 }
 

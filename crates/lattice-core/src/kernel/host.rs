@@ -1094,7 +1094,7 @@ impl Kernel {
     }
 
     /// The error every later call reports once a ledger write has failed.
-    pub(crate) fn check_ledger(&self) -> Result<(), KernelError> {
+    pub fn check_ledger(&self) -> Result<(), KernelError> {
         ledger_error(&self.log).map_or(Ok(()), Err)
     }
 

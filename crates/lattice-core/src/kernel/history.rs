@@ -12,7 +12,7 @@ use crate::EventEnvelope;
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Header {
+pub struct Header {
     pub v: u32,
     pub id: String,
     pub seq: u64,

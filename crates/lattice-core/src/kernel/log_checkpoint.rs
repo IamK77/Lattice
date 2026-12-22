@@ -90,7 +90,7 @@ impl LogReader {
         Ok(self.pending_calls(started_type)?.heads())
     }
 
-    pub(crate) fn pending_requests(&self, started_type: &str) -> io::Result<Vec<String>> {
+    pub fn pending_requests(&self, started_type: &str) -> io::Result<Vec<String>> {
         Ok(self.pending_calls(started_type)?.requests())
     }
 

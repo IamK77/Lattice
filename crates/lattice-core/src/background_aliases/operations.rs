@@ -180,10 +180,10 @@ pub fn failure(message: impl Into<String>) -> Value {
 /// Local incarnation witnesses only; cancellation and worker behavior remain
 /// owned by the existing provider. Dropping a worker retires its witness.
 #[derive(Default)]
-pub(crate) struct LiveTargets(Arc<Mutex<HashMap<u64, String>>>);
+pub struct LiveTargets(Arc<Mutex<HashMap<u64, String>>>);
 
 impl LiveTargets {
-    pub(crate) fn track(&self, id: u64, creation: &str) -> TargetLease {
+    pub fn track(&self, id: u64, creation: &str) -> TargetLease {
         self.0.lock().unwrap().insert(id, creation.to_owned());
         TargetLease {
             targets: Arc::clone(&self.0),
@@ -192,12 +192,12 @@ impl LiveTargets {
         }
     }
 
-    pub(crate) fn creation(&self, id: Option<u64>) -> Option<String> {
+    pub fn creation(&self, id: Option<u64>) -> Option<String> {
         id.and_then(|id| self.0.lock().unwrap().get(&id).cloned())
     }
 }
 
-pub(crate) struct TargetLease {
+pub struct TargetLease {
     targets: Arc<Mutex<HashMap<u64, String>>>,
     id: u64,
     creation: String,

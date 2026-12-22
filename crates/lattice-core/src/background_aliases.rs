@@ -12,7 +12,7 @@ use std::collections::HashMap;
 pub mod operations;
 mod presentation;
 mod projection;
-pub(crate) use presentation::reference_for_event;
+pub use presentation::reference_for_event;
 pub use projection::{identity_for_event, Projection};
 
 const DEFAULT_LENGTH: usize = 8;

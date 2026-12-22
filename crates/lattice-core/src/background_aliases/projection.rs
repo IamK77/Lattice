@@ -96,7 +96,7 @@ impl Projection {
     /// Newest known incarnation of this typed provider ID in this prefix.
     /// This says nothing about liveness: finished invocations still supersede
     /// older ones, and late evidence never changes creation order.
-    pub(crate) fn is_current(&self, reader: &LogReader, identity: &Identity) -> io::Result<bool> {
+    pub fn is_current(&self, reader: &LogReader, identity: &Identity) -> io::Result<bool> {
         self.check_source(reader)?;
         let sequence = |id: &str| -> io::Result<u64> {
             reader.header(id)?.map(|header| header.seq).ok_or_else(|| {

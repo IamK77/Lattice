@@ -61,24 +61,24 @@ pub fn core_event_decls() -> Vec<EventTypeDecl> {
     vec![
         schema(
             USER_MESSAGE,
-            include_str!("../../schemas/payloads/user_message.json"),
+            include_str!("../../../../schemas/payloads/user_message.json"),
             "The user said something",
         )
         .redacting(),
         schema(
             EXTERNAL_INPUT,
-            include_str!("../../schemas/payloads/external.json"),
+            include_str!("../../../../schemas/payloads/external.json"),
             "An external system injected input",
         )
         .redacting(),
         schema(
             WAKE,
-            include_str!("../../schemas/payloads/wake.json"),
+            include_str!("../../../../schemas/payloads/wake.json"),
             "A wake source injected input (background task done, timer, monitor)",
         ),
         schema(
             MODEL_CALL_STARTED,
-            include_str!("../../schemas/payloads/model_call_started.json"),
+            include_str!("../../../../schemas/payloads/model_call_started.json"),
             "A model call started (includes the full material sent to the model)",
         )
         // The two largest things on any ledger, and both are read rather than
@@ -88,59 +88,59 @@ pub fn core_event_decls() -> Vec<EventTypeDecl> {
         .with_documents(&["system", "tools"]),
         schema(
             MODEL_CALL_COMPLETED,
-            include_str!("../../schemas/payloads/model_call_completed.json"),
+            include_str!("../../../../schemas/payloads/model_call_completed.json"),
             "A model call completed (full reply or error)",
         )
         .redacting(),
         schema(
             TOOL_EXEC_STARTED,
-            include_str!("../../schemas/payloads/tool_exec_started.json"),
+            include_str!("../../../../schemas/payloads/tool_exec_started.json"),
             "A tool execution started",
         ),
         schema(
             TOOL_EXEC_COMPLETED,
-            include_str!("../../schemas/payloads/tool_exec_completed.json"),
+            include_str!("../../../../schemas/payloads/tool_exec_completed.json"),
             "A tool execution completed (result or error)",
         ),
         schema(
             OUTPUT_REPLY,
-            include_str!("../../schemas/payloads/output_reply.json"),
+            include_str!("../../../../schemas/payloads/output_reply.json"),
             "The agent's outward reply (what frontends display)",
         )
         .redacting(),
         schema(
             INTERRUPTED,
-            include_str!("../../schemas/payloads/interrupted.json"),
+            include_str!("../../../../schemas/payloads/interrupted.json"),
             "Interrupted",
         ),
         schema(
             ERROR,
-            include_str!("../../schemas/payloads/control_error.json"),
+            include_str!("../../../../schemas/payloads/control_error.json"),
             "An error no component caught",
         ),
         schema(
             TURN_STARTED,
-            include_str!("../../schemas/payloads/turn_boundary.json"),
+            include_str!("../../../../schemas/payloads/turn_boundary.json"),
             "A turn started",
         ),
         schema(
             TURN_COMPLETED,
-            include_str!("../../schemas/payloads/turn_boundary.json"),
+            include_str!("../../../../schemas/payloads/turn_boundary.json"),
             "A turn completed",
         ),
         schema(
             STREAM_OPENED,
-            include_str!("../../schemas/payloads/stream_opened.json"),
+            include_str!("../../../../schemas/payloads/stream_opened.json"),
             "This stream was opened: what runtime, assembly and host it began under",
         ),
         schema(
             STREAM_RESUMED,
-            include_str!("../../schemas/payloads/stream_resumed.json"),
+            include_str!("../../../../schemas/payloads/stream_resumed.json"),
             "A later process picked this stream up again",
         ),
         schema(
             COMPONENT_CRASHED,
-            include_str!("../../schemas/payloads/component_crashed.json"),
+            include_str!("../../../../schemas/payloads/component_crashed.json"),
             "A component crashed (recorded by the kernel on its behalf)",
         ),
         EventTypeDecl::decision(
@@ -148,21 +148,21 @@ pub fn core_event_decls() -> Vec<EventTypeDecl> {
             "A component was installed into the running assembly",
         )
         .with_schema(canon(include_str!(
-            "../../schemas/payloads/component_installed.json"
+            "../../../../schemas/payloads/component_installed.json"
         ))),
         EventTypeDecl::decision(
             COMPONENT_REMOVED,
             "A component was taken out of the assembly",
         )
         .with_schema(canon(include_str!(
-            "../../schemas/payloads/component_removed.json"
+            "../../../../schemas/payloads/component_removed.json"
         ))),
         EventTypeDecl::decision(
             COMPONENT_REPLACED,
             "One instance's implementation was swapped, its wiring left alone",
         )
         .with_schema(canon(include_str!(
-            "../../schemas/payloads/component_replaced.json"
+            "../../../../schemas/payloads/component_replaced.json"
         ))),
     ]
 }

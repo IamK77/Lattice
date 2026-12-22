@@ -13,7 +13,7 @@ use crate::contracts::event::{EventDraft, EventEnvelope, EventTypeDecl, ENVELOPE
 
 #[path = "log_checkpoint.rs"]
 mod checkpoint;
-pub(crate) use super::history::Header;
+pub use super::history::Header;
 pub use checkpoint::Checkpoint;
 
 /// Identifies one opened history without keeping its writer lock alive.

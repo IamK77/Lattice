@@ -168,7 +168,7 @@ impl StreamHost {
     }
 
     /// Startup policy shared by named templates and product-owned captured recipes.
-    pub(crate) fn kernel_options(&self, stream_id: &str) -> KernelOptions {
+    pub fn kernel_options(&self, stream_id: &str) -> KernelOptions {
         KernelOptions {
             stream: Some(stream_id.to_string()),
             log_file: (self.ledger_path)(stream_id),

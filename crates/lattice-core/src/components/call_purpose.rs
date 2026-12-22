@@ -6,7 +6,7 @@ use crate::{core_events as ce, EventEnvelope, LogReader};
 use std::collections::HashSet;
 use std::io;
 
-pub(crate) fn auxiliary(reader: &LogReader, event: &EventEnvelope) -> io::Result<bool> {
+pub fn auxiliary(reader: &LogReader, event: &EventEnvelope) -> io::Result<bool> {
     auxiliary_header(reader, &Header::from_event(event))
 }
 

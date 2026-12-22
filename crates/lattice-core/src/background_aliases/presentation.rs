@@ -3,7 +3,7 @@ use super::{identity_for_event, operations, Projection, Reference};
 use crate::{EventEnvelope, LogReader};
 use std::io;
 
-pub(crate) fn reference_for_event(
+pub fn reference_for_event(
     cache: &mut Option<Projection>,
     reader: &LogReader,
     event: &EventEnvelope,

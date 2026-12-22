@@ -73,7 +73,7 @@ impl LogReader {
             .is_some())
     }
 
-    pub(crate) fn header(&self, id: &str) -> io::Result<Option<crate::kernel::history::Header>> {
+    pub fn header(&self, id: &str) -> io::Result<Option<crate::kernel::history::Header>> {
         let history = self
             .history
             .read()
@@ -81,7 +81,7 @@ impl LogReader {
         history.header(id)
     }
 
-    pub(crate) fn scan_back_headers<T>(
+    pub fn scan_back_headers<T>(
         &self,
         mut pick: impl FnMut(&crate::kernel::history::Header, Nearby<'_>) -> io::Result<Option<T>>,
     ) -> io::Result<Option<T>> {
@@ -117,7 +117,7 @@ impl LogReader {
             .has_outcome(started_id)
     }
 
-    pub(crate) fn any_header(
+    pub fn any_header(
         &self,
         test: impl Fn(&crate::kernel::history::Header) -> bool,
     ) -> io::Result<bool> {
@@ -155,7 +155,7 @@ impl LogReader {
         })
     }
 
-    pub(crate) fn try_visit_header_range(
+    pub fn try_visit_header_range(
         &self,
         from_seq: u64,
         through: u64,

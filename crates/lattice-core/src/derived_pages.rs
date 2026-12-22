@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 /// Runtime-local storage contract; persisted rows and directories are pure data.
-pub(super) trait Item: Clone + Serialize + serde::de::DeserializeOwned {
+pub trait Item: Clone + Serialize + serde::de::DeserializeOwned {
     fn lookup_key(&self) -> Option<&str>;
 
     fn same_identity(&self, other: &Self) -> bool {
@@ -21,7 +21,6 @@ pub(super) trait Item: Clone + Serialize + serde::de::DeserializeOwned {
 }
 
 #[cfg(test)]
-#[path = "view/pages/tests.rs"]
 mod tests;
 
 const PAGE_RECORDS: usize = 128;
@@ -30,7 +29,7 @@ static TEMPORARY: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Slot {
+pub struct Slot {
     first: usize,
     count: usize,
     bytes: usize,
@@ -44,7 +43,7 @@ struct Cached<T> {
     dirty: bool,
 }
 
-pub(super) struct Pages<T: Item> {
+pub struct Pages<T: Item> {
     root: Option<PathBuf>,
     slots: RefCell<Vec<Slot>>,
     len: usize,
@@ -87,7 +86,7 @@ impl<T: Item> Pages<T> {
         self.len
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn read_count(&self) -> usize {
         self.reads.get()
     }

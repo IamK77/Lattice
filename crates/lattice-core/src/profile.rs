@@ -20,11 +20,11 @@ use serde_json::Value;
 const EMBEDDED: [(&str, &str); 2] = [
     (
         "deepseek-v4-flash",
-        include_str!("../profiles/deepseek-v4-flash.json"),
+        include_str!("../../../profiles/deepseek-v4-flash.json"),
     ),
     (
         "claude-sonnet-5",
-        include_str!("../profiles/claude-sonnet-5.json"),
+        include_str!("../../../profiles/claude-sonnet-5.json"),
     ),
 ];
 

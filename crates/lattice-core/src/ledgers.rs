@@ -510,6 +510,34 @@ fn append_line(path: &Path, entry: &Value) -> std::io::Result<()> {
     writeln!(file, "{entry}")
 }
 
+/// File-tool instructions shared by the current stream and parent excerpts.
+/// Do not equate a logical event sequence with a physical legacy-file line.
+pub fn reading_note(path: &std::path::Path) -> String {
+    let segmented = path.is_dir() || path.extension().is_some_and(|ext| ext == "ledger");
+    let location = if segmented {
+        "This is a segmented ledger directory. Read catalog.json there to locate an event: \
+         segments lists each volume's number and first sequence; the next volume's first \
+         sequence ends the preceding range. A volume is named with its number padded to \
+         20 decimal digits plus .jsonl. Within that volume, physical line = event seq - \
+         volume first + 1. Use the seq field as the authority; do not treat an arbitrary \
+         event id as a sequence. Search the volume JSONL files by exact id if needed."
+    } else {
+        "This is a legacy JSONL file. Locate an event by its exact id with Grep, then use \
+         Read from=<reported line> limit=1. IDs generated as ev_42_... carry logical sequence \
+         42, not an unconditional physical line number: legacy files can contain blank \
+         lines, and imported event IDs need not follow this naming convention."
+    };
+    let documents = crate::contracts::document::documents_dir(path);
+    format!(
+        "{location}\n  Read original records with ordinary file tools; do not edit the ledger. \
+         Large prompts, tool lists and outputs may be document references rather than inline \
+         text. Relative document names resolve under {}. Follow the reference's file, size \
+         and preview; older records can also contain absolute artifact paths, which must \
+         be followed as recorded rather than rewritten to this directory.",
+        serde_json::json!(documents)
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1035,5 +1063,23 @@ mod tests {
         );
         note(home.path(), &path).unwrap();
         assert_eq!(all(home.path()).len(), 1, "{:?}", all(home.path()));
+    }
+
+    #[test]
+    fn ledger_reading_notes_distinguish_sequences_volumes_and_document_roots() {
+        let legacy = reading_note(Path::new("/fixture/history.jsonl"));
+        assert!(legacy.contains("legacy JSONL file"));
+        assert!(legacy.contains("from=<reported line>"));
+        assert!(legacy.contains("blank lines"));
+        assert!(legacy.contains("\"/fixture/history\""));
+        assert!(!legacy.contains("catalog.json"));
+        let segmented = reading_note(Path::new("/fixture/history.ledger"));
+        assert!(segmented.contains("catalog.json"));
+        assert!(segmented.contains("line = event seq - volume first + 1"));
+        assert!(segmented.contains("20 decimal digits"));
+        assert!(segmented.contains("\"/fixture/history.ledger/documents\""));
+        assert!(segmented.contains("absolute artifact paths"));
+        let temp = tempfile::tempdir().unwrap();
+        assert!(reading_note(temp.path()).contains("segmented ledger directory"));
     }
 }
