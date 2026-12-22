@@ -27,6 +27,10 @@ release. Published artifacts and their publication dates are recorded in
   paths it does not cover as `unwatched`. Before, the whole watch failed.
 - On macOS, a `Watch` with `recursive: false` on a directory names the directory,
   not the file that was added or removed in it.
+- `Write` and `Edit` no longer change Lattice's own settings: `~/.lattice` and the
+  files selected with `LATTICE_MODELS`, `LATTICE_PREFERENCES`, `LATTICE_OVERLAY`
+  and `LATTICE_ASSEMBLY`. Edit them yourself, or let Lattice use `Run`, which asks
+  first.
 
 ### Removed
 

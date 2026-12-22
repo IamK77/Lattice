@@ -24,6 +24,7 @@ pub mod fs_watch;
 pub mod interface_permissions;
 pub mod net_tools;
 pub mod operation_policy;
+mod own_settings;
 pub mod project_rules;
 pub mod search_tools;
 pub mod shell_tools;

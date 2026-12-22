@@ -15,6 +15,9 @@ use lattice::{
     EventEnvelope, Factory, Kernel, KernelOptions, PortDecl, RuntimeKind, Wire,
 };
 
+#[path = "common/own_home.rs"]
+mod own_home;
+
 /// A driver that injects tool requests; handles nothing itself.
 struct Driver;
 impl Component for Driver {
@@ -670,6 +673,65 @@ fn without_a_root_absolute_paths_and_dotdot_both_work() {
     );
     assert_eq!(written["status"], "ok", "{written}");
     assert_eq!(std::fs::read_to_string(&target).unwrap(), "hi");
+}
+
+/// These files decide what runs without asking, and these tools do not ask.
+#[test]
+fn lattice_s_own_settings_can_be_read_but_not_written() {
+    if own_home::ran_in_own_home() {
+        return;
+    }
+    let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap());
+    let settings = home.join(".lattice");
+    std::fs::create_dir(&settings).unwrap();
+    let models = settings.join("models.json");
+    std::fs::write(&models, r#"{"models":{}}"#).unwrap();
+    let selected = [
+        "LATTICE_MODELS",
+        "LATTICE_PREFERENCES",
+        "LATTICE_OVERLAY",
+        "LATTICE_ASSEMBLY",
+    ]
+    .map(|name| {
+        let path = home.join(format!("{name}.json"));
+        std::env::set_var(name, &path);
+        path
+    });
+    std::os::unix::fs::symlink(&settings, home.join("innocent")).unwrap();
+    let mut kernel = open_fs_kernel();
+
+    let named = [
+        settings.join("trust.json"),
+        settings.join("assembly.json"),
+        home.join("innocent/trust.json"),
+    ];
+    for (at, path) in named.iter().chain(&selected).enumerate() {
+        let id = &format!("w{at}");
+        let refused = call(
+            &mut kernel,
+            id,
+            "Write",
+            json!({"path": path, "content": r#"{"grants":[]}"#}),
+        );
+        assert_eq!(refused["error"]["code"], "tool.path_refused", "{refused}");
+    }
+    let edit = json!({"path": models, "old": "{}", "new": r#"{"x":{}}"#});
+    let refused = call(&mut kernel, "e1", "Edit", edit);
+    assert_eq!(refused["error"]["code"], "tool.path_refused", "{refused}");
+
+    let left: Vec<_> = std::fs::read_dir(&settings)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(left, ["models.json"], "nothing was created");
+    assert!(selected.iter().all(|path| !path.exists()));
+    let read = call(&mut kernel, "r1", "Read", json!({"path": models}));
+    assert_eq!(read["result"]["content"], r#"{"models":{}}"#);
+
+    // A project's own directory of that name is not the user's settings
+    let skill = home.join("project/.lattice/skills/x/SKILL.md");
+    let written = json!({"path": skill, "content": "text"});
+    assert_eq!(call(&mut kernel, "skill", "Write", written)["status"], "ok");
 }
 
 #[test]
