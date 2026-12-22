@@ -10,7 +10,7 @@ use std::time::Instant;
 
 use super::*;
 use crate::components::model_common::material_fingerprint;
-use crate::conformance::BridgeExamOptions;
+use crate::conformance::ExamOptions;
 use crate::contracts::component::RuntimeKind;
 use crate::contracts::core_events as ce;
 use crate::kernel::log::AuditViolation;
@@ -28,10 +28,7 @@ const MOST_LINES: usize = 10_000;
 const TOO_MANY: &str = "it sent more than one `processed` for a delivery";
 
 /// See [`crate::conformance::examine_bridge`].
-pub(crate) fn examine_bridge(
-    manifest: &ComponentManifest,
-    options: &BridgeExamOptions,
-) -> Vec<String> {
+pub(crate) fn examine_bridge(manifest: &ComponentManifest, options: &ExamOptions) -> Vec<String> {
     if manifest.runtime != RuntimeKind::Process {
         return vec!["it does not run in a process of its own".into()];
     }
@@ -54,7 +51,7 @@ fn reads_history(manifest: &ComponentManifest) -> bool {
     features.iter().any(|name| name == protocol::HISTORY_READ)
 }
 
-fn sit(manifest: &ComponentManifest, options: &BridgeExamOptions, broken: bool) -> Vec<String> {
+fn sit(manifest: &ComponentManifest, options: &ExamOptions, broken: bool) -> Vec<String> {
     let mut log = EventLog::in_memory(ce::core_event_decls(), "exam");
     if let Err(error) = log.register_types(&manifest.events) {
         return vec![format!("its event types cannot be registered: {error}")];
@@ -68,7 +65,7 @@ fn sit(manifest: &ComponentManifest, options: &BridgeExamOptions, broken: bool) 
         "candidate",
         manifest,
         config,
-        &options.env_deny,
+        &options.child_env_deny,
         &log,
         &foreign,
     );

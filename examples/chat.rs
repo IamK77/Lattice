@@ -279,6 +279,8 @@ fn main() {
         KernelOptions {
             stream: Some(format!("chat-{session}")),
             log_file: Some(ledger_path.clone()),
+            // Components that the agent builds have no use for the model key.
+            child_env_deny: lattice::models::key_env_names(&key_env),
             ..KernelOptions::default()
         },
     )

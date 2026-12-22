@@ -158,7 +158,7 @@ fn a_bad_install_is_refused_and_nothing_changes() {
 
 #[test]
 fn the_python_tool_passes_the_tool_provider_exam() {
-    let problems = examine_tool_provider(&python_tool(), None, "sha256");
+    let problems = examine_tool_provider(&python_tool(), None, "sha256", &Default::default());
     assert_eq!(problems, Vec::<String>::new());
 }
 
@@ -173,7 +173,12 @@ fn a_mute_tool_provider_fails_the_exam() {
     let mut manifest = python_tool();
     manifest.name = "mute-tool".to_string();
     manifest.runtime = RuntimeKind::Inproc;
-    let problems = examine_tool_provider(&manifest, Some(Box::new(|_| Box::new(Mute))), "sha256");
+    let problems = examine_tool_provider(
+        &manifest,
+        Some(Box::new(|_| Box::new(Mute))),
+        "sha256",
+        &Default::default(),
+    );
     assert!(problems
         .iter()
         .any(|p| p.contains("exactly one tool_exec_completed")));
