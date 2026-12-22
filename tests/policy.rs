@@ -25,6 +25,7 @@ fn effects_policy_passes_the_policy_exam() {
         Some(Box::new(|c| {
             Box::new(effects_policy::EffectsPolicy::from_config(c))
         })),
+        &Default::default(),
     );
     assert_eq!(problems, Vec::<String>::new());
 }

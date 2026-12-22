@@ -245,6 +245,7 @@ pub fn manifest() -> ComponentManifest {
         handle_timeout_ms: Some(30_000),
         // Several searches at once, like the other read-only tools.
         concurrency: Some(8),
+        ..Default::default()
     }
 }
 

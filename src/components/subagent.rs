@@ -173,7 +173,7 @@ pub fn manifest() -> ComponentManifest {
                 .to_string(),
         ),
         handle_timeout_ms: None,
-        concurrency: None,
+        ..Default::default()
     }
 }
 

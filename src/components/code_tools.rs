@@ -54,6 +54,7 @@ pub fn manifest() -> ComponentManifest {
         prompt: None,
         handle_timeout_ms: Some(125_000),
         concurrency: Some(1),
+        ..Default::default()
     }
 }
 

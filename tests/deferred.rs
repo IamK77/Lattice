@@ -38,7 +38,7 @@ fn hash_tool() -> ComponentManifest {
         })],
         prompt: None,
         handle_timeout_ms: Some(10_000),
-        concurrency: None,
+        ..Default::default()
     }
 }
 

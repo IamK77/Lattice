@@ -14,7 +14,7 @@ use std::path::Path;
 
 use serde_json::{json, Value};
 
-use crate::conformance::examine_tool_provider;
+use crate::conformance::{examine_bridge, examine_tool_provider, ExamOptions};
 use crate::contracts::assembly::{parse_endpoint, AssemblyManifest, Wire};
 use crate::contracts::component::{ComponentManifest, EffectSurface, PortDecl, RuntimeKind};
 use crate::contracts::core_events as ce;
@@ -497,8 +497,11 @@ pub fn fetch_and_install(
     if let Err(why) = crate::overlay::validate_component(&raw) {
         return reject(&staging, why);
     }
-    let mut manifest: ComponentManifest =
-        serde_json::from_value(raw).expect("canon-valid manifests parse");
+    // The canon lets through what the type does not, such as 1.0 for an integer.
+    let mut manifest: ComponentManifest = match serde_json::from_value(raw) {
+        Ok(manifest) => manifest,
+        Err(e) => return reject(&staging, format!("component.json cannot be read: {e}")),
+    };
     if manifest.runtime != RuntimeKind::Process {
         return reject(
             &staging,
@@ -518,19 +521,37 @@ pub fn fetch_and_install(
     }
     std::fs::rename(&staging, &home)?;
     manifest.entry = manifest.entry.replace("{dir}", &home.display().to_string());
-    if manifest.implements.iter().any(|p| p == "tool-provider") {
+    let provides = manifest.implements.iter().any(|p| p == "tool-provider");
+    let named = manifest.tools.first().and_then(|t| t["name"].as_str());
+    let probe = named.filter(|_| provides).map(str::to_string);
+    if provides && probe.is_none() {
         // Claiming to provide tools while providing none is a contradiction,
         // and reaching for the first of an empty list to find out was a panic
         // on the host thread — from the contents of a URL somebody approved.
         // The canon permits the combination (tools are optional, and the
         // claim is not tied to them), so it has to be caught here.
-        let Some(probe) = manifest.tools.first().and_then(|t| t["name"].as_str()) else {
+        let _ = std::fs::remove_dir_all(&home);
+        return Ok(BuildOutcome::Rejected(
+            "it claims the tool-provider profile but declares no tools".to_string(),
+        ));
+    }
+    let options = ExamOptions {
+        child_env_deny: kernel.child_env_deny().to_vec(),
+        ..Default::default()
+    };
+    // The exams for a role run the component before anyone is asked. One that
+    // claims no role is not run before that.
+    let has_exam = |role: &String| role == "tool-provider" || role == "frontend";
+    let claims_role = manifest.implements.iter().any(has_exam);
+    if claims_role {
+        let problems = examine_bridge(&manifest, &options);
+        if !problems.is_empty() {
             let _ = std::fs::remove_dir_all(&home);
-            return Ok(BuildOutcome::Rejected(
-                "it claims the tool-provider profile but declares no tools".to_string(),
-            ));
-        };
-        let problems = examine_tool_provider(&manifest, None, probe);
+            return Ok(breaks_protocol(&problems));
+        }
+    }
+    if let Some(probe) = &probe {
+        let problems = examine_tool_provider(&manifest, None, probe, &options);
         if !problems.is_empty() {
             let _ = std::fs::remove_dir_all(&home);
             return Ok(BuildOutcome::Rejected(format!(
@@ -540,7 +561,7 @@ pub fn fetch_and_install(
         }
     }
     if manifest.implements.iter().any(|p| p == "frontend") {
-        let problems = crate::conformance::examine_frontend(&manifest, None);
+        let problems = crate::conformance::examine_frontend(&manifest, None, &options);
         if !problems.is_empty() {
             let _ = std::fs::remove_dir_all(&home);
             return Ok(BuildOutcome::Rejected(format!(
@@ -554,6 +575,13 @@ pub fn fetch_and_install(
     if !approved(&manifest, &first_tool) {
         let _ = std::fs::remove_dir_all(&home);
         return Ok(BuildOutcome::Rejected("declined by the user".to_string()));
+    }
+    if !claims_role {
+        let problems = examine_bridge(&manifest, &options);
+        if !problems.is_empty() {
+            let _ = std::fs::remove_dir_all(&home);
+            return Ok(breaks_protocol(&problems));
+        }
     }
 
     let instance = args["instance"]
@@ -622,6 +650,11 @@ pub enum BuildOutcome {
     Installed(String),
     /// Rejected before install; carries the reason (exam problems, etc.)
     Rejected(String),
+}
+
+fn breaks_protocol(problems: &[String]) -> BuildOutcome {
+    let problems = problems.join("; ");
+    BuildOutcome::Rejected(format!("bridge protocol exam failed: {problems}"))
 }
 
 /// Build and (if the exam passes and `approved`) install the requested
@@ -702,12 +735,20 @@ pub fn build_and_install(
         tools: vec![tool_decl.clone()],
         prompt: None,
         handle_timeout_ms: Some(10_000),
-        concurrency: None,
+        ..Default::default()
     };
 
     // The machine grades it: probe with the tool's own name
     let probe = args["tool_name"].as_str().unwrap_or("");
-    let problems = examine_tool_provider(&manifest, None, probe);
+    let options = ExamOptions {
+        child_env_deny: kernel.child_env_deny().to_vec(),
+        ..Default::default()
+    };
+    let problems = examine_bridge(&manifest, &options);
+    if !problems.is_empty() {
+        return Ok(breaks_protocol(&problems));
+    }
+    let problems = examine_tool_provider(&manifest, None, probe, &options);
     if !problems.is_empty() {
         return Ok(BuildOutcome::Rejected(format!(
             "conformance exam failed: {}",
@@ -805,7 +846,7 @@ for _line in sys.stdin:
         _msg = json.loads(_line)
     except ValueError:
         continue
-    if _msg.get("stop"):
+    if "stop" in _msg:
         break
     if "deliver" not in _msg:
         continue

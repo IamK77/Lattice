@@ -46,7 +46,7 @@ for line in sys.stdin:
         tools: vec![],
         prompt: None,
         handle_timeout_ms: None,
-        concurrency: None,
+        ..Default::default()
     };
     let assembly = AssemblyManifest {
         instances: [(

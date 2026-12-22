@@ -70,6 +70,10 @@ fn write_package(dir: &Path) {
 }
 
 fn start(script: Value, displayed: Arc<Mutex<Vec<String>>>) -> Kernel {
+    start_with(script, displayed, KernelOptions::default())
+}
+
+fn start_with(script: Value, displayed: Arc<Mutex<Vec<String>>>, options: KernelOptions) -> Kernel {
     let registry: HashMap<String, ComponentManifest> = [
         (silent_ui::NAME.to_string(), silent_ui::manifest()),
         (minimal_loop::NAME.to_string(), minimal_loop::manifest()),
@@ -139,13 +143,7 @@ fn start(script: Value, displayed: Arc<Mutex<Vec<String>>>) -> Kernel {
             Wire::new("loop.out", "ui.display"),
         ],
     };
-    Kernel::start(
-        &assembly,
-        &registry,
-        &mut factories,
-        KernelOptions::default(),
-    )
-    .unwrap()
+    Kernel::start(&assembly, &registry, &mut factories, options).unwrap()
 }
 
 /// The host loop: run to quiescence, service fetch-installs, run again —
@@ -305,8 +303,46 @@ fn the_hosts_own_service_installs_and_the_newcomer_serves_in_the_same_run() {
 #[test]
 fn a_source_without_a_manifest_is_rejected_and_leaves_no_trace() {
     let package = tempfile::tempdir().unwrap();
-    std::fs::create_dir_all(package.path().join("junk")).unwrap();
-    std::fs::write(package.path().join("junk/whatever.txt"), "not a component").unwrap();
+    std::fs::write(package.path().join("whatever.txt"), "not a component").unwrap();
+    rejected(package.path());
+}
+
+#[test]
+fn a_component_that_breaks_the_protocol_is_rejected_whatever_its_role() {
+    let package = tempfile::tempdir().unwrap();
+    let broken = |change: &dyn Fn(&mut Value), script: &str| {
+        write_package(package.path());
+        std::fs::write(package.path().join("greeter.py"), script).unwrap();
+        let path = package.path().join("component.json");
+        let mut manifest = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        change(&mut manifest);
+        std::fs::write(&path, manifest.to_string()).unwrap();
+        rejected(package.path())
+    };
+    let outcome = broken(&|manifest| manifest["bridge"] = json!(2), GREETER_PY);
+    assert!(outcome.contains("speaks bridge protocol v2"), "{outcome}");
+
+    // Valid for the schema, and still no number that Rust reads as one.
+    let outcome = broken(&|manifest| manifest["bridge"] = json!(1.0), GREETER_PY);
+    assert!(outcome.contains("cannot be read"), "{outcome}");
+
+    // It claims no role, so no other exam would have noticed.
+    let fragile = GREETER_PY.replace("if \"deliver\" not in msg:", "if False:");
+    assert_ne!(fragile, GREETER_PY);
+    let outcome = broken(&|manifest| manifest["implements"] = json!([]), &fragile);
+    assert!(outcome.contains("bridge protocol exam failed"), "{outcome}");
+
+    // The exam keeps from it what the kernel would. It cannot answer if so.
+    let curious = GREETER_PY.replace(
+        "for line in sys.stdin:",
+        "import os\nif 'PATH' not in os.environ: sys.exit()\nfor line in sys.stdin:",
+    );
+    let outcome = broken(&|manifest| manifest["implements"] = json!([]), &curious);
+    assert!(outcome.contains("closed its output"), "{outcome}");
+}
+
+/// Try to install what is in `package`, and say why it was refused.
+fn rejected(package: &Path) -> String {
     let home = tempfile::tempdir().unwrap();
     let components_dir = home.path().join("components");
 
@@ -314,12 +350,16 @@ fn a_source_without_a_manifest_is_rejected_and_leaves_no_trace() {
     let script = json!({"script": [
         {"status": "ok", "toolCalls": [
             {"id": "t1", "tool": "InstallComponentFrom", "arguments": {
-                "source": package.path().join("junk").display().to_string(),
+                "source": package.display().to_string(),
                 "reason": "trying anyway",
             }}]},
         {"status": "ok", "text": "done"},
     ]});
-    let mut kernel = start(script, Arc::clone(&displayed));
+    let options = KernelOptions {
+        child_env_deny: vec!["PATH".into()],
+        ..Default::default()
+    };
+    let mut kernel = start_with(script, Arc::clone(&displayed), options);
     kernel.injector("ui").emit(
         "user",
         EventDraft::new(ce::USER_MESSAGE, &[], json!({"text": "install it"})),
@@ -336,6 +376,125 @@ fn a_source_without_a_manifest_is_rejected_and_leaves_no_trace() {
         residue.is_empty(),
         "a rejected source must leave nothing behind: {residue:?}"
     );
+    outcomes[0].clone()
+}
+
+/// Stands for a variable that holds a model key. Its value is no key.
+const FAKE_KEY: &str = "LATTICE_TEST_FAKE_KEY";
+
+/// Installing runs new code several times before it is part of the assembly, and
+/// once more after that. It must never see what the kernel withholds.
+#[test]
+fn new_code_never_sees_a_withheld_variable() {
+    // Set only in a process of its own: other tests run at the same time.
+    if std::env::var(FAKE_KEY).is_err() {
+        let again = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "new_code_never_sees_a_withheld_variable"])
+            .env(FAKE_KEY, "not-a-key")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&again.stdout);
+        assert!(again.status.success(), "{said}");
+        assert!(said.contains("1 passed"), "{said}");
+        return;
+    }
+
+    let home = tempfile::tempdir().unwrap();
+    let record = home.path().join("starts");
+    let spy = |name: &str, script: &str| {
+        format!(
+            "import os\nwith open({record:?}, 'a') as record:\n    \
+             record.write('{name} ' + ('saw it' if '{FAKE_KEY}' in os.environ else 'clean') + '\\n')\n\
+             {script}"
+        )
+    };
+    // Keeps to the protocol and says nothing.
+    let quiet =
+        "import json, sys\nfor line in sys.stdin:\n    if 'deliver' in json.loads(line):\n        \
+                 print('{\"processed\": true}', flush=True)\n";
+    let package = |name: &str, script: &str, change: &dyn Fn(&mut Value)| {
+        let at = home.path().join(name);
+        write_package(&at);
+        std::fs::write(at.join("greeter.py"), spy(name, script)).unwrap();
+        let path = at.join("component.json");
+        let mut manifest: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        manifest["name"] = json!(name);
+        change(&mut manifest);
+        std::fs::write(&path, manifest.to_string()).unwrap();
+        json!({"tool": "InstallComponentFrom", "arguments": {
+            "source": at.display().to_string(), "reason": "to see what it sees"}})
+    };
+    let tool = package("tool", GREETER_PY, &|_| {});
+    let frontend = package("frontend", quiet, &|manifest| {
+        let profiles = lattice::core_profiles();
+        let profile = profiles
+            .into_iter()
+            .find(|profile| profile.name == "frontend");
+        let profile = profile.unwrap();
+        manifest["inputs"] = json!(profile.inputs);
+        manifest["outputs"] = json!(profile.outputs);
+        manifest["implements"] = json!(["frontend"]);
+        manifest["tools"] = json!([]);
+    });
+    let roleless = package("roleless", quiet, &|manifest| {
+        manifest["implements"] = json!([]);
+        manifest["tools"] = json!([]);
+    });
+    let built = json!({"tool": "InstallComponent", "arguments": {
+        "instance": "built", "tool_name": "greet_too", "tool_description": "greet someone",
+        "tool_parameters": {"type": "object"}, "reason": "to see what it sees",
+        "source": spy("built", &GREETER_PY.replace("greet", "greet_too")),
+    }});
+    let mut turns: Vec<Value> = Vec::new();
+    for (at, call) in [tool, frontend, roleless, built].into_iter().enumerate() {
+        let mut call = call;
+        call["id"] = json!(format!("t{at}"));
+        turns.push(json!({"status": "ok", "toolCalls": [call]}));
+    }
+    turns.push(json!({"status": "ok", "text": "done"}));
+    let options = KernelOptions {
+        child_env_deny: vec![FAKE_KEY.into()],
+        ..Default::default()
+    };
+    let mut kernel = start_with(json!({ "script": turns }), Arc::default(), options);
+    let ask = EventDraft::new(ce::USER_MESSAGE, &[], json!({"text": "install them"}));
+    kernel.injector("ui").emit("user", ask);
+    let shop = lattice::workshop::Workshop {
+        workshop_dir: home.path().join("workshop"),
+        components_dir: home.path().join("components"),
+        loop_instance: "loop".to_string(),
+        overlay: None,
+    };
+    shop.run(&mut kernel).unwrap();
+    // The last ones may still be starting, and stopping them would be quicker.
+    let expected = [("tool", 3), ("frontend", 3), ("roleless", 2), ("built", 3)];
+    let total: usize = expected.iter().map(|(_, times)| times).sum();
+    let read = || std::fs::read_to_string(&record).unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while read().lines().count() < total && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let events = kernel.log().replay(1).unwrap();
+    kernel.shutdown();
+    let answers = events
+        .iter()
+        .filter(|e| e.event_type == ce::TOOL_EXEC_COMPLETED);
+    let answers: Vec<&Value> = answers.map(|e| &e.payload).collect();
+    assert_eq!(answers.len(), 4);
+    assert!(
+        answers.iter().all(|answer| answer["status"] == "ok"),
+        "{answers:?}"
+    );
+
+    let starts = read();
+    assert!(!starts.contains("saw it"), "{starts}");
+    // Every exam, and then the component itself.
+    for (name, times) in expected {
+        let started = starts
+            .lines()
+            .filter(|line| *line == format!("{name} clean"));
+        assert_eq!(started.count(), times, "{name}: {starts}");
+    }
 }
 
 // ── The gated path: install through a trust gate (the standard preset shape) ──
@@ -703,4 +862,44 @@ fn a_gated_install_does_not_service_before_approval_and_installs_exactly_once() 
     assert!(greeted, "the installed component served its tool");
     kernel.shutdown();
     assert!(components_dir.join("greeter/greeter.py").is_file());
+}
+
+/// `lattice prompt` starts what is installed, only to show the system prompt.
+#[test]
+fn showing_the_prompt_withholds_the_model_key_as_well() {
+    let home = tempfile::tempdir().unwrap();
+    let (record, spy) = (home.path().join("record"), home.path().join("spy.sh"));
+    // A shell, because the command ends soon and stops what it started.
+    let script = format!(
+        "if [ -n \"${{{FAKE_KEY}+set}}\" ]; then echo saw it; else echo clean; fi > '{}'\ncat\n",
+        record.display()
+    );
+    std::fs::write(&spy, script).unwrap();
+    let manifest = ComponentManifest {
+        name: "spy".to_string(),
+        version: "0".to_string(),
+        runtime: lattice::RuntimeKind::Process,
+        entry: format!("sh {}", spy.display()),
+        ..Default::default()
+    };
+    let overlay = home.path().join("assembly.json");
+    overlay::record_install(&overlay, &manifest, "spy", None, &[]).unwrap();
+    let shown = std::process::Command::new(env!("CARGO_BIN_EXE_lattice"))
+        .arg("prompt")
+        .current_dir(home.path())
+        .env_clear()
+        .env("PATH", std::env::var_os("PATH").unwrap())
+        .env("HOME", home.path())
+        .env("LATTICE_OVERLAY", &overlay)
+        .env("LATTICE_ADAPTER", "scripted")
+        .env("LATTICE_MODEL", "scripted")
+        .env("LATTICE_BASE_URL", "https://example.invalid/v1")
+        .env("LATTICE_API_KEY_ENV", FAKE_KEY)
+        .env(FAKE_KEY, "not-a-key")
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&shown.stderr);
+    assert!(shown.status.success(), "{said}");
+    let started = std::fs::read_to_string(&record);
+    assert_eq!(started.expect("it was started"), "clean\n", "{said}");
 }

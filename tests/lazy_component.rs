@@ -40,7 +40,7 @@ fn driver_manifest() -> ComponentManifest {
         tools: Vec::new(),
         prompt: None,
         handle_timeout_ms: None,
-        concurrency: None,
+        ..Default::default()
     }
 }
 
@@ -67,7 +67,7 @@ fn probe_manifest(marker: &std::path::Path) -> ComponentManifest {
         })],
         prompt: Some("There is an `echo` tool.".to_string()),
         handle_timeout_ms: Some(10_000),
-        concurrency: None,
+        ..Default::default()
     }
 }
 

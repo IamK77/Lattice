@@ -28,6 +28,7 @@ fn controlled_mailbox(workers: usize) -> (Kernel, mpsc::Receiver<Delivery>) {
         prompt: None,
         handle_timeout_ms: Some(60_000),
         concurrency: Some(workers),
+        ..Default::default()
     };
     let assembly = AssemblyManifest {
         instances: [(

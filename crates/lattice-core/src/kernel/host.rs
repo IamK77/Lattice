@@ -28,6 +28,7 @@ mod delivery_tests;
 #[path = "host_bridge.rs"]
 mod bridge;
 
+pub(crate) use bridge::examine_bridge;
 pub use bridge::run_bridge_child;
 use bridge::{kill_group, signal_registered_groups, spawn_process_bridge, BridgeSeat};
 
@@ -800,25 +801,16 @@ impl Kernel {
         for (name, instance) in &assembly.instances {
             let manifest = &registry[&instance.component];
             if manifest.runtime == RuntimeKind::Process {
-                // `lazy` is an ASSEMBLY decision, not the component's: the
-                // same component is worth starting eagerly in one deployment
-                // and deferring in another, and only the assembly knows which.
-                let lazy = instance
-                    .config
-                    .as_ref()
-                    .and_then(|c| c.get("lazy"))
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false);
+                let config = instance.config.clone();
                 let (mail_tx, bridge) = spawn_process_bridge(
-                    BridgeSeat {
-                        instance: name.clone(),
-                        entry: manifest.entry.clone(),
-                        config: instance.config.clone(),
-                        stream: stream.clone(),
-                        lazy,
-                        env_deny: options.child_env_deny.clone(),
-                        ledger_closed: log.closed(),
-                    },
+                    BridgeSeat::new(
+                        name,
+                        manifest,
+                        config,
+                        &options.child_env_deny,
+                        &log,
+                        &foreign,
+                    ),
                     tx.clone(),
                     wake_tx.clone(),
                     child_groups.clone(),
@@ -969,21 +961,15 @@ impl Kernel {
         self.log
             .register_types(&component.events)
             .map_err(KernelError::Io)?;
-        let lazy = config
-            .as_ref()
-            .and_then(|c| c.get("lazy"))
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
         let (mail_tx, bridge) = spawn_process_bridge(
-            BridgeSeat {
-                instance: instance.to_string(),
-                entry: component.entry.clone(),
+            BridgeSeat::new(
+                instance,
+                &component,
                 config,
-                stream: self.log.stream().to_string(),
-                lazy,
-                env_deny: self.child_env_deny.clone(),
-                ledger_closed: self.log.closed(),
-            },
+                &self.child_env_deny,
+                &self.log,
+                &self.foreign,
+            ),
             self.tx.clone(),
             self.wake_tx.clone(),
             self.child_groups.clone(),
@@ -1186,6 +1172,12 @@ impl Kernel {
                 }
             }
         }
+    }
+
+    /// See [`KernelOptions::child_env_deny`].
+    #[doc(hidden)]
+    pub fn child_env_deny(&self) -> &[String] {
+        &self.child_env_deny
     }
 
     /// The components still running, by instance. Unlike the assembly, this
@@ -1802,21 +1794,16 @@ impl Kernel {
 
         // In with the new, by whichever route its form requires.
         let (mail_tx, thread) = if manifest.runtime == RuntimeKind::Process {
-            let lazy = config
-                .as_ref()
-                .and_then(|c| c.get("lazy"))
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
+            let config = config.clone();
             spawn_process_bridge(
-                BridgeSeat {
-                    instance: instance.to_string(),
-                    entry: manifest.entry.clone(),
-                    config: config.clone(),
-                    stream: self.log.stream().to_string(),
-                    lazy,
-                    env_deny: self.child_env_deny.clone(),
-                    ledger_closed: self.log.closed(),
-                },
+                BridgeSeat::new(
+                    instance,
+                    &manifest,
+                    config,
+                    &self.child_env_deny,
+                    &self.log,
+                    &self.foreign,
+                ),
                 self.tx.clone(),
                 self.wake_tx.clone(),
                 self.child_groups.clone(),

@@ -16,8 +16,7 @@ use std::time::Duration;
 use lattice_core::*;
 use serde_json::{json, Value};
 
-type Examine = fn(&ComponentManifest, Factory) -> Vec<String>;
-type ExamineAny = fn(&ComponentManifest, Option<Factory>) -> Vec<String>;
+type Examine = fn(&ComponentManifest, Option<Factory>, &conformance::ExamOptions) -> Vec<String>;
 
 #[test]
 fn contracts() {
@@ -67,6 +66,8 @@ fn contracts() {
         prompt: None,
         handle_timeout_ms: None::<u64>,
         concurrency: None::<usize>,
+        bridge: None::<u32>,
+        bridge_features: vec![String::new()],
         ..Default::default()
     };
     let _ = RuntimeKind::Process;
@@ -414,11 +415,20 @@ fn components() {
 
 #[test]
 fn conformance_exams() {
-    let _: [Examine; 2] = [
+    use conformance::ExamOptions;
+    let _ = ExamOptions {
+        samples: Vec::<EventDraft>::new(),
+        config: None::<Value>,
+        child_env_deny: Vec::<String>::new(),
+        ..Default::default()
+    };
+    let _: fn(&ComponentManifest, Option<Factory>, &str, &ExamOptions) -> Vec<String> =
+        conformance::examine_tool_provider;
+    let _: fn(&ComponentManifest, &ExamOptions) -> Vec<String> = conformance::examine_bridge;
+    let _: [Examine; 4] = [
         conformance::examine_model_adapter,
         conformance::examine_context_manager,
+        conformance::examine_policy,
+        conformance::examine_frontend,
     ];
-    let _: fn(&ComponentManifest, Option<Factory>, &str) -> Vec<String> =
-        conformance::examine_tool_provider;
-    let _: [ExamineAny; 2] = [conformance::examine_policy, conformance::examine_frontend];
 }

@@ -182,7 +182,10 @@ pub(super) fn prompt() -> std::io::Result<()> {
         &assembly,
         &registry,
         &mut factories,
-        KernelOptions::default(),
+        KernelOptions {
+            child_env_deny: lattice::models::key_env_names(&cfg.key_env),
+            ..Default::default()
+        },
     ) {
         Ok(kernel) => kernel,
         Err(e) => {
