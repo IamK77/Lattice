@@ -186,6 +186,9 @@ enum CondenseOutcome {
     Skipped(Skip),
 }
 
+/// A result nobody waits for any more: its call ended before, by a deadline say.
+const LATE: &str = "A late compaction result was not used";
+
 /// Why no compaction was started.
 #[derive(Clone, Copy)]
 enum Skip {
@@ -330,6 +333,7 @@ pub fn manifest() -> ComponentManifest {
                     "threshold": {"type": "integer"},
                     "digested": {"type": "array", "items": {"type": "string"}},
                     "promoted": {"type": "array", "items": {"type": "string"}},
+                    "late": {"type": "boolean"},
                 },
             })),
             EventTypeDecl::new(
@@ -1315,12 +1319,7 @@ impl ContextGate {
         if !self.observation(ctx.log(), |state| {
             state.condense_completion.as_deref() == Some(&event.id)
         })? {
-            return self.compact_without_summary(
-                event,
-                false,
-                "A late compaction result was not used",
-                ctx,
-            );
+            return self.compact_without_summary(event, false, LATE, ctx);
         }
         if event.payload["status"] != "ok" {
             return self.compact_without_summary(event, event.payload["status"] == "error",

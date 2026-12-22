@@ -157,6 +157,8 @@ impl ContextGate {
         Ok(())
     }
 
+    /// `reason` is what ended the current attempt. A result of an older one
+    /// changes nothing and says only that.
     pub(super) fn compact_without_summary(
         &self,
         event: &EventEnvelope,
@@ -164,16 +166,19 @@ impl ContextGate {
         reason: &str,
         ctx: &mut Ctx,
     ) -> Result<(), String> {
-        let current = self.observation(ctx.log(), |state| {
-            state.condense_completion.as_deref() == Some(&event.id)
+        let (current, epoch) = self.observation(ctx.log(), |state| {
+            let current = state.condense_completion.as_deref() == Some(&event.id);
+            (current, state.epoch)
         })?;
         let mut manual = false;
+        let mut model_changed = false;
         if let Some(request_id) = event.causes.first() {
             if let Some(request) = ctx
                 .log()
                 .get(request_id)
                 .map_err(|error| error.to_string())?
             {
+                model_changed = request.seq <= epoch;
                 if let Some(cause) = request.causes.first() {
                     let mut origin = ctx
                         .log()
@@ -195,22 +200,21 @@ impl ContextGate {
             }
         }
         let suspend = reject && current;
-        let reason = if reject && !current {
-            "A late compaction result was not used"
-        } else {
+        let mut payload = json!({
+            "scale": if manual { "manual" } else { "window" },
+            "action": if suspend { "suspend" } else { "compact_skipped" },
+        });
+        let reason = if current {
             reason
+        } else if model_changed {
+            "The model changed during compaction"
+        } else {
+            payload["late"] = json!(true);
+            LATE
         };
         ctx.emit(
             "decision",
-            EventDraft::new(
-                DECISION,
-                &[&event.id],
-                json!({
-                    "scale": if manual { "manual" } else { "window" },
-                    "action": if suspend { "suspend" } else { "compact_skipped" },
-                }),
-            )
-            .with_reason(reason),
+            EventDraft::new(DECISION, &[&event.id], payload).with_reason(reason),
         );
         Ok(())
     }

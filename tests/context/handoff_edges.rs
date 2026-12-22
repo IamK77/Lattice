@@ -104,6 +104,11 @@ fn late_success_from_a_settled_attempt_cannot_replace_a_newer_outcome() {
             summaries,
             "a settled older call must not publish a replacement"
         );
+        assert_eq!(after.last().unwrap().event_type, context_gate::DECISION);
+        assert_eq!(
+            after.last().unwrap().payload,
+            json!({"scale":"window","action":"compact_skipped","late":true})
+        );
         assert_eq!(
             context_gate::CompactionObserver::default()
                 .status_at(&reader, reader.snapshot_end())

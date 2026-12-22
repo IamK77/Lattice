@@ -622,6 +622,12 @@ fn a_compaction_that_nobody_reports_on_still_ends_with_a_receipt() {
         assert!(talk.activity().starts_with("Done ("));
         let ended = "Compaction ended without a summary";
         assert_eq!(talk.receipt().as_deref(), Some(ended), "{by}");
+        // Its answer may still come. That is no news, and no other ending.
+        let answer = json!({"status":"cancelled"});
+        let done = talk.add(ce::MODEL_CALL_COMPLETED, &[&call], answer, "late");
+        let late = json!({"scale":"manual","action":"compact_skipped","late":true});
+        talk.add(context_gate::DECISION, &[&done], late, "A late result");
+        assert_eq!(talk.receipt(), None);
         // Without a compaction, the same event says nothing about one.
         talk.add(ce::INTERRUPTED, &[&call], json!({"by":by}), "again");
         assert_eq!(talk.receipt(), None);

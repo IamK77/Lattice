@@ -800,6 +800,8 @@ impl Ui {
         };
         let payload = &event.payload;
         let note = match event.event_type.as_str() {
+            // How that compaction ended was said when it did.
+            DECISION if payload["late"] == true => None,
             DECISION if payload["action"] == "compact_skipped" => event.reason.clone(),
             DECISION if payload["action"] == "suspend" => failed(),
             core_events::INTERRUPTED if payload["by"] == "context" => {
