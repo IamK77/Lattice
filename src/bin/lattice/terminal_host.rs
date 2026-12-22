@@ -1517,9 +1517,9 @@ fn on_key(
         _ if permission_actions::is_shortcut(key) => {
             ack(ui, permission_actions::toggle_permission(session));
         }
-        // Ctrl-D quits. Ctrl-C interrupts a running turn, else clears the input
-        // line. Esc interrupts a running turn, else drops back to the latest when
-        // scrolled up, else stops a compaction.
+        // Ctrl-D quits. Ctrl-C interrupts a running turn wherever the reader is,
+        // else clears the input line. Esc drops back to the latest when scrolled
+        // up, else interrupts a turn or a compaction.
         KeyCode::Char('d') if ctrl => return true,
         KeyCode::Char('c') if ctrl => {
             if ui.domain.turns.busy() {
@@ -1537,16 +1537,17 @@ fn on_key(
             ui.browsing.pin();
         }
         KeyCode::Esc => {
-            // As the bar says: with no turn, "to bottom" and the command list
-            // come before a compaction.
-            let listing = || !slash_matches(&ui.input(), ui.skills(), &ui.effort()).is_empty();
+            // What the bar says it does, in the bar's order. A command may have
+            // been running for an hour: nobody loses it by going to the bottom.
             let scrolled = ui.browsing.offset() > 0;
-            if ui.domain.turns.busy() || (ui.compacting() && !scrolled && !listing()) {
+            let listing = || !slash_matches(&ui.input(), ui.skills(), &ui.effort()).is_empty();
+            let running = ui.domain.turns.busy() || ui.compacting();
+            if scrolled && (hit.more_below || !running) {
+                ui.browsing.pin();
+            } else if running && !listing() {
                 if let Some(session) = session {
                     session.interrupt();
                 }
-            } else if scrolled {
-                ui.browsing.pin();
             }
         }
 
@@ -1759,6 +1760,13 @@ impl FrameSnapshot {
     fn row_of(&self, needle: &str) -> Option<usize> {
         self.rows.iter().position(|r| r.contains(needle))
     }
+}
+
+/// What a key or a click meets on a screen of this size.
+#[cfg(test)]
+fn drawn(view: &dyn View, w: u16, h: u16) -> Hit {
+    let backend = ratatui::backend::TestBackend::new(w, h);
+    draw(&mut Terminal::new(backend).unwrap(), view).unwrap()
 }
 
 /// Render `view` at `w`×`h` on a headless backend and capture the frame — the

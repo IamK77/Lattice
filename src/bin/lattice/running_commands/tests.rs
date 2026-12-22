@@ -4,8 +4,8 @@ use super::*;
 use crate::terminal_host::tabs::{Navigation, Tabs};
 use crate::terminal_host::test_support::isolated;
 use crate::terminal_host::{
-    absorb_paste, attach_bytes, fold_render, on_key, panel_tabs, panels, session_build, snapshot,
-    FrameSnapshot, Hit, PANELS,
+    absorb_paste, attach_bytes, drawn, fold_render, on_key, panel_tabs, panels, session_build,
+    snapshot, FrameSnapshot, Hit, PANELS,
 };
 use lattice::components::shell_tools::{self, COMMAND_STARTED, MOVE_CHANNEL};
 use lattice::components::{context_gate, operation_policy, silent_ui};
@@ -91,12 +91,12 @@ impl Screen {
 
     fn press(&mut self, code: KeyCode, modifiers: KeyModifiers) {
         let key = KeyEvent::new(code, modifiers);
-        assert!(!on_key(
-            &mut self.ui,
-            Some(&self.session),
-            key,
-            &Hit::default()
-        ));
+        let hit = drawn(&self.ui, 60, 24);
+        assert!(!on_key(&mut self.ui, Some(&self.session), key, &hit));
+    }
+
+    fn bar(&self) -> String {
+        self.frame(60).rows.last().unwrap().trim().to_string()
     }
 
     fn ctrl_b(&mut self) {
@@ -237,6 +237,41 @@ fn a_compaction_asked_for_meanwhile_leaves_the_commands_and_their_key() {
     screen.ctrl_b();
     screen.press(KeyCode::Enter, KeyModifiers::NONE);
     assert_eq!(screen.asked(), [first]);
+}
+
+#[test]
+fn escape_does_not_stop_a_command_while_the_bar_offers_something_else() {
+    let mut screen = Screen::new();
+    for _ in 0..12 {
+        screen.add(ce::USER_MESSAGE, &[], json!({"text": "a line of history"}));
+    }
+    screen.run("make");
+    assert!(screen.ui.busy());
+
+    // Reading further up.
+    screen.press(KeyCode::PageUp, KeyModifiers::NONE);
+    assert!(screen.bar().contains("Esc to bottom"), "{}", screen.bar());
+    screen.press(KeyCode::Esc, KeyModifiers::NONE);
+    assert_eq!(screen.ui.browsing.offset(), 0);
+    // Choosing a command from the list.
+    screen.ui.draft.edit().set("/");
+    assert!(screen.bar().contains("Esc cancel"), "{}", screen.bar());
+    screen.press(KeyCode::Esc, KeyModifiers::NONE);
+    screen.ui.draft.edit().clear();
+
+    // Scrolled back down by hand, there is no bottom left to go to.
+    screen.press(KeyCode::PageUp, KeyModifiers::NONE);
+    screen.press(KeyCode::PageDown, KeyModifiers::NONE);
+    assert!(screen.ui.browsing.offset() > 0);
+    assert!(
+        screen.bar().starts_with("Esc interrupt"),
+        "{}",
+        screen.bar()
+    );
+    screen.press(KeyCode::Esc, KeyModifiers::NONE);
+    let sent = screen.sent();
+    assert_eq!(sent.len(), 1, "{sent:#?}");
+    assert_eq!(sent[0].event_type, ce::INTERRUPTED);
 }
 
 #[test]

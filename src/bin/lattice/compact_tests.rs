@@ -338,7 +338,8 @@ impl Talk {
 
     fn press(&mut self, session: &Session, code: KeyCode) {
         let key = ratatui::crossterm::event::KeyEvent::from(code);
-        assert!(!on_key(&mut self.ui, Some(session), key, &Hit::default()));
+        let hit = drawn(&self.ui, 60, 24);
+        assert!(!on_key(&mut self.ui, Some(session), key, &hit));
     }
 }
 
@@ -653,7 +654,7 @@ fn escape_does_what_the_bar_says_before_it_stops_a_compaction() {
     let session = listener();
 
     // Reading further up: back to the bottom first.
-    talk.ui.browsing.scroll(3, None, true, true, None);
+    talk.press(&session, KeyCode::PageUp);
     assert!(talk.bar(60).contains("Esc to bottom"), "{}", talk.bar(60));
     talk.press(&session, KeyCode::Esc);
     assert_eq!(talk.ui.browsing.offset(), 0);
