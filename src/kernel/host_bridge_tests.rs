@@ -54,6 +54,7 @@ for line in sys.stdin:
             stream: "test".into(),
             lazy: false,
             env_deny: vec![],
+            ledger_closed: Arc::default(),
         },
         central,
         wake,

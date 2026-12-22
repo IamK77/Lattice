@@ -345,6 +345,9 @@ pub enum RenderEvent {
     Quiescent,
     /// The session could not start
     StartupFailed(String),
+    /// The ledger could not be written, so the session has ended. No other
+    /// event follows this one.
+    LedgerFailed(String),
 }
 
 /// How the frontend drives one running conversation.
@@ -634,11 +637,17 @@ impl Session {
                         // in the daemon, at its own quiet point) is what makes
                         // "the agent can install a tool" true of the product and
                         // not just of an example.
-                        let _ = match &workshop {
+                        let ran = match &workshop {
                             Some(shop) => shop.run(&mut kernel),
                             None => kernel.run_until_quiescent(),
                         };
-                        if !worker_stopping.load(Ordering::Acquire) && !kernel.is_stopping() {
+                        // A failed ledger is reported below, whichever command
+                        // ran into it.
+                        let recording = !matches!(ran, Err(KernelError::Ledger(_)));
+                        if recording
+                            && !worker_stopping.load(Ordering::Acquire)
+                            && !kernel.is_stopping()
+                        {
                             if let Err(error) = run_experts(&mut kernel, &mut subagents) {
                                 let _ = render_tx.send(RenderEvent::Notice {
                                     source: "session".into(),
@@ -646,7 +655,9 @@ impl Session {
                                 });
                             }
                         }
-                        let _ = render_tx.send(RenderEvent::Quiescent);
+                        if kernel.check_ledger().is_ok() {
+                            let _ = render_tx.send(RenderEvent::Quiescent);
+                        }
                     }
                     FrontendCommand::Uninstall { instance } => {
                         let outcome = match &workshop {
@@ -704,6 +715,10 @@ impl Session {
                         );
                     }
                     FrontendCommand::Shutdown => break,
+                }
+                if let Err(error) = kernel.check_ledger() {
+                    let _ = render_tx.send(RenderEvent::LedgerFailed(error.to_string()));
+                    break;
                 }
                 let current = match assembled(&kernel) {
                     Ok(current) => current,

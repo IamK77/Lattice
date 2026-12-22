@@ -212,6 +212,7 @@ fn settle(ui: &mut Ui, session: &Session) -> std::io::Result<()> {
     let deadline = std::time::Instant::now() + Duration::from_secs(30);
     loop {
         drain_render(ui, session)?;
+        main_ended(ui)?;
         if (!ui.domain.turns.busy() && !ui.experts.is_waiting())
             || ui.pending_auth().is_some()
             || std::time::Instant::now() > deadline

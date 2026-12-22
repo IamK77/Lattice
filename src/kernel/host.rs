@@ -14,7 +14,7 @@ use crate::contracts::component::{ComponentManifest, RuntimeKind};
 use crate::contracts::core_events::{self as ce, core_event_decls};
 use crate::contracts::event::{EventDraft, EventEnvelope};
 use crate::kernel::inspect::{inspect_assembly, InspectionIssue};
-use crate::kernel::log::{EventLog, LogReader};
+use crate::kernel::log::{AuditViolation, EventLog, LogReader};
 use crate::kernel::router::Router;
 
 #[cfg(test)]
@@ -306,17 +306,22 @@ impl Default for KernelOptions {
     }
 }
 
-/// Errors that prevent the kernel from starting at all. Runtime faults (bad
-/// emissions, audit violations, budget exhaustion, component crashes) are NOT
-/// errors in this sense — they are recorded into the log as core.control
-/// events and the system keeps going.
+/// Errors that prevent the kernel from starting, or from going on. Runtime
+/// faults (bad emissions, audit violations, budget exhaustion, component
+/// crashes) are NOT errors in this sense — they are recorded into the log as
+/// core.control events and the system keeps going.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum KernelError {
     /// The assembly failed inspection; the system must not start
     Inspection(Vec<InspectionIssue>),
     /// No factory registered for a component named in the assembly
     MissingFactory(String),
     Io(std::io::Error),
+    /// An event could not be written to the ledger. This kernel is finished:
+    /// it delivers nothing more and drops whatever its components still send.
+    /// Other kernels in the process are not affected.
+    Ledger(std::io::Error),
 }
 
 impl fmt::Display for KernelError {
@@ -331,6 +336,7 @@ impl fmt::Display for KernelError {
             }
             Self::MissingFactory(component) => write!(f, "no factory for component: {component}"),
             Self::Io(err) => write!(f, "log IO error: {err}"),
+            Self::Ledger(err) => write!(f, "cannot write the ledger: {err}"),
         }
     }
 }
@@ -338,7 +344,7 @@ impl fmt::Display for KernelError {
 impl std::error::Error for KernelError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::Io(err) => Some(err),
+            Self::Io(err) | Self::Ledger(err) => Some(err),
             _ => None,
         }
     }
@@ -608,6 +614,12 @@ fn settle_hanging_chains(log: &mut EventLog) -> std::io::Result<()> {
     Ok(())
 }
 
+/// The error a failed ledger write leaves behind, for whoever asks next.
+fn ledger_error(log: &EventLog) -> Option<KernelError> {
+    log.write_failure()
+        .map(|error| KernelError::Ledger(std::io::Error::new(error.kind(), error.to_string())))
+}
+
 impl Kernel {
     /// Inspect the assembly, register event types (core + components'),
     /// open the log, spawn every component on its own thread.
@@ -719,8 +731,8 @@ impl Kernel {
         // ledger can keep a secret out, but cannot take one back.
         log.redact(crate::kernel::log::Redactor::new(options.redact.clone()));
         record_stream_start(&mut log, assembly, options.stream_note.as_ref())
-            .map_err(KernelError::Io)?;
-        settle_hanging_chains(&mut log).map_err(KernelError::Io)?;
+            .and_then(|()| settle_hanging_chains(&mut log))
+            .map_err(|error| ledger_error(&log).unwrap_or(KernelError::Io(error)))?;
         startup.checkpoint("settle");
         // The durable past: every event present at reopen. A restoring
         // component may cause new work off any of these (its own timer's
@@ -796,6 +808,7 @@ impl Kernel {
                         stream: stream.clone(),
                         lazy,
                         env_deny: options.child_env_deny.clone(),
+                        ledger_closed: log.closed(),
                     },
                     tx.clone(),
                     wake_tx.clone(),
@@ -918,6 +931,7 @@ impl Kernel {
         reason: &str,
         causes: &[&str],
     ) -> Result<(), KernelError> {
+        self.check_ledger()?;
         let causes = self.known_causes(causes).map_err(KernelError::Io)?;
         if component.runtime != RuntimeKind::Process {
             return Err(KernelError::Inspection(vec![InspectionIssue {
@@ -958,6 +972,7 @@ impl Kernel {
                 stream: self.log.stream().to_string(),
                 lazy,
                 env_deny: self.child_env_deny.clone(),
+                ledger_closed: self.log.closed(),
             },
             self.tx.clone(),
             self.wake_tx.clone(),
@@ -1021,10 +1036,12 @@ impl Kernel {
         // forbid. Return it: a panic here would take down whichever thread
         // owns the kernel.
         self.log.append(draft, KERNEL_SOURCE).map_err(|e| {
-            KernelError::Io(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                format!("the install happened but could not be recorded: {e}"),
-            ))
+            ledger_error(&self.log).unwrap_or_else(|| {
+                KernelError::Io(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    format!("the install happened but could not be recorded: {e}"),
+                ))
+            })
         })?;
         Ok(())
     }
@@ -1064,25 +1081,54 @@ impl Kernel {
     /// Process queued emissions until the system is quiescent: no component is
     /// mid-handle and no emission is waiting. Runtime faults are recorded as
     /// core.control events; only IO-level failures surface as Err.
+    ///
+    /// A failed ledger write ends this kernel: the call returns
+    /// [`KernelError::Ledger`], and so does every later one.
     pub fn run_until_quiescent(&mut self) -> Result<(), KernelError> {
+        self.dispatch_until_quiescent();
+        let outcome = self.check_ledger();
+        if outcome.is_err() {
+            self.abandon_work();
+        }
+        outcome
+    }
+
+    /// The error every later call reports once a ledger write has failed.
+    pub(crate) fn check_ledger(&self) -> Result<(), KernelError> {
+        ledger_error(&self.log).map_or(Ok(()), Err)
+    }
+
+    /// Nothing can be recorded any more, so nothing may go on: cancel what is
+    /// being handled, and drop what was sent but not yet recorded.
+    fn abandon_work(&mut self) {
+        for delivery in self.outstanding.values().flatten() {
+            delivery.token.cancel();
+        }
+        while self.rx.try_recv().is_ok() {}
+    }
+
+    fn dispatch_until_quiescent(&mut self) {
         let mut dispatched = 0usize;
         let mut stall_reported = false;
         loop {
+            if self.log.write_failure().is_some() {
+                return;
+            }
             if self.stopping.is_some() && self.in_flight == 0 {
                 // Per-worker FIFO puts handle outcomes before Processed.
                 // Untracked background injections must not keep a stopped
                 // stream alive forever once all deliveries have drained.
-                return Ok(());
+                return;
             }
             if self.in_flight == 0 {
                 // Nobody is working: whatever is in the channel is all there is
                 match self.rx.try_recv() {
                     Ok(message) => {
                         if !self.process(message, &mut dispatched) {
-                            return Ok(());
+                            return;
                         }
                     }
-                    Err(_) => return Ok(()),
+                    Err(_) => return,
                 }
                 continue;
             }
@@ -1096,7 +1142,7 @@ impl Kernel {
                 match self.rx.recv_timeout(due - now) {
                     Ok(message) => {
                         if !self.process(message, &mut dispatched) {
-                            return Ok(());
+                            return;
                         }
                     }
                     Err(_) => {
@@ -1108,7 +1154,7 @@ impl Kernel {
                     Ok(message) => {
                         stall_reported = false;
                         if !self.process(message, &mut dispatched) {
-                            return Ok(());
+                            return;
                         }
                     }
                     Err(_) => {
@@ -1159,19 +1205,20 @@ impl Kernel {
             Message::DrainBoundary => {}
             Message::Stop { reason, origin } => {
                 if self.stopping.is_none() {
-                    let event = self
-                        .log
-                        .append(
-                            EventDraft {
-                                event_type: ce::INTERRUPTED.into(),
-                                causes: Vec::new(),
-                                origin,
-                                reason: Some(reason),
-                                payload: json!({"by": "host", "scope": "stream"}),
-                            },
-                            KERNEL_SOURCE,
-                        )
-                        .expect("host stop is a valid control event");
+                    let event = match self.log.append(
+                        EventDraft {
+                            event_type: ce::INTERRUPTED.into(),
+                            causes: Vec::new(),
+                            origin,
+                            reason: Some(reason),
+                            payload: json!({"by": "host", "scope": "stream"}),
+                        },
+                        KERNEL_SOURCE,
+                    ) {
+                        Ok(event) => event,
+                        Err(AuditViolation::LedgerWrite(_)) => return false,
+                        Err(problem) => panic!("host stop is a valid control event: {problem}"),
+                    };
                     self.stopping = Some(event.id);
                     let deadline = Instant::now() + self.grace_period;
                     for queue in self.outstanding.values_mut() {
@@ -1522,6 +1569,7 @@ impl Kernel {
         reason: &str,
         causes: &[&str],
     ) -> Result<(), String> {
+        self.check_ledger().map_err(|error| error.to_string())?;
         if !self.assembly.instances.contains_key(instance) {
             return Err(format!("no instance named \"{instance}\" is assembled"));
         }
@@ -1552,6 +1600,7 @@ impl Kernel {
             "removed",
             "the component holding this call was taken out of the assembly",
         );
+        self.check_ledger().map_err(|error| error.to_string())?;
 
         // Dropping the mailbox is what tells a component to wind down: the
         // in-process thread's loop ends, and the process bridge sends `stop`
@@ -1646,6 +1695,7 @@ impl Kernel {
         reason: &str,
         causes: &[&str],
     ) -> Result<(), String> {
+        self.check_ledger().map_err(|error| error.to_string())?;
         let Some(spec) = self.assembly.instances.get(instance) else {
             return Err(format!("no instance named \"{instance}\" is assembled"));
         };
@@ -1714,6 +1764,7 @@ impl Kernel {
             "replaced",
             "the component holding this call was replaced",
         );
+        self.check_ledger().map_err(|error| error.to_string())?;
 
         // Out with the old. Dropping the mailbox is what winds it down; the
         // router is NOT told to forget the instance, which is the whole point.
@@ -1746,6 +1797,7 @@ impl Kernel {
                     stream: self.log.stream().to_string(),
                     lazy,
                     env_deny: self.child_env_deny.clone(),
+                    ledger_closed: self.log.closed(),
                 },
                 self.tx.clone(),
                 self.wake_tx.clone(),
@@ -2051,6 +2103,7 @@ impl Kernel {
         let refused = (draft.event_type.clone(), draft.causes.clone());
         let event = match self.log.append(draft, &source) {
             Ok(event) => event,
+            Err(AuditViolation::LedgerWrite(_)) => return,
             Err(violation) => {
                 self.record_kernel_error(
                     "core.audit_rejected",
@@ -2218,6 +2271,9 @@ impl Kernel {
             reason: None,
         };
         if let Err(problem) = self.log.append(draft, KERNEL_SOURCE) {
+            if matches!(problem, AuditViolation::LedgerWrite(_)) {
+                return; // `run_until_quiescent` reports it
+            }
             // Reading unavailable metadata is not a write failure, and must
             // not kill the kernel. The original event was refused, not retried.
             let fallback = EventDraft::new(
@@ -2306,7 +2362,13 @@ impl Kernel {
     /// Close the kernel and return neutral cleanup observations to its host.
     pub fn shutdown_observed(mut self) -> (EventLog, crate::shutdown::KernelShutdownCost) {
         let mut timer = crate::startup::PhaseTimer::start();
-        if let Some(stop) = self.stopping.clone() {
+        // A ledger that stopped taking events gets no settlement either: the
+        // next open settles whatever was left hanging.
+        let settling = self
+            .stopping
+            .clone()
+            .filter(|_| self.log.write_failure().is_none());
+        if let Some(stop) = settling {
             for started_type in [ce::MODEL_CALL_STARTED, ce::TOOL_EXEC_STARTED] {
                 let Some(hanging) =
                     self.history_read(self.log.hanging(started_type), "settle stopped stream")
@@ -2422,6 +2484,7 @@ fn spawn_inproc(
             let central = central.clone();
             let instance_name = instance_name.clone();
             let log_reader = log_reader.clone();
+            let ledger = log_reader.clone();
             let ledger_path = ledger_path.clone();
             let foreign = foreign.clone();
             let thread_prompts = Arc::clone(&thread_prompts);
@@ -2513,7 +2576,7 @@ fn spawn_inproc(
                     let Ok((port, event, token)) = next else {
                         break;
                     };
-                    if failed.is_cancelled() {
+                    if failed.is_cancelled() || ledger.is_closed() {
                         token.cancel();
                         break;
                     }

@@ -257,13 +257,13 @@ impl StreamHost {
     }
 
     /// Run every open stream to quiescence. Streams are independent, so order
-    /// does not affect correctness.
+    /// does not affect correctness, and one that fails does not hold back the
+    /// rest: the first error is returned after all of them ran.
     pub fn run_all(&mut self) -> Result<(), KernelError> {
-        let ids: Vec<String> = self.streams.keys().cloned().collect();
-        for id in ids {
-            self.run_stream(&id)?;
-        }
-        Ok(())
+        self.streams
+            .values_mut()
+            .map(Kernel::run_until_quiescent)
+            .fold(Ok(()), Result::and)
     }
 
     /// Borrow a stream's kernel (e.g. to read its log in tests/tools).

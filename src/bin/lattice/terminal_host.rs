@@ -257,6 +257,8 @@ struct Ui {
     /// and cleared by the next keystroke or the next turn. See `View::flash`
     /// for why this is not an entry.
     flash: Option<String>,
+    /// Why this conversation is over, once its ledger could not be written.
+    ended: Option<String>,
     recovery: Option<Box<recovery::Recovery>>,
 
     /// A reference mode over the transcript, never a recorded message.
@@ -480,6 +482,7 @@ impl Ui {
             tick: SETTLED_TICK,
             browsing: browsing::Browsing::default(),
             flash: None,
+            ended: None,
             recovery: None,
             parts: Vec::new(),
             panel: panels::navigation::PanelNavigation::default(),
@@ -1182,6 +1185,14 @@ fn drain_render(ui: &mut Ui, session: &Session) -> std::io::Result<bool> {
     Ok(folded)
 }
 
+/// The program ends with its main conversation, and says why once the terminal
+/// is restored. A side conversation that ended only shows its reason.
+fn main_ended(main: &Ui) -> std::io::Result<()> {
+    main.ended
+        .as_ref()
+        .map_or(Ok(()), |reason| Err(std::io::Error::other(reason.clone())))
+}
+
 /// Is anything on screen moving right now?
 ///
 /// The frame is skipped when nothing changed, so every animation has to be
@@ -1286,6 +1297,12 @@ fn fold_render(ui: &mut Ui, render: RenderEvent) -> std::io::Result<()> {
         }
         RenderEvent::Quiescent => ui.domain.turns.quiescent(ui.tick),
         RenderEvent::StartupFailed(msg) => ui.push_local_card(Entry::Error(msg)),
+        RenderEvent::LedgerFailed(msg) => {
+            ui.push_local_card(Entry::Error(format!("{msg}. This conversation has ended.")));
+            ui.domain.turns.abandon();
+            ui.domain.authorizations.restore(Vec::new());
+            ui.ended = Some(msg);
+        }
     }
     Ok(())
 }
@@ -1461,6 +1478,14 @@ fn on_key(
 
         // Modified Enter remains an edit; plain Enter submits here.
         KeyCode::Enter if !newline => {
+            // Commands still work: closing the tab is one of them.
+            if ui.ended.is_some() && !ui.draft.editor().text().trim_start().starts_with('/') {
+                ack(
+                    ui,
+                    "This conversation has ended: its ledger could not be written",
+                );
+                return false;
+            }
             let submitted_ns = lattice::input_latency::clock_ns();
             let submitted_at = std::time::Instant::now();
             let (line, kept) = match submission::submit(
@@ -3142,6 +3167,7 @@ mod tests {
             tick: 0,
             browsing: browsing::Browsing::default(),
             flash: None,
+            ended: None,
             recovery: None,
             parts: Vec::new(),
             panel: panels::navigation::PanelNavigation::default(),
@@ -4779,6 +4805,33 @@ mod tests {
         // rides below the transcript, which it deliberately does not while idle.)
         assert!(sgap, "a blank precedes the streaming reply");
         assert!(fgap, "a blank precedes the finalized reply");
+    }
+
+    #[test]
+    fn a_failed_ledger_write_is_shown_and_ends_the_main_conversation() {
+        let mut u = ui(vec![], false);
+        main_ended(&u).unwrap();
+        u.domain.turns.submitted_input();
+        assert!(u.busy());
+        let reason = "cannot write the ledger: disk full";
+        fold_render(&mut u, RenderEvent::LedgerFailed(reason.into())).unwrap();
+        // A side conversation goes no further than this: it rests, and keeps
+        // what is typed into it.
+        assert!(!u.busy());
+        u.draft.edit().insert_str("still here");
+        let enter = ratatui::crossterm::event::KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
+        on_key(&mut u, None, enter, &Hit::default());
+        assert_eq!(u.draft.editor().text(), "still here");
+        // Commands mark activity of their own, which nothing would ever end.
+        u.domain.turns.optimistic_activity();
+        u.domain.turns.submitted_input();
+        assert!(!u.busy());
+        u.flash = None;
+        assert!(snapshot(&u, 78, 24)
+            .rows
+            .iter()
+            .any(|row| row.contains(reason)));
+        assert_eq!(main_ended(&u).unwrap_err().to_string(), reason);
     }
 
     #[test]

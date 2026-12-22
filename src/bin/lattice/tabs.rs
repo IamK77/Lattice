@@ -188,6 +188,10 @@ impl<'a> Tabs<'a> {
                 drain_link_open_results(ui);
             }
         }
+        main_ended(match self.seats[0].ui.as_ref() {
+            Some(main) => main,
+            None => &*active,
+        })?;
         // Invisible streaming text is not a reason to redraw the active screen.
         Ok(changed | self.refresh_label(active))
     }

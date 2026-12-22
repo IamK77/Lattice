@@ -1,6 +1,7 @@
 //! Process-form hosting and the child side of the v1 line protocol.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -60,6 +61,8 @@ pub(super) struct BridgeSeat {
     pub(super) lazy: bool,
     /// Environment variables this child must not inherit
     pub(super) env_deny: Vec<String>,
+    /// See [`EventLog::closed`]
+    pub(super) ledger_closed: Arc<AtomicBool>,
 }
 
 /// The cross-process bridge — the process-hosted half of duty #4.
@@ -88,6 +91,7 @@ pub(super) fn spawn_process_bridge(
         stream,
         lazy,
         env_deny,
+        ledger_closed,
     } = seat;
     let (mail_tx, mail_rx) = mpsc::channel::<Delivery>();
 
@@ -115,6 +119,9 @@ pub(super) fn spawn_process_bridge(
 
     let bridge = std::thread::spawn(move || {
         while let Ok((port, event, token)) = mail_rx.recv() {
+            if ledger_closed.load(Ordering::Acquire) {
+                break;
+            }
             if live.is_none() {
                 match materialise(
                     &instance, &entry, &config, &stream, &central, &wake, &env_deny,

@@ -22,7 +22,7 @@ The public entry point presents Lattice as **an event-sourced, composable AI age
 - Persist events before delivering them. Compaction changes the model's view, not history. Replay reconstructs state without repeating historical side effects.
 - Every call must have exactly one outcome. Interruption means the result is unknown; do not fabricate a failure. Reuse the shared contract predicate when determining whether a call has settled.
 - The runtime does not silently retry failures already recorded in the ledger. Internal transport retries in provider adapters must not produce duplicate visible results.
-- Component faults must not crash the core. Ledger write failure must stop execution rather than permit unaudited actions.
+- Component faults must not crash the core. A ledger write failure must stop that kernel, which delivers nothing more, rather than permit unaudited actions; other kernels in the process go on.
 - Deliver tool requests to their declared owner; the kernel settles requests with no owner. Observers and gates still witness requests through their existing wiring.
 - Define interfaces for real consumers, not hypothetical implementations. Splitting files does not justify exposing the kernel's entire internal state.
 
