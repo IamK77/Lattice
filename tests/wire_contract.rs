@@ -121,7 +121,7 @@ fn samples() -> Vec<(&'static str, Value)> {
                 stream: "main".into(),
                 request: "request-1".into(),
                 operation: "inspect".into(),
-                arguments: json!({"id": "builtin:explorer"}),
+                arguments: json!({"expert": "builtin:explorer"}),
             }),
         ),
         (
@@ -297,57 +297,22 @@ fn samples() -> Vec<(&'static str, Value)> {
     ]
 }
 
-/// Every message kind. A new one stops the matches below from compiling, and
-/// listing it here makes the golden file cover it.
-const CLIENT_KINDS: [&str; 10] = [
-    "attach",
-    "history",
-    "send_text",
-    "authorize",
-    "set_permission",
-    "authorize_operation",
-    "revoke_grant",
-    "manage_experts",
-    "detach",
-    "interrupt",
-];
-const SERVER_KINDS: [&str; 8] = [
-    "attached",
-    "attached_v2",
-    "history_page",
-    "history_error",
-    "appended",
-    "notice",
-    "quiescent",
-    "error",
-];
-
-fn client_kind(message: &ClientMessage) -> &'static str {
-    match message {
-        ClientMessage::Attach { .. } => "attach",
-        ClientMessage::History { .. } => "history",
-        ClientMessage::SendText { .. } => "send_text",
-        ClientMessage::Authorize { .. } => "authorize",
-        ClientMessage::SetPermission { .. } => "set_permission",
-        ClientMessage::AuthorizeOperation { .. } => "authorize_operation",
-        ClientMessage::RevokeGrant { .. } => "revoke_grant",
-        ClientMessage::ManageExperts { .. } => "manage_experts",
-        ClientMessage::Detach { .. } => "detach",
-        ClientMessage::Interrupt { .. } => "interrupt",
-    }
-}
-
-fn server_kind(message: &ServerMessage) -> &'static str {
-    match message {
-        ServerMessage::Attached { .. } => "attached",
-        ServerMessage::AttachedV2 { .. } => "attached_v2",
-        ServerMessage::HistoryPage { .. } => "history_page",
-        ServerMessage::HistoryError { .. } => "history_error",
-        ServerMessage::Appended { .. } => "appended",
-        ServerMessage::Notice { .. } => "notice",
-        ServerMessage::Quiescent { .. } => "quiescent",
-        ServerMessage::Error { .. } => "error",
-    }
+/// Every message kind the type accepts, read from serde's own refusal: a new
+/// kind asks for a pinned sample without anybody having to keep a list.
+fn kinds<T: serde::de::DeserializeOwned>() -> std::collections::BTreeSet<String> {
+    let Err(refusal) = serde_json::from_value::<T>(json!({"no_such_kind": {}})) else {
+        panic!("an unknown kind was accepted");
+    };
+    let refusal = refusal.to_string();
+    let (_, expected) = refusal
+        .split_once("expected one of ")
+        .expect("serde names the known kinds");
+    expected
+        .split('`')
+        .skip(1)
+        .step_by(2)
+        .map(str::to_string)
+        .collect()
 }
 
 fn golden_lines() -> Vec<(String, Value)> {
@@ -390,23 +355,18 @@ fn the_wire_format_matches_the_golden_file() {
 
 #[test]
 fn every_message_kind_has_a_pinned_sample() {
-    let mut pinned = std::collections::BTreeSet::new();
-    for (label, message) in golden_lines() {
-        let tag = message.as_object().unwrap().keys().next().unwrap().clone();
-        // The same kind the Rust type gives it, not merely a familiar name.
-        let kind = match serde_json::from_value::<ClientMessage>(message.clone()) {
-            Ok(message) => client_kind(&message),
-            Err(_) => server_kind(&serde_json::from_value(message).unwrap()),
-        };
-        assert_eq!(tag, kind, "{label}");
-        pinned.insert(tag);
+    let (mut client, mut server) = (kinds::<ClientMessage>(), kinds::<ServerMessage>());
+    assert!(client.contains("interrupt") && server.contains("quiescent"));
+    for (_, message) in golden_lines() {
+        for kind in message.as_object().unwrap().keys() {
+            client.remove(kind);
+            server.remove(kind);
+        }
     }
-    let every: std::collections::BTreeSet<String> = CLIENT_KINDS
-        .iter()
-        .chain(&SERVER_KINDS)
-        .map(|kind| kind.to_string())
-        .collect();
-    assert_eq!(pinned, every);
+    assert!(
+        client.is_empty() && server.is_empty(),
+        "no pinned sample for {client:?} {server:?}"
+    );
 }
 
 #[test]

@@ -767,8 +767,8 @@ pub fn ingest(entries: &mut Vec<Entry>, event: &EventEnvelope) -> bool {
             return channels.thinking || channels.reply;
         }
         ce::TOOL_EXEC_STARTED => {
-            // A gated assembly records one request twice — the loop's
-            // emission and the gate's forward, same call id. One card is
+            // A gated assembly records one request several times — the loop's
+            // emission and each gate's forward, same call id. One card is
             // the truth; a second would spin forever (only one completion).
             let call = event.payload["call"].as_str();
             let already_running = call.is_some()
