@@ -2,7 +2,9 @@ use std::collections::{HashMap, HashSet};
 
 use serde_json::{json, Value};
 
-use crate::components::{browser_tools, expert_definitions, interface_permissions, trust_policy};
+use crate::components::{
+    browser_tools, expert_definitions, interface_permissions, interruption, trust_policy,
+};
 use crate::contracts::event::EventTypeDecl;
 use crate::{
     core_events as ce, Component, ComponentManifest, Ctx, EventDraft, EventEnvelope, PortDecl,
@@ -299,38 +301,7 @@ impl OperationPolicy {
         {
             return Ok(true);
         }
-        // Gates can forward an old request after the stop has been delivered.
-        // Follow copies of this call only, not unrelated historical work.
-        let mut since = request.seq;
-        let mut pending = request.causes.clone();
-        let mut seen = HashSet::new();
-        while let Some(id) = pending.pop() {
-            if !seen.insert(id.clone()) {
-                continue;
-            }
-            let parent = ctx
-                .log()
-                .get(&id)
-                .map_err(|e| e.to_string())?
-                .ok_or_else(|| format!("Missing operation ancestor: {id}"))?;
-            if parent.event_type == ce::TOOL_EXEC_STARTED
-                && parent.payload["call"] == request.payload["call"]
-                && parent.payload["tool"] == request.payload["tool"]
-            {
-                since = since.min(parent.seq);
-                pending.extend(parent.causes);
-            }
-        }
-        ctx.log()
-            .scan_back_types(&[ce::INTERRUPTED], |event, _| {
-                // A call-specific outcome is not a new global stop.
-                Ok((event.seq > since
-                    && event.payload["by"] == "user"
-                    && event.payload.get("call").is_none())
-                .then_some(()))
-            })
-            .map(|e| e.is_some())
-            .map_err(|e| e.to_string())
+        interruption::covers(ctx.log(), request).map_err(|e| e.to_string())
     }
 
     fn interrupt(&mut self, request: &EventEnvelope, ctx: &mut Ctx) -> Result<(), String> {
