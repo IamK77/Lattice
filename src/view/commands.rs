@@ -4,7 +4,7 @@
 //! until its call has an outcome. A request for a command is not enough: a gate
 //! may be holding it, and nothing runs yet.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::io;
 
 use crate::components::shell_tools::{COMMAND_STARTED, MOVE_CHANNEL};
@@ -26,6 +26,8 @@ pub struct Command {
     /// Somebody asked for it to go on in the background, and it has not been
     /// settled yet whether it does.
     pub moving: bool,
+    /// The event that first asked for its call
+    asked: u64,
 }
 
 /// Why a command is not waited for any more.
@@ -43,38 +45,38 @@ pub enum Ending {
 #[derive(Clone, Debug, Default)]
 pub struct Commands {
     waiting: Vec<Command>,
+    /// The calls without an outcome, by the event that first asked for each. A
+    /// call is requested several times over, once by each gate it passes.
+    asked: HashMap<String, u64>,
 }
 
 impl Commands {
     /// What is waited for after event `through`. Reads back only to the start
     /// of the running process: nothing from before it is waited for any more.
     pub fn recover(reader: &LogReader, through: u64) -> io::Result<Self> {
-        let mut ended = HashSet::new();
-        let mut running = Vec::new();
+        let mut start = 1;
         reader.scan_back_headers(|header, _| {
-            if header.seq > through {
+            let began = matches!(
+                header.event_type.as_str(),
+                ce::STREAM_OPENED | ce::STREAM_RESUMED
+            );
+            if !began || header.seq > through {
                 return Ok(None);
             }
-            match header.event_type.as_str() {
-                ce::STREAM_OPENED | ce::STREAM_RESUMED => return Ok(Some(())),
-                COMMAND_STARTED if !header.causes.iter().any(|id| ended.contains(id)) => {
-                    running.push(header.id.clone());
-                }
-                kind if ce::is_outcome(kind) => ended.extend(header.causes.iter().cloned()),
-                _ => {}
-            }
-            Ok(None)
+            start = header.seq;
+            Ok(Some(()))
         })?;
         let mut commands = Self::default();
-        for id in running.iter().rev() {
-            if let Some(event) = reader.get(id)? {
-                commands.observe(&event);
+        reader.visit_range(start, through, |events| {
+            for event in events {
+                commands.observe(event);
             }
-        }
+            Ok(())
+        })?;
         Ok(commands)
     }
 
-    /// In the order they started.
+    /// In the order the model asked for them, which is that of their cards.
     pub fn waiting(&self) -> &[Command] {
         &self.waiting
     }
@@ -83,17 +85,29 @@ impl Commands {
     pub fn observe(&mut self, event: &EventEnvelope) -> Vec<(Command, Ending)> {
         match event.event_type.as_str() {
             // The process that waited for them is gone.
-            ce::STREAM_OPENED | ce::STREAM_RESUMED => self.waiting.clear(),
+            ce::STREAM_OPENED | ce::STREAM_RESUMED => *self = Self::default(),
+            // A turn ends with none of its calls open.
+            ce::TURN_COMPLETED => self.asked.clear(),
+            ce::TOOL_EXEC_STARTED => {
+                if let Some(call) = event.payload["call"].as_str() {
+                    self.asked.entry(call.to_string()).or_insert(event.seq);
+                }
+            }
             // The agent does not wait for what it put in the background itself.
             COMMAND_STARTED if event.payload["background"] != true => {
                 if let Some(started) = event.causes.first() {
                     let command = event.payload["commandPreview"].as_str().unwrap_or_default();
-                    self.waiting.push(Command {
+                    let call = event.payload["call"].as_str().unwrap_or_default();
+                    let asked = self.asked.get(call).copied().unwrap_or(event.seq);
+                    let at = self.waiting.partition_point(|other| other.asked <= asked);
+                    let command = Command {
                         started: started.clone(),
                         summary: command.split_whitespace().collect::<Vec<_>>().join(" "),
                         since: crate::timestamp::parse_millis(&event.time),
                         moving: false,
-                    });
+                        asked,
+                    };
+                    self.waiting.insert(at, command);
                 }
             }
             ce::EXTERNAL_INPUT if event.payload["channel"] == MOVE_CHANNEL => {
@@ -102,6 +116,9 @@ impl Commands {
                 }
             }
             kind if ce::is_outcome(kind) => {
+                if let Some(call) = event.payload["call"].as_str() {
+                    self.asked.remove(call);
+                }
                 let ending = match event.payload["status"].as_str() {
                     None => Ending::Unknown,
                     Some("cancelled") => Ending::Stopped,
@@ -125,10 +142,5 @@ impl Commands {
         for command in &mut self.waiting {
             command.moving |= command.started == started;
         }
-    }
-
-    /// Nothing more will be heard of any of them.
-    pub fn abandon(&mut self) {
-        self.waiting.clear();
     }
 }

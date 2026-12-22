@@ -85,6 +85,38 @@ fn a_command_is_listed_only_while_its_process_is_waited_for() {
     assert_eq!(ledger.settled, settled);
 }
 
+/// The cards of a turn are in the order the model asked. Workers start their
+/// processes in any order, and a gate may let a later request through first.
+#[test]
+fn commands_are_listed_in_the_order_of_their_calls() {
+    let mut ledger = Ledger::new();
+    let ask = |ledger: &mut Ledger, call: &str| {
+        let request = json!({"call": call, "tool": "Run", "arguments": {}});
+        ledger.add(ce::TOOL_EXEC_STARTED, &[], request)
+    };
+    let start = |ledger: &mut Ledger, call: &str, original: &str| {
+        let request = json!({"call": call, "tool": "Run", "arguments": {}});
+        let copy = ledger.add(ce::TOOL_EXEC_STARTED, &[original], request);
+        let payload = json!({
+            "call": call, "pid": 1, "commandPreview": call, "background": false,
+        });
+        ledger.add(COMMAND_STARTED, &[&copy], payload);
+        copy
+    };
+    let asked = ["a", "b", "c"].map(|call| ask(&mut ledger, call));
+    start(&mut ledger, "c", &asked[2]);
+    let first = start(&mut ledger, "a", &asked[0]);
+    assert_eq!(ledger.waiting(), ["a", "c"]);
+    start(&mut ledger, "b", &asked[1]);
+    assert_eq!(ledger.waiting(), ["a", "b", "c"]);
+    // A provider may use an identifier again. That is another call.
+    let done = json!({"call": "a", "status": "ok", "result": {}});
+    ledger.complete(&first, done);
+    let again = ask(&mut ledger, "a");
+    start(&mut ledger, "a", &again);
+    assert_eq!(ledger.waiting(), ["b", "c", "a"]);
+}
+
 #[test]
 fn a_move_stays_open_until_the_outcome_of_that_very_command() {
     let mut ledger = Ledger::new();
