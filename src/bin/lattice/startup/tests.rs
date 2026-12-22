@@ -1,5 +1,13 @@
 use super::*;
 
+/// The guard that keeps a new test from opening somebody's conversations: the
+/// lookup fails before anything under the real home is read.
+#[test]
+#[should_panic(expected = "looked up the default home directory")]
+fn a_test_sharing_its_process_cannot_look_up_the_default_home() {
+    home();
+}
+
 #[test]
 fn wizard_keeps_the_original_latest_target_and_rejects_its_disappearance() {
     let home = tempfile::tempdir().unwrap();

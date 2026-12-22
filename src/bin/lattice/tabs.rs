@@ -367,6 +367,7 @@ impl<'a> Tabs<'a> {
             reader: parent.session.get().log_reader(),
             directory: self.directory.clone(),
             workspace: parent_ui.workspace.clone(),
+            files: parent_ui.files.clone(),
             bar: parent_ui.bar.clone(),
             host_services: self.host_services,
             active_streams: self
@@ -664,6 +665,9 @@ mod tests {
 
     #[test]
     fn held_startup_keeps_navigation_live_and_commits_before_sending() {
+        if crate::terminal_host::test_support::ran_in_own_home() {
+            return;
+        }
         let dir = tempfile::tempdir().unwrap();
         let ledger = dir.path().join("main.jsonl");
         let cfg = config();
@@ -762,6 +766,9 @@ mod tests {
 
     #[test]
     fn image_only_and_full_skill_messages_send_images_but_skill_candidates_keep_references() {
+        if crate::terminal_host::test_support::ran_in_own_home() {
+            return;
+        }
         let dir = tempfile::tempdir().unwrap();
         let mut cfg = config();
         cfg.scripted = Some(
@@ -816,6 +823,9 @@ mod tests {
 
     #[test]
     fn btw_is_an_observing_private_conversation_and_switching_preserves_each_ui() {
+        if crate::terminal_host::test_support::ran_in_own_home() {
+            return;
+        }
         let dir = tempfile::tempdir().unwrap();
         let ledger = dir.path().join("main.jsonl");
         let mut cfg = config();
@@ -963,6 +973,9 @@ mod tests {
 
     #[test]
     fn a_blank_btw_waits_for_input_and_nested_parents_survive_restart() {
+        if crate::terminal_host::test_support::ran_in_own_home() {
+            return;
+        }
         let dir = tempfile::tempdir().unwrap();
         let ledger = dir.path().join("main.jsonl");
         let cfg = config();
@@ -1015,6 +1028,9 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_side_ledger_cannot_alias_an_active_parent() {
+        if crate::terminal_host::test_support::ran_in_own_home() {
+            return;
+        }
         let dir = tempfile::tempdir().unwrap();
         let ledger = dir.path().join("main.jsonl");
         let cfg = config();
@@ -1054,6 +1070,9 @@ mod tests {
 
     #[test]
     fn a_broken_index_is_reported_and_never_overwritten() {
+        if crate::terminal_host::test_support::ran_in_own_home() {
+            return;
+        }
         let dir = tempfile::tempdir().unwrap();
         let ledger = dir.path().join("main.jsonl");
         let directory = lattice::contracts::document::documents_dir(&ledger).join("btw");
@@ -1079,6 +1098,9 @@ mod tests {
     #[test]
     #[cfg(unix)]
     fn a_side_answer_finishes_while_the_parent_process_is_still_held() {
+        if crate::terminal_host::test_support::ran_in_own_home() {
+            return;
+        }
         use std::io::Write;
         use std::os::unix::fs::OpenOptionsExt;
         struct Release(std::fs::File);

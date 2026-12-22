@@ -4,6 +4,9 @@
 //! dropped (a doubled wire would mean doubled delivery).
 #![cfg(unix)]
 
+#[path = "common/own_home.rs"]
+mod own_home;
+
 use std::collections::HashMap;
 
 use serde_json::{json, Value};
@@ -245,6 +248,9 @@ fn recording_twice_upserts_instead_of_duplicating() {
 
 #[test]
 fn the_standard_assembly_merges_its_overlay() {
+    if own_home::ran_in_own_home() {
+        return;
+    }
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("assembly.json");
     overlay::record_install(

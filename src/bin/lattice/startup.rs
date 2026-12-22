@@ -89,12 +89,25 @@ pub(super) fn ensure_workspace(workspace: Option<&String>) -> std::io::Result<()
 }
 
 pub(super) fn home() -> PathBuf {
+    #[cfg(test)]
+    crate::terminal_host::test_support::assert_own_home();
     PathBuf::from(std::env::var("HOME").unwrap_or_default())
+}
+
+/// The files the panels read, resolved once at launch.
+pub(super) fn user_files() -> lattice::view::UserFiles {
+    lattice::view::UserFiles {
+        home: home(),
+        preferences: lattice::preferences::path(),
+        catalog: lattice::models::path(),
+    }
 }
 
 /// The expert host and the panel must agree on this location. Unlike `home`,
 /// an absent or non-text HOME leaves this location unknown, not relative.
 pub(super) fn experts_dir() -> Option<PathBuf> {
+    #[cfg(test)]
+    crate::terminal_host::test_support::assert_own_home();
     std::env::var("HOME")
         .ok()
         .map(|home| PathBuf::from(home).join(".lattice").join("experts"))

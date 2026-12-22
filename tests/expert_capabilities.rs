@@ -1,5 +1,8 @@
 //! Real expert assemblies: capability declarations and execution must agree.
 //! All writes/install sources/grants are synthetic temporary fixtures.
+#[path = "common/own_home.rs"]
+mod own_home;
+
 use lattice::components::{skill_library, trust_policy};
 use lattice::core_events as ce;
 use lattice::preset::{expert_assembly, PresetConfig, EXPERTS};
@@ -123,6 +126,9 @@ fn mutations() -> Value {
 
 #[test]
 fn explorer_cannot_modify_the_fixture() {
+    if own_home::ran_in_own_home() {
+        return;
+    }
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("probe.txt");
     std::fs::write(&path, "original").unwrap();
@@ -144,6 +150,9 @@ fn explorer_cannot_modify_the_fixture() {
 
 #[test]
 fn worker_write_control_reaches_the_real_tool() {
+    if own_home::ran_in_own_home() {
+        return;
+    }
     for role in ["worker", "main"] {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("probe.txt"), "original").unwrap();
@@ -200,6 +209,9 @@ fn install_fixture(root: &Path) -> Value {
 
 #[test]
 fn read_only_experts_cannot_install_even_with_a_grant() {
+    if own_home::ran_in_own_home() {
+        return;
+    }
     for role in ["explorer", "researcher"] {
         let dir = tempfile::tempdir().unwrap();
         let args = install_fixture(dir.path());
@@ -229,6 +241,9 @@ fn read_only_experts_cannot_install_even_with_a_grant() {
 
 #[test]
 fn main_and_worker_install_and_refresh_with_a_causal_notification() {
+    if own_home::ran_in_own_home() {
+        return;
+    }
     for role in ["main", "worker"] {
         let dir = tempfile::tempdir().unwrap();
         let args = install_fixture(dir.path());
@@ -258,6 +273,9 @@ fn main_and_worker_install_and_refresh_with_a_causal_notification() {
 
 #[test]
 fn consumption_and_search_remain_available() {
+    if own_home::ran_in_own_home() {
+        return;
+    }
     let dir = tempfile::tempdir().unwrap();
     let args = install_fixture(dir.path());
     std::fs::create_dir_all(dir.path().join("skills")).unwrap();
@@ -295,6 +313,9 @@ fn consumption_and_search_remain_available() {
 
 #[test]
 fn expert_catalogs_only_advertise_active_instances() {
+    if own_home::ran_in_own_home() {
+        return;
+    }
     let dir = tempfile::tempdir().unwrap();
     for expert in EXPERTS {
         let (registry, _, assembly) =
@@ -327,6 +348,9 @@ fn expert_catalogs_only_advertise_active_instances() {
 
 #[test]
 fn split_providers_work_across_the_process_bridge() {
+    if own_home::ran_in_own_home() {
+        return;
+    }
     let dir = tempfile::tempdir().unwrap();
     let args = install_fixture(dir.path());
     std::fs::write(dir.path().join("probe.txt"), "original").unwrap();
@@ -384,6 +408,9 @@ fn obsolete_combined_process_commands_are_rejected() {
 
 #[test]
 fn failed_installs_do_not_announce_a_change() {
+    if own_home::ran_in_own_home() {
+        return;
+    }
     let dir = tempfile::tempdir().unwrap();
     let args = install_fixture(dir.path());
     std::fs::write(

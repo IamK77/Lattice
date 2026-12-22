@@ -113,6 +113,9 @@ fn segmented_settings_resume_from_the_exact_prefix_without_reading_old_bodies() 
 
 #[test]
 fn omitted_effort_stays_omitted_and_missing_keys_are_not_silently_replaced() {
+    if crate::terminal_host::test_support::ran_in_own_home() {
+        return;
+    }
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("side.jsonl");
     std::fs::write(&path, "").unwrap();

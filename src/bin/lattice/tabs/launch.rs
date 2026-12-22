@@ -8,6 +8,7 @@ pub(super) struct Prepared {
     pub reader: lattice::kernel::log::LogReader,
     pub directory: PathBuf,
     pub workspace: String,
+    pub files: Option<lattice::view::UserFiles>,
     pub bar: Vec<String>,
     pub host_services: bool,
     pub active_streams: Vec<String>,
@@ -119,6 +120,7 @@ impl Prepared {
             reader,
             directory,
             workspace,
+            files,
             bar,
             host_services,
             active_streams,
@@ -156,6 +158,7 @@ impl Prepared {
         let mut ui = Ui::replayed(&[]);
         ui.domain.title = format!("{} · {}", running.model, workspace);
         ui.workspace = workspace;
+        ui.files = files;
         ui.bar = bar;
         ui.documents = Some(lattice::contracts::document::documents_dir(&path));
         ui.domain.expert_dir = Some(directory.join("experts"));

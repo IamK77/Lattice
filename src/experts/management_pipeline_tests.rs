@@ -144,6 +144,9 @@ fn outcomes(kernel: &Kernel) -> Vec<EventEnvelope> {
 }
 #[test]
 fn overlapping_roots_cannot_mutate_a_personal_expert_through_a_project_alias() {
+    if crate::own_home::ran_in_own_home() {
+        return;
+    }
     use super::catalog::mutation_arguments;
     let (dir, original, candidate, _) = setup();
     let mut config = original.config.clone();
@@ -209,6 +212,9 @@ fn overlapping_roots_cannot_mutate_a_personal_expert_through_a_project_alias() {
 
 #[test]
 fn managed_results_chain_save_activate_and_delete_without_reinspection() {
+    if crate::own_home::ran_in_own_home() {
+        return;
+    }
     use super::catalog::mutation_arguments;
     let (dir, catalog, _, _) = setup();
     let mut kernel = kernel(&catalog, &dir.path().join("chain.jsonl"));
@@ -254,6 +260,9 @@ fn managed_results_chain_save_activate_and_delete_without_reinspection() {
 
 #[test]
 fn managed_save_waits_for_reviewed_admission_and_returns_pending_revision() {
+    if crate::own_home::ran_in_own_home() {
+        return;
+    }
     let (dir, catalog, _, _) = setup();
     let mut kernel = kernel(&catalog, &dir.path().join("management.jsonl"));
     let mut arguments = super::catalog::mutation_arguments(
@@ -280,6 +289,9 @@ fn managed_save_waits_for_reviewed_admission_and_returns_pending_revision() {
 }
 #[test]
 fn deletion_refusal_and_late_approval_never_remove_the_definition() {
+    if crate::own_home::ran_in_own_home() {
+        return;
+    }
     let (dir, catalog, candidate, _) = setup();
     let mut kernel = kernel(&catalog, &dir.path().join("management.jsonl"));
     let mut arguments = super::catalog::mutation_arguments(
@@ -304,6 +316,9 @@ fn deletion_refusal_and_late_approval_never_remove_the_definition() {
 }
 #[test]
 fn deletion_rechecks_the_file_after_confirmation_and_accepts_only_the_current_revision() {
+    if crate::own_home::ran_in_own_home() {
+        return;
+    }
     let (dir, catalog, candidate, _) = setup();
     let mut kernel = kernel(&catalog, &dir.path().join("management.jsonl"));
     let mut arguments = super::catalog::mutation_arguments(
@@ -340,6 +355,9 @@ fn deletion_rechecks_the_file_after_confirmation_and_accepts_only_the_current_re
 
 #[test]
 fn frontend_bridge_uses_the_real_gate_without_creating_a_model_turn() {
+    if crate::own_home::ran_in_own_home() {
+        return;
+    }
     let (dir, catalog, _, _) = setup();
     let mut kernel = kernel(&catalog, &dir.path().join("management.jsonl"));
     let mut arguments = super::catalog::mutation_arguments(
