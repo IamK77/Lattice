@@ -7,25 +7,19 @@
 //! passed along by accident. It does not isolate anything: a program can still
 //! read what your account can read, the model catalog included.
 
-use std::ffi::OsString;
-
 /// Names the person passes on after all, for a project that calls a model
 /// itself. Only the launch can set it.
 const PASSED_ON: &str = "LATTICE_PASS_KEYS";
 
-/// What a program about to be started gets. Built each time, because a model
-/// can be added while Lattice runs.
-pub fn inherited() -> Vec<(OsString, OsString)> {
-    // The copy comes first. A key's name is noted before its variable is set,
-    // so whatever key is in the copy is on the list by the time that is read.
-    let environment: Vec<_> = std::env::vars_os().collect();
-    let keys = crate::models::withheld_from_commands();
+/// The variables to remove from a program about to be started. Asked each time,
+/// because a model can be added while Lattice runs.
+///
+/// Names to remove, not an environment to start from: giving a program a whole
+/// new environment makes the standard library fork this process, threads, locks
+/// and memory included, where it can otherwise spawn directly.
+pub fn withheld() -> Vec<String> {
     let passed_on = std::env::var(PASSED_ON).unwrap_or_default();
-    let withheld = |name: &str| {
-        keys.iter().any(|key| key == name) && !passed_on.split(',').any(|key| key.trim() == name)
-    };
-    environment
-        .into_iter()
-        .filter(|(name, _)| !name.to_str().is_some_and(withheld))
-        .collect()
+    let mut names = crate::models::withheld_from_commands();
+    names.retain(|name| !passed_on.split(',').any(|passed| passed.trim() == name));
+    names
 }

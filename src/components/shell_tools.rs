@@ -409,7 +409,9 @@ fn spawn(command: &str, cwd: &str) -> std::io::Result<Child> {
         .current_dir(cwd)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    cmd.env_clear().envs(super::child_env::inherited());
+    for name in super::child_env::withheld() {
+        cmd.env_remove(name);
+    }
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
