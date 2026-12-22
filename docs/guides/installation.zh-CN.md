@@ -2,18 +2,20 @@
 
 [文档导航](../README.zh-CN.md) · [English](installation.md) · [第一次对话](getting-started.zh-CN.md) · [故障排查](troubleshooting.zh-CN.md)
 
-## 发布状态与平台范围
+<a id="发布状态与平台范围"></a>
 
-**首个正式版本尚未发布。** 现在可以从源码构建，或使用维护者明确指定的签名预演产物。下面的 GitHub Release 命令，要等具名正式版本存在后才能使用。预演即使显示 `vX.Y.Z`，也不是稳定发布。
+## 获取方式与平台范围
 
-按实际来源选择一条路线，不必先读完另外两条：
+从 [GitHub Releases](https://github.com/IamK77/Lattice/releases) 下载正式版本，先验证它由谁构建，再安装。首个正式版本是 [v0.1.0](https://github.com/IamK77/Lattice/releases/tag/v0.1.0)。其他平台，或想使用最新代码时，从源码构建。
 
-| 你拿到的是什么 | 下一步 |
+选择一条路线，不必先读完其他几条：
+
+| 你想做什么 | 下一步 |
 | --- | --- |
-| 源码仓库 | [构建程序](#现在可用的源码构建)，再按[第一次对话](getting-started.zh-CN.md)继续；不用执行正式包下载命令。 |
-| 维护者明确指定的签名预演运行 | 按[预演验证](#验证签名预演)继续，不套用正式标签的假设。 |
-| 已经发布的具名正式版本 | 先[验证正式版本](#正式版本先验证后执行)，再[安装程序包](#安装到自己的用户目录)。 |
-| 需要替换的既有安装 | 先读[升级与回退注意事项](#升级时保留旧程序)。 |
+| 在已测试的平台上使用正式版本 | 先[下载并验证](#下载并验证正式版本)，再[安装程序包](#安装到自己的用户目录)。 |
+| 用于其他平台，或使用最新代码 | [从源码构建](#从源码构建)，再按[第一次对话](getting-started.zh-CN.md)继续。 |
+| 使用维护者指定的签名预演 | 按[预演验证](#验证签名预演)继续。预演即使显示 `vX.Y.Z`，也不是正式版本。 |
+| 替换既有安装 | 先读[升级与回退注意事项](#升级时保留旧程序)。 |
 
 ### 平台范围
 
@@ -26,28 +28,16 @@
 
 浏览器、桌面驱动、语言服务和 Ink 客户端按需另行安装；模型账号在首次启动时配置。
 
-## 现在可用的源码构建
+<a id="正式版本先验证后执行"></a>
 
-需要 Rust 1.98 或更新版本、Cargo 和 C 工具链。最低版本跟随较新的稳定版、随发版上调；构建提示 `rustc` 太旧时运行 `rustup update`。Linux 还需要 OpenSSL 开发头文件与 `pkg-config`。
+## 下载并验证正式版本
 
-```bash
-git clone https://github.com/IamK77/Lattice.git
-cd Lattice
-# 要重复同一次构建，先检查并选定一个具体的已审阅提交。
-cargo build --locked --release --bin lattice
-./target/release/lattice --version
-```
-
-构建完成后，版本信息会标明这是开发构建。保留源码中的许可证和署名文件，接着按[第一次对话](getting-started.zh-CN.md)设置程序路径并连接模型。
-
-## 正式版本先验证、后执行
-
-以下示例使用 **Bash**。另行安装 GitHub CLI，并按需登录。明确选择一个已有、已审阅的版本，不盲目下载 `latest`。在新目录中操作，任一步失败便停止：
+以下示例使用 **Bash**；如果你用的是其他 shell，先输入 `bash`。安装 [GitHub CLI](https://cli.github.com/)，用 `gh auth login` 登录。写明想要的版本，不直接下载 `latest`。命令会在新目录中操作，任一步失败便停止：
 
 ```bash
 set -euo pipefail
 export GH_HOST=github.com
-version='X.Y.Z'  # 换成实际存在的、已审阅版本。
+version='0.1.0'  # 也可以换成 Releases 页面上的其他版本。
 work="$(mktemp -d)"
 cd "$work"
 repo=IamK77/Lattice
@@ -68,15 +58,9 @@ done
 
 当前发布流程使用轻量标签。脚本遇到其他标签类型会停止，此时向维护者确认对应提交。Linux 接着运行 `sha256sum --check SHA256SUMS`，macOS 运行 `shasum -a 256 --check SHA256SUMS`，确认两个归档都通过。构建环境与签名任务的记录详见[产物说明](../maintenance/release-artifacts.zh-CN.md)。
 
-## 验证签名预演
-
-向维护者取得预演的运行编号、候选提交、候选分支、版本和验证步骤。从该次运行的 `release-preview` Actions 产物下载两个归档、`SHA256SUMS`、`release-manifest.json` 和 `provenance.json`。信息缺失时，先请维护者补全再继续。
-
-按这次预演的候选提交和候选分支验证签名证明与摘要。预演使用候选分支身份，正式版本使用 `refs/heads/main` 和正式标签；两条路线分别验证。[签名预演验收记录](../records/signed-preview-acceptance.zh-CN.md)记录了一次完整实例，每次新的预演也要核对它自己的文件与身份。
-
 ## 安装到自己的用户目录
 
-这一步用于已经验证的程序包，不用于源码仓库。留在下载目录中，把 `version` 设为刚验证过的版本；预演必须先通过它自己的验证。按实际机器选择表中的目标，并保留完整解包目录，包括署名文件。
+这一步用于已经验证的程序包，不用于源码仓库。继续使用同一个 shell：它仍在下载目录中，`version` 也还是刚验证过的版本。预演必须先通过它自己的验证。按实际机器选择表中的目标，并保留完整解包目录，包括署名文件。
 
 ```bash
 set -euo pipefail
@@ -93,9 +77,37 @@ installed_version="$("$destination/lattice" --version)" || exit 1
 "$destination/lattice" --help
 ```
 
-**仅首次安装**时，用 `ln -s` 创建 `~/.local/bin/lattice`，指向 `"$destination/lattice"`。已有文件或链接不要直接覆盖。把 `~/.local/bin` 加到自己的 shell PATH 后，检查 `command -v lattice`、`ls -l "$HOME/.local/bin/lattice"` 和 `lattice --version`，避免 PATH 前面另一份安装仍被优先使用。
+**仅首次安装**时，把命令链接到这个版本。如果这个位置已有文件或链接，先检查它，不要直接覆盖：
+
+```bash
+ln -s "$destination/lattice" "$HOME/.local/bin/lattice"
+```
+
+把 `~/.local/bin` 加到自己的 shell PATH 后，检查 `command -v lattice`、`ls -l "$HOME/.local/bin/lattice"` 和 `lattice --version`，避免 PATH 前面另一份安装仍被优先使用。
 
 接着按[第一次对话](getting-started.zh-CN.md)连接模型，在自己的项目目录启动。需要浏览器或桌面工具时，再按对应指南安装。
+
+<a id="现在可用的源码构建"></a>
+
+## 从源码构建
+
+需要 Rust 1.98 或更新版本、Cargo 和 C 工具链。最低版本跟随较新的稳定版、随发版上调；构建提示 `rustc` 太旧时运行 `rustup update`。Linux 还需要 OpenSSL 开发头文件与 `pkg-config`。
+
+```bash
+git clone https://github.com/IamK77/Lattice.git
+cd Lattice
+# 要重复同一次构建，先检查并选定一个具体的已审阅提交。
+cargo build --locked --release --bin lattice
+./target/release/lattice --version
+```
+
+构建完成后，版本信息会标明这是开发构建。保留源码中的许可证和署名文件，接着按[第一次对话](getting-started.zh-CN.md)设置程序路径并连接模型。
+
+## 验证签名预演
+
+向维护者取得预演的运行编号、候选提交、候选分支、版本和验证步骤。从该次运行的 `release-preview` Actions 产物下载两个归档、`SHA256SUMS`、`release-manifest.json` 和 `provenance.json`。信息缺失时，先请维护者补全再继续。
+
+按这次预演的候选提交和候选分支验证签名证明与摘要。预演使用候选分支身份，正式版本使用 `refs/heads/main` 和正式标签；两条路线分别验证。[签名预演验收记录](../records/signed-preview-acceptance.zh-CN.md)记录了一次完整实例，每次新的预演也要核对它自己的文件与身份。
 
 ## 升级时保留旧程序
 

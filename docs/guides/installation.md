@@ -4,16 +4,16 @@
 
 ## Availability and platform scope
 
-**The first official release has not shipped yet.** Use a source build today, or a specifically identified signing-preview run supplied by a maintainer. Commands for named GitHub Releases below become applicable only after one exists. A preview is not a stable release, even when it prints `vX.Y.Z`.
+Download a published version from [GitHub Releases](https://github.com/IamK77/Lattice/releases), check where it was built, then install it. The first one is [v0.1.0](https://github.com/IamK77/Lattice/releases/tag/v0.1.0). Build from source on other platforms or to work from the latest code.
 
 Choose one route; the other routes are not prerequisites:
 
-| What you have | Next step |
+| What you want | Next step |
 | --- | --- |
-| A source checkout | [Build it](#source-build-available-now), then follow [First conversation](getting-started.md). You do not need release-download commands. |
-| An explicitly supplied signing-preview run | Follow [preview verification](#verify-a-signing-preview); do not apply official-tag assumptions. |
-| An existing named official release | [Verify that release](#verify-a-named-official-release-before-running-it) before [installing the package](#user-level-installation). |
-| An existing installation to replace | Read [upgrade and rollback precautions](#upgrade-without-losing-the-previous-program) first. |
+| A published release on a tested platform | [Download and verify it](#download-and-verify-a-release), then [install the package](#user-level-installation). |
+| Another platform, or the latest code | [Build from source](#build-from-source), then follow [First conversation](getting-started.md). |
+| A signing-preview run supplied by a maintainer | Follow [preview verification](#verify-a-signing-preview). A preview is not a release, even when it prints `vX.Y.Z`. |
+| To replace an existing installation | Read [upgrade and rollback precautions](#upgrade-without-losing-the-previous-program) first. |
 
 ### Platform scope
 
@@ -26,28 +26,16 @@ Other system versions and architectures are untested; a native Windows package i
 
 Install the browser, desktop driver, language servers and Ink client as needed. Configure your model account at first startup.
 
-## Source build available now
+<a id="verify-a-named-official-release-before-running-it"></a>
 
-Use Rust 1.98 or newer, Cargo and a C toolchain. The minimum follows recent stable Rust and rises with releases; run `rustup update` if the build reports an older `rustc`. Linux also needs OpenSSL development headers and `pkg-config`.
+## Download and verify a release
 
-```bash
-git clone https://github.com/IamK77/Lattice.git
-cd Lattice
-# For a repeatable build, inspect and select a specific reviewed commit first.
-cargo build --locked --release --bin lattice
-./target/release/lattice --version
-```
-
-The version output identifies this as a development build. Keep the source licenses and attribution files, then follow [First conversation](getting-started.md) to set the program path and connect a model.
-
-## Verify a named official release before running it
-
-These are **Bash** examples. Install GitHub CLI separately and authenticate as required. Choose an explicit published version, not an unreviewed `latest` download. Run in a fresh directory and stop on any failed check:
+These are **Bash** examples; enter `bash` first if you use another shell. Install [GitHub CLI](https://cli.github.com/) and sign in with `gh auth login`. Name the version you want instead of downloading `latest`. The commands work in a fresh directory and stop on any failed check:
 
 ```bash
 set -euo pipefail
 export GH_HOST=github.com
-version='X.Y.Z'  # Replace with an existing reviewed release.
+version='0.1.0'  # Or another version from the Releases page.
 work="$(mktemp -d)"
 cd "$work"
 repo=IamK77/Lattice
@@ -68,15 +56,9 @@ done
 
 The release workflow uses lightweight tags. The script stops on other tag types; ask the maintainer to confirm the corresponding commit. Next run `sha256sum --check SHA256SUMS` on Linux or `shasum -a 256 --check SHA256SUMS` on macOS and confirm that both archives pass. See [artifact contents](../maintenance/release-artifacts.md) for build-environment and signing-job records.
 
-## Verify a signing preview
-
-Get the preview's run ID, candidate commit, candidate branch, version and verification instructions from the maintainer. Download both archives, `SHA256SUMS`, `release-manifest.json` and `provenance.json` from that run's `release-preview` Actions artifact. Ask the maintainer to fill in missing information before continuing.
-
-Verify attestations and checksums against that preview's candidate commit and branch. Previews use the candidate branch identity; official releases use `refs/heads/main` and a release tag. Verify each through its respective route. The [signed-preview acceptance record](../records/signed-preview-acceptance.md) gives a complete example; check each new preview's own files and identity.
-
 ## User-level installation
 
-This step is for a verified package, not a source checkout. Stay in its download directory and set `version` to the version you verified; a preview must have passed its own verification first. Choose the target from the table for your actual machine. Keep the complete extracted directory, including its attribution.
+This step is for a verified package, not a source checkout. Continue in the same shell, which is still in the download directory with `version` set to the version you verified. A preview must have passed its own verification first. Choose the target from the table for your actual machine. Keep the complete extracted directory, including its attribution.
 
 ```bash
 set -euo pipefail
@@ -93,9 +75,37 @@ installed_version="$("$destination/lattice" --version)" || exit 1
 "$destination/lattice" --help
 ```
 
-For a **first installation only**, create `~/.local/bin/lattice` as a symlink to `"$destination/lattice"` with `ln -s`. Do not replace an existing file or link without inspecting it. Add `~/.local/bin` to your shell's PATH, then inspect `command -v lattice`, `ls -l "$HOME/.local/bin/lattice"`, and `lattice --version`. A different installation earlier in PATH can otherwise keep winning.
+For a **first installation only**, link the command to this version. Inspect any file or link already at that path first; do not overwrite it:
+
+```bash
+ln -s "$destination/lattice" "$HOME/.local/bin/lattice"
+```
+
+Add `~/.local/bin` to your shell's PATH, then inspect `command -v lattice`, `ls -l "$HOME/.local/bin/lattice"`, and `lattice --version`. A different installation earlier in PATH can otherwise keep winning.
 
 Connect a model and start in your project directory using [First conversation](getting-started.md). Follow the corresponding tool guide when you need a browser or desktop integration.
+
+<a id="source-build-available-now"></a>
+
+## Build from source
+
+Use Rust 1.98 or newer, Cargo and a C toolchain. The minimum follows recent stable Rust and rises with releases; run `rustup update` if the build reports an older `rustc`. Linux also needs OpenSSL development headers and `pkg-config`.
+
+```bash
+git clone https://github.com/IamK77/Lattice.git
+cd Lattice
+# For a repeatable build, inspect and select a specific reviewed commit first.
+cargo build --locked --release --bin lattice
+./target/release/lattice --version
+```
+
+The version output identifies this as a development build. Keep the source licenses and attribution files, then follow [First conversation](getting-started.md) to set the program path and connect a model.
+
+## Verify a signing preview
+
+Get the preview's run ID, candidate commit, candidate branch, version and verification instructions from the maintainer. Download both archives, `SHA256SUMS`, `release-manifest.json` and `provenance.json` from that run's `release-preview` Actions artifact. Ask the maintainer to fill in missing information before continuing.
+
+Verify attestations and checksums against that preview's candidate commit and branch. Previews use the candidate branch identity; official releases use `refs/heads/main` and a release tag. Verify each through its respective route. The [signed-preview acceptance record](../records/signed-preview-acceptance.md) gives a complete example; check each new preview's own files and identity.
 
 ## Upgrade without losing the previous program
 

@@ -6,13 +6,22 @@ Let Lattice help you understand a project, then work together on a small change.
 
 Have a model-service account and API key ready. Your model service charges for usage. Lattice can read files, change code and run commands, including accessing files outside the project directory. Start with a practice project and save your existing work first.
 
-## 1. Build Lattice
+<a id="1-build-lattice"></a>
+
+## 1. Install Lattice
 
 **Already have the program?** If you just built it using the landing page, run `export LATTICE_BIN="$PWD/target/release/lattice"` from the Lattice source directory. For an existing installation elsewhere, use `export LATTICE_BIN="/path/to/lattice"` with its actual full path. Then go straight to [step 2](#2-connect-a-model).
 
-For a first build, follow the steps below. Source builds use macOS or Linux with Rust/Cargo and a C toolchain. Linux also needs OpenSSL development libraries and `pkg-config` (`libssl-dev` and `pkg-config` on Debian/Ubuntu). See [Installation and upgrades](installation.md) for other installation options.
+The commands on this page use **Bash**; enter `bash` first if you use another shell.
 
-Run these commands in a terminal. They use **Bash**; enter `bash` first if you use another shell:
+**Install a release.** On a Mac with Apple Silicon or on x86-64 Linux, [download, verify and install a published version](installation.md#download-and-verify-a-release). Then tell this terminal where it is:
+
+```bash
+export LATTICE_BIN="$HOME/.local/bin/lattice"
+"$LATTICE_BIN" --version
+```
+
+**Or build from source.** This works on macOS or Linux with Rust/Cargo and a C toolchain. Linux also needs OpenSSL development libraries and `pkg-config` (`libssl-dev` and `pkg-config` on Debian/Ubuntu):
 
 ```bash
 git clone https://github.com/IamK77/Lattice.git
@@ -64,10 +73,10 @@ When you are finished for now, enter `/exit` and press Enter. You can return to 
 
 ## 4. Return to a conversation
 
-In a new terminal, set the program path and return to your project. Replace both example paths below with yours; a source build is at `target/release/lattice` inside the repository from step 1:
+In a new terminal, set the program path and return to your project. Replace the project path below with yours. If you built from source, also replace the program path with `target/release/lattice` inside the repository from step 1:
 
 ```bash
-export LATTICE_BIN="/path/to/Lattice/target/release/lattice"
+export LATTICE_BIN="$HOME/.local/bin/lattice"
 cd /path/to/your/project
 "$LATTICE_BIN" -c
 ```

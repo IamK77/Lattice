@@ -6,7 +6,7 @@ Ink 是 Lattice 的另一种终端界面，可以用多个标签同时查看不�
 
 ## 先启动后台服务，再启动客户端
 
-准备 Node.js 18 或更新版本以及 npm。从源码启动后台服务，还需要 [Rust 构建依赖](../../docs/guides/installation.zh-CN.md#现在可用的源码构建)。
+准备 Node.js 18 或更新版本以及 npm。从源码启动后台服务，还需要 [Rust 构建依赖](../../docs/guides/installation.zh-CN.md#从源码构建)。
 
 **1. 准备模型配置。** 按[模型配置](../../docs/guides/model-configuration.zh-CN.md)设置账号。请在启动**后台服务**的终端里准备好配置和密钥，服务会在启动时读取它们。后台服务直接使用这些配置，首次配置请先通过普通终端引导或编辑配置文件完成。
 

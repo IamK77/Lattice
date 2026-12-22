@@ -6,13 +6,22 @@
 
 准备一个模型服务账号和 API 密钥，调用费用由模型服务收取。Lattice 能读取文件、修改代码和运行命令，也能访问项目目录以外的文件。第一次使用可以选一个练习项目，先保存好已有工作。
 
-## 1. 构建 Lattice
+<a id="1-构建-lattice"></a>
+
+## 1. 安装 Lattice
 
 **已有程序？** 刚按首页构建完成的话，在 Lattice 源码目录执行 `export LATTICE_BIN="$PWD/target/release/lattice"`。已经安装到其他位置的话，用 `export LATTICE_BIN="/path/to/lattice"` 设置实际的程序完整路径。然后直接进入[第 2 步](#2-连接模型)。
 
-第一次构建时，按下面操作。源码构建适用于 macOS 和 Linux。需要先装好 Rust/Cargo 和 C 工具链；Linux 还需要 OpenSSL 开发库与 `pkg-config`（Debian/Ubuntu 上的包名是 `libssl-dev` 和 `pkg-config`）。其他安装方式见[安装与升级](installation.zh-CN.md)。
+本页的命令使用 **Bash**；如果你用的是其他 shell，先输入 `bash`。
 
-在终端中执行下面的命令。它们使用 **Bash**；如果你用的是其他 shell，先输入 `bash`：
+**安装正式版本。** 在 Apple Silicon 的 Mac 或 x86-64 的 Linux 上，[下载、验证并安装已发布的版本](installation.zh-CN.md#下载并验证正式版本)，再告诉这个终端程序在哪里：
+
+```bash
+export LATTICE_BIN="$HOME/.local/bin/lattice"
+"$LATTICE_BIN" --version
+```
+
+**或者从源码构建。** 适用于 macOS 和 Linux，需要先装好 Rust/Cargo 和 C 工具链；Linux 还需要 OpenSSL 开发库与 `pkg-config`（Debian/Ubuntu 上的包名是 `libssl-dev` 和 `pkg-config`）：
 
 ```bash
 git clone https://github.com/IamK77/Lattice.git
@@ -64,10 +73,10 @@ cd /path/to/your/project
 
 ## 4. 继续之前的对话
 
-新开终端后，先指定程序位置，再回到项目目录。把下面两处示例路径换成你的路径；源码构建的程序在第 1 步仓库的 `target/release/lattice` 中：
+新开终端后，先指定程序位置，再回到项目目录。把下面的项目路径换成你的路径。从源码构建的话，程序路径也要换成第 1 步仓库里的 `target/release/lattice`：
 
 ```bash
-export LATTICE_BIN="/path/to/Lattice/target/release/lattice"
+export LATTICE_BIN="$HOME/.local/bin/lattice"
 cd /path/to/your/project
 "$LATTICE_BIN" -c
 ```

@@ -8,7 +8,7 @@ Ink is an alternative terminal interface for Lattice, with tabs for viewing mult
 
 ## Start the daemon, then the client
 
-Prepare Node.js 18 or newer and npm. Running the background service from source also needs the [Rust build prerequisites](../../docs/guides/installation.md#source-build-available-now).
+Prepare Node.js 18 or newer and npm. Running the background service from source also needs the [Rust build prerequisites](../../docs/guides/installation.md#build-from-source).
 
 **1. Prepare model configuration.** Follow [Model configuration](../../docs/guides/model-configuration.md). Make configuration and keys available in the terminal that starts the **background service**, which reads them at startup. Prepare the initial configuration through the ordinary terminal setup guide or by editing the configuration file before starting the service.
 
