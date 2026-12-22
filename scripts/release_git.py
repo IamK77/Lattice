@@ -4,7 +4,7 @@ import re
 import subprocess
 import tomllib
 
-from release_plan import Version, prepare_files, propose
+from release_plan import Version, prepare_files, propose, release_version
 
 FILES = ("Cargo.toml", "Cargo.lock", "clients/ink/package.json", "clients/ink/package-lock.json", "CHANGELOG.md")
 RECORD = ".release-candidate.json"
@@ -58,7 +58,7 @@ def candidate(root, source, previous, source_branch="main"):
         raise ValueError("Release source must be main.")
     files = {path: file_at(root, source, path) for path in FILES}
     commits = commits_since(root, source, previous)
-    version = propose(tomllib.loads(files["Cargo.toml"])["package"]["version"], previous,
+    version = propose(release_version(tomllib.loads(files["Cargo.toml"])), previous,
                       [commit["message"] for commit in commits])
     if version is None:
         return None

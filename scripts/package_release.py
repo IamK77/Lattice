@@ -12,7 +12,7 @@ import tempfile
 import tomllib
 
 from release_git import git, sha
-from release_plan import Version
+from release_plan import Version, release_version
 
 TARGETS = ("x86_64-unknown-linux-gnu", "aarch64-apple-darwin")
 CONTENTS = {"lattice", "LICENSE", "NOTICE", "ASSET-ATTRIBUTION.md", "THIRD-PARTY-LICENSES.html",
@@ -77,8 +77,8 @@ def inventory(metadata, locked, commit):
     root_id = metadata["resolve"].get("root")
     if root_id not in identities:
         raise ValueError("Distribution inventory requires a single root Cargo package.")
-    if any(item.get("source") is None and item["id"] != root_id for item in metadata["packages"]):
-        raise ValueError("Local dependencies outside the root package need explicit source provenance.")
+    if any(item.get("source") is None and item["id"] not in metadata["workspace_members"] for item in metadata["packages"]):
+        raise ValueError("Local dependencies outside the workspace need explicit source provenance.")
     checksums = {(item["name"], item["version"], item.get("source")): item.get("checksum") for item in locked["package"]}
     edges = {node["id"]: sorted(identities[item] for item in node["dependencies"]) for node in metadata["resolve"]["nodes"]}
     packages = []
@@ -107,14 +107,15 @@ def verify_inventory(graph, version, commit):
         dependencies = item.get("dependencies")
         if not isinstance(dependencies, list) or any(not isinstance(dependency, str) or dependency not in identities for dependency in dependencies):
             raise ValueError("Dependency inventory has unresolved edges.")
-        if item["id"] == root and item.get("source") != f"git-commit:{commit}":
+        local = str(item.get("source")).startswith("git-commit:")
+        if (local or item["id"] == root) and item.get("source") != f"git-commit:{commit}":
             raise ValueError("Dependency inventory has a different source commit.")
 
 
 def package(root, binary, licenses, system_dependencies, output, version, commit, target, preview=False, *, receipt, dependencies):
     Version.read(version)
     sha(commit)
-    if git(root, "rev-parse", "HEAD") != commit or tomllib.loads((root / "Cargo.toml").read_text())["package"]["version"] != version:
+    if git(root, "rev-parse", "HEAD") != commit or release_version(tomllib.loads((root / "Cargo.toml").read_text())) != version:
         raise ValueError("Checkout, manifest, and requested release identity must agree.")
     if git(root, "status", "--porcelain", "--untracked-files=all"):
         raise ValueError("Packaging requires the clean checkout used for the build.")

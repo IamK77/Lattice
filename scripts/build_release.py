@@ -9,7 +9,7 @@ import tomllib
 
 from package_release import SOURCE_INPUTS, TARGETS, checksum, inventory, package
 from release_git import git, sha
-from release_plan import Version
+from release_plan import Version, release_version
 
 def clean_checkout(root, commit):
     if git(root, "rev-parse", "HEAD") != sha(commit):
@@ -22,7 +22,7 @@ def build(root, output, version, commit, target, preview):
     Version.read(version)
     clean_checkout(root, commit)
     manifest = tomllib.loads((root / "Cargo.toml").read_text())
-    if manifest["package"]["version"] != version:
+    if release_version(manifest) != version:
         raise ValueError("Build version differs from Cargo.toml.")
     if target not in TARGETS:
         raise ValueError("Unsupported distribution target.")

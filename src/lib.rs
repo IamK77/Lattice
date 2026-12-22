@@ -1,23 +1,33 @@
-pub mod background_aliases;
+// Everything that moved to `lattice-core` keeps the path it had here.
+pub use lattice_core::unstable::contracts::core_events;
+pub use lattice_core::unstable::{
+    background_aliases, compact, contracts, document, export, kernel, ledgers, memory, profile,
+    run_bridge_child, shutdown, startup, timestamp, Compacted, Exported, LedgerPath, Router,
+    StreamHost, StreamTemplate,
+};
+pub use lattice_core::{
+    check_claim, conformance, core_profiles, deferred_dispatcher_decl, inspect_assembly,
+    parse_endpoint, AssemblyManifest, AuditViolation, CancellationToken, Component,
+    ComponentInstance, ComponentManifest, Ctx, EffectSurface, EventDraft, EventEnvelope, EventLog,
+    EventTypeDecl, Factory, ForeignReaders, Injector, InspectionIssue, Kernel, KernelError,
+    KernelOptions, LogReader, PortDecl, PortProfile, Redactor, RuntimeKind, StreamRef, Wire,
+    WireSuggestion, DEFERRED_DISPATCHER, ENVELOPE_VERSION, KERNEL_SOURCE,
+};
+
 pub mod checkpoint;
 pub mod components;
-pub mod conformance;
-pub mod contracts;
 pub mod daemon;
-mod derived_pages;
 pub mod edit_diff;
 pub mod editor;
 pub mod experts;
 mod fetch;
 pub mod input_latency;
-pub mod kernel;
 pub mod mathtext;
 pub mod models;
 pub mod overlay;
 pub mod preferences;
 pub mod preset;
 pub mod product_assembly;
-pub mod profile;
 pub mod prompts;
 pub mod recovery;
 
@@ -27,40 +37,16 @@ pub mod recovery;
 pub const VERSION: &str = env!("LATTICE_VERSION");
 pub mod richtext;
 pub mod session;
-pub mod shutdown;
-pub mod startup;
 pub mod subagent_host;
-pub mod timestamp;
 pub mod view;
 pub mod workshop;
 pub mod wrap;
 
-pub use contracts::assembly::{parse_endpoint, AssemblyManifest, ComponentInstance, Wire};
-pub use contracts::component::{
-    deferred_dispatcher_decl, ComponentManifest, EffectSurface, PortDecl, RuntimeKind,
-    WireSuggestion, DEFERRED_DISPATCHER,
-};
-pub use contracts::core_events;
-pub mod ledgers;
-pub mod memory;
-pub use contracts::document;
-pub use contracts::event::{EventDraft, EventEnvelope, EventTypeDecl, StreamRef, ENVELOPE_VERSION};
-pub use contracts::profile::{check_claim, core_profiles, PortProfile};
 pub use daemon::{ClientMessage, ServerMessage};
 pub use editor::Editor;
-pub use kernel::compact::{compact, export, Compacted, Exported};
-pub use kernel::host::{
-    run_bridge_child, Component, Ctx, Factory, ForeignReaders, Injector, Kernel, KernelError,
-    KernelOptions, KERNEL_SOURCE,
-};
-pub use kernel::inspect::{inspect_assembly, InspectionIssue};
-pub use kernel::log::{AuditViolation, EventLog, LogReader, Redactor};
-pub use kernel::router::Router;
-pub use kernel::stream_host::{LedgerPath, StreamHost, StreamTemplate};
 pub use session::{
     render_line, CatalogNote, FrontendCommand, RenderCostNote, RenderEvent, Session,
 };
-pub use tokio_util::sync::CancellationToken;
 pub use view::{
     ingest, Assembled, Entry, Material, ToolCard, ToolStatus, Usage, UsageReport, View,
 };

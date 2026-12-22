@@ -2,7 +2,7 @@
 
 [契约导航](README.zh-CN.md) · [开发参考](../development/README.zh-CN.md)
 
-核心自带的信纸分输入、模型、工具、控制四个家族，另有对外输出类。下表列主要事件与 payload 要点，机器可读的字段约束在 [schemas/payloads](../../schemas/payloads/)，当前 Rust 类型见 [core_events.rs](../../src/contracts/core_events.rs)。
+核心自带的信纸分输入、模型、工具、控制四个家族，另有对外输出类。下表列主要事件与 payload 要点，机器可读的字段约束在 [schemas/payloads](../../schemas/payloads/)，当前 Rust 类型见 [core_events.rs](../../crates/lattice-core/src/contracts/core_events.rs)。
 
 ## 输入类
 
@@ -53,7 +53,7 @@ Responses 适配件以 `responsesOutput` 保留原始输出项，以推理零件
 
 工具声明（`ToolDecl`）：`name`、`description`、`parameters`（JSON Schema）、`effects`（**作用面**：reads/writes/network/executes/reversible——policy 只依据它判断，从不硬编码工具名；未申报一律按最危险处理）。工具真正干活的代码不属于契约——执行体可以在任何地方，只要这三份数据能送到。
 
-工具结果可显式提供 `result.latticeImages`：PNG 文档引用数组，每项为 `{file, mediaType: "image/png", bytes?}`，文件在流水旁、按内容命名。这是**选择加入的附件约定**，不是把任意业务字段 `images` 猜成图片。当前三条模型接口路径都读取这个字段，但载体不同：Responses 放进原 `function_call_output.output` 的内容数组；Anthropic 放进原 `tool_result.content` 的图片块；Chat Completions 保留文字工具回复，并在连续工具回复组之后追加用户图片消息。共同读取入口见 [media_document.rs](../../src/components/media_document.rs)，三种发送形式分别见 [responses_media.rs](../../src/components/responses_media.rs)、[anthropic_model.rs](../../src/components/anthropic_model.rs) 和 [openai_model.rs](../../src/components/openai_model.rs)。读取时核验文件身份、字节数及 PNG 内容，不跟随图片文件的符号链接。普通工具结果仍可以是任意 JSON。
+工具结果可显式提供 `result.latticeImages`：PNG 文档引用数组，每项为 `{file, mediaType: "image/png", bytes?}`，文件在流水旁、按内容命名。这是**选择加入的附件约定**，不是把任意业务字段 `images` 猜成图片。当前三条模型接口路径都读取这个字段，但载体不同：Responses 放进原 `function_call_output.output` 的内容数组；Anthropic 放进原 `tool_result.content` 的图片块；Chat Completions 保留文字工具回复，并在连续工具回复组之后追加用户图片消息。共同读取入口见 [media_document.rs](../../crates/lattice-core/src/components/media_document.rs)，三种发送形式分别见 [responses_media.rs](../../crates/lattice-core/src/components/responses_media.rs)、[anthropic_model.rs](../../crates/lattice-core/src/components/anthropic_model.rs) 和 [openai_model.rs](../../crates/lattice-core/src/components/openai_model.rs)。读取时核验文件身份、字节数及 PNG 内容，不跟随图片文件的符号链接。普通工具结果仍可以是任意 JSON。
 
 工具还可在完成事件的 **payload 顶层**提供 `modelText`（非空字符串，最多 8192 个字符），作为给模型的简短回执。它不是业务结果里的同名字段。完整 `result` 仍照常入账、供界面和回查使用；只有 `status=ok` 才使用简短回执，错误和取消仍呈现原始结果。适配件明确标记“省略了详情”，并附上原事件编号，原文通过流水文件读取。未提供时完全沿用原渲染；图片附件仍从完整结果读取。提供者负责保留下一步判断所需的事实，不能把截断、部分完成或失败包装成完整成功。
 

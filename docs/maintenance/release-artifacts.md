@@ -42,7 +42,7 @@ Python 3.12, and the verified `cargo-about 0.9.2` executable on PATH. On macOS A
 
 ```sh
 python3.12 scripts/build_release.py \
-  --version "$(python3.12 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')" \
+  --version "$(python3.12 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')" \
   --commit "$(git rev-parse HEAD)" \
   --target aarch64-apple-darwin \
   --output target/release-preview \

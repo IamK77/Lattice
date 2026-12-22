@@ -24,6 +24,7 @@ The public entry point presents Lattice as **an event-sourced, composable AI age
 - The runtime does not silently retry failures already recorded in the ledger. Internal transport retries in provider adapters must not produce duplicate visible results.
 - Component faults must not crash the core. A ledger write failure must stop that kernel, which delivers nothing more, rather than permit unaudited actions; other kernels in the process go on.
 - Deliver tool requests to their declared owner; the kernel settles requests with no owner. Observers and gates still witness requests through their existing wiring.
+- `crates/lattice-core` holds the kernel, the ledger, the context engine, the agent loop, and the model adapters; the `lattice` package holds the product and re-exports them. What `lattice-core` exports outside its `unstable` module is a stable API with outside users: `crates/lattice-core/tests/public_api.rs` spells it out, and a breaking change there needs `!`, migration notes, and a new minor version.
 - Define interfaces for real consumers, not hypothetical implementations. Splitting files does not justify exposing the kernel's entire internal state.
 
 ## Safety and Data Boundaries
@@ -42,7 +43,7 @@ The public entry point presents Lattice as **an event-sourced, composable AI age
 - Read current files before editing and preserve unrelated changes. Use exact editing operations for structural changes, not unchecked bulk string replacement.
 - Add regression tests for new logic. For critical counterexamples, observe the test fail against the incorrect implementation before verifying the fix. Restore intentional faults with precise edits, never whole-file resets that discard other changes.
 - Run affected, focused tests by default; explain why broader coverage is needed before running a full suite. Do not run multiple Cargo builds concurrently in the same workspace.
-- Common checks are `cargo fmt --all -- --check`, focused `cargo test --no-fail-fast`, and `cargo clippy --all-targets -- -D warnings`. CI also covers Rust and the JavaScript frontend.
+- Common checks are `cargo fmt --all -- --check`, focused `cargo test --no-fail-fast`, and `cargo clippy --workspace --all-targets -- -D warnings`. Without `--workspace`, Cargo covers only the `lattice` package; add `-p lattice-core` for the core. CI also covers Rust and the JavaScript frontend.
 - Synchronize tests through observable causal events, not sleeps that depend on timing. Timeouts should only bound a failed wait.
 - Build scripts must declare `rerun-if-changed` only for paths that actually exist.
 - Distinguish verified results, static inferences, and uncovered behavior. A zero exit code must not hide zero tests executed or skipped acceptance checks.

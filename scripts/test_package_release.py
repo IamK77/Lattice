@@ -10,7 +10,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from package_release import CONTENTS, SOURCE_INPUTS, TARGETS, architecture, check_binary, checksum, inventory, package, verify_archive
+from package_release import CONTENTS, SOURCE_INPUTS, TARGETS, architecture, check_binary, checksum, inventory, package, verify_archive, verify_inventory
 
 
 class PackageTests(unittest.TestCase):
@@ -103,7 +103,7 @@ class PackageTests(unittest.TestCase):
             (root / "assets").mkdir()
             for name in ["LICENSE", "NOTICE", "assets/README.md"]:
                 (root / name).write_text("Synthetic attribution.\n")
-            (root / "Cargo.toml").write_text('[package]\nname = "lattice"\nversion = "0.1.0"\n')
+            (root / "Cargo.toml").write_text('[workspace.package]\nversion = "0.1.0"\n\n[package]\nname = "lattice"\nversion.workspace = true\n')
             (root / "Cargo.lock").write_text('version = 4\n[[package]]\nname = "lattice"\nversion = "0.1.0"\n')
             binary = root / "lattice"
             binary.write_bytes(self.elf())
@@ -113,7 +113,7 @@ class PackageTests(unittest.TestCase):
             system.write_text("Synthetic native dependency inspection.\n")
             output = root / "output"
             metadata = {"packages": [{"id": "root", "name": "lattice", "version": "0.1.0", "source": None, "license": "Apache-2.0"}],
-                        "resolve": {"root": "root", "nodes": [{"id": "root", "dependencies": []}]}}
+                        "workspace_members": ["root"], "resolve": {"root": "root", "nodes": [{"id": "root", "dependencies": []}]}}
             for name in ["about.toml", "about.hbs"]:
                 (root / name).write_text("Synthetic license configuration.")
             dependencies = root / "DEPENDENCIES.json"
@@ -150,7 +150,7 @@ class PackageTests(unittest.TestCase):
         dependency = "registry+https://example.invalid#index@1.0.0"
         metadata = {"packages": [{"id": local, "name": "lattice", "version": "0.1.0", "license": "Apache-2.0", "source": None},
                                  {"id": dependency, "name": "index", "version": "1.0.0", "license": "MIT", "source": "registry+https://example.invalid"}],
-                    "resolve": {"root": local, "nodes": [{"id": local, "dependencies": [dependency]}, {"id": dependency, "dependencies": []}]}}
+                    "workspace_members": [local], "resolve": {"root": local, "nodes": [{"id": local, "dependencies": [dependency]}, {"id": dependency, "dependencies": []}]}}
         locked = {"package": [{"name": "index", "version": "1.0.0", "source": "registry+https://example.invalid", "checksum": "abc"}]}
         result = inventory(metadata, locked, "a" * 40)
         self.assertNotIn("/private", json.dumps(result))
@@ -161,6 +161,15 @@ class PackageTests(unittest.TestCase):
         metadata["packages"][1]["source"] = None
         with self.assertRaisesRegex(ValueError, "explicit source provenance"):
             inventory(metadata, locked, "a" * 40)
+        # A crate of the same workspace comes from the same commit.
+        metadata["workspace_members"].append(dependency)
+        member = inventory(metadata, locked, "a" * 40)
+        self.assertEqual([item["source"] for item in member["packages"]], ["git-commit:" + "a" * 40] * 2)
+        verify_inventory(member, "0.1.0", "a" * 40)
+        member["packages"][0]["source"] = "git-commit:" + "b" * 40
+        with self.assertRaisesRegex(ValueError, "different source commit"):
+            verify_inventory(member, "0.1.0", "a" * 40)
+        metadata["workspace_members"].pop()
         metadata["packages"][1]["source"] = "registry+https://example.invalid"
         root = metadata["resolve"].pop("root")
         with self.assertRaisesRegex(ValueError, "single root"):

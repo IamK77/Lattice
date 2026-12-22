@@ -52,39 +52,49 @@ def _version_assignment(text, old, new):
     return result
 
 
+def release_version(manifest):
+    """The one version every crate of the workspace inherits."""
+    if manifest["package"]["version"] != {"workspace": True}:
+        raise ValueError("The release package must inherit the workspace version.")
+    return manifest["workspace"]["package"]["version"]
+
+
 def cargo_manifest(text, new):
     before = tomllib.loads(text)
-    old = before["package"]["version"]
+    old = release_version(before)
     sections = re.split(r"(?m)(?=^\[)", text)
-    indexes = [i for i, section in enumerate(sections) if section.startswith(("[package]\n", "[package]\r\n"))]
+    indexes = [i for i, section in enumerate(sections) if section.startswith(("[workspace.package]\n", "[workspace.package]\r\n"))]
     if len(indexes) != 1:
-        raise ValueError("Expected one standalone Cargo package section.")
+        raise ValueError("Expected one standalone Cargo workspace.package section.")
     index = indexes[0]
     sections[index] = _version_assignment(sections[index], old, new)
     result = "".join(sections)
-    before["package"]["version"] = new
+    before["workspace"]["package"]["version"] = new
     if tomllib.loads(result) != before:
         raise ValueError("Release update changed unrelated Cargo metadata.")
     return result
 
 
-def cargo_lock(text, package, new):
+def cargo_lock(text, names, new):
     before = tomllib.loads(text)
-    packages = [item for item in before["package"] if item["name"] == package and "source" not in item]
-    if len(packages) != 1:
-        raise ValueError("Expected exactly one local release package in Cargo.lock.")
+    packages = [item for item in before["package"] if "source" not in item]
+    if sorted(item["name"] for item in packages) != sorted(names):
+        raise ValueError("Cargo.lock must hold exactly the local release packages.")
+    if len({item["version"] for item in packages}) != 1:
+        raise ValueError("Local release packages must share one version.")
     old = packages[0]["version"]
     chunks = re.split(r"(?m)(^\[\[package\]\]\r?\n)", text)
     matched = 0
     for index in range(2, len(chunks), 2):
         item = tomllib.loads(chunks[index])
-        if item.get("name") == package and "source" not in item:
+        if "source" not in item:
             chunks[index] = _version_assignment(chunks[index], old, new)
             matched += 1
-    if matched != 1:
+    if matched != len(packages):
         raise ValueError("Unsupported Cargo.lock layout.")
     result = "".join(chunks)
-    packages[0]["version"] = new
+    for item in packages:
+        item["version"] = new
     if tomllib.loads(result) != before:
         raise ValueError("Release update changed unrelated locked dependencies.")
     return result
@@ -126,6 +136,12 @@ def changelog(text, version, commits):
     return introduction + marker + f"\n\n## [{version}]\n\n" + body.strip() + "\n\n" + history
 
 
+def local_packages(manifest):
+    dependencies = manifest.get("dependencies", {})
+    return {manifest["package"]["name"]} | {
+        name for name, value in dependencies.items() if isinstance(value, dict) and "path" in value}
+
+
 def prepare_files(files, version, commits):
     Version.read(version)
     manifest = tomllib.loads(files["Cargo.toml"])
@@ -138,7 +154,7 @@ def prepare_files(files, version, commits):
     lock["packages"][""]["version"] = version
     return {
         "Cargo.toml": cargo_manifest(files["Cargo.toml"], version),
-        "Cargo.lock": cargo_lock(files["Cargo.lock"], manifest["package"]["name"], version),
+        "Cargo.lock": cargo_lock(files["Cargo.lock"], local_packages(manifest), version),
         "clients/ink/package.json": json.dumps(package, indent=2, ensure_ascii=False) + "\n",
         "clients/ink/package-lock.json": json.dumps(lock, indent=2, ensure_ascii=False) + "\n",
         "CHANGELOG.md": changelog(files["CHANGELOG.md"], version, commits),

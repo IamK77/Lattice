@@ -34,7 +34,7 @@ pub mod expert_panel;
 pub mod facts;
 pub mod history;
 pub mod pending;
-use crate::derived_pages as pages;
+use lattice_core::unstable::derived_pages as pages;
 pub mod peaks;
 mod transcript;
 pub use transcript::{TranscriptGroup, TranscriptKind};

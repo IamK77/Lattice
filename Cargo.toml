@@ -1,28 +1,56 @@
-[package]
-name = "lattice"
+[workspace]
+members = ["crates/lattice-core"]
+
+[workspace.package]
 version = "0.1.0"
 edition = "2021"
 rust-version = "1.98"
-description = "A composable, auditable agent runtime: loosely-coupled components wired by a data manifest, one event ledger as the source of truth"
 license = "Apache-2.0"
 repository = "https://github.com/IamK77/Lattice"
 homepage = "https://github.com/IamK77/Lattice"
+
+# Dependencies used by both crates. The rest stay with the crate that uses them.
+[workspace.dependencies]
+base64 = "0.23"
+futures-util = "0.3"
+jiff = "1.1"
+jsonschema = { version = "0.61", default-features = false }
+libc = "0.2"
+png = "0.18"
+# Keep the pre-0.13 native TLS backend and feature selection explicit.
+reqwest = { version = "0.13", default-features = false, features = ["native-tls-no-alpn", "charset", "http2", "system-proxy", "json", "stream"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tempfile = "3"
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "time", "macros", "io-util", "process", "sync"] }
+tokio-util = { version = "0.7", default-features = false }
+
+[package]
+name = "lattice"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "A composable, auditable agent runtime: loosely-coupled components wired by a data manifest, one event ledger as the source of truth"
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
 readme = "README.md"
 keywords = ["agent", "ai", "cli", "automation"]
 categories = ["command-line-utilities", "development-tools"]
 publish = false
 
 [dependencies]
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-jiff = "1.1"
-sha2 = "0.10"
-tokio-util = { version = "0.7", default-features = false }
-tokio = { version = "1", features = ["rt", "rt-multi-thread", "time", "macros", "io-util", "process", "sync"] }
-# Keep the pre-0.13 native TLS backend and feature selection explicit.
-reqwest = { version = "0.13", default-features = false, features = ["native-tls-no-alpn", "charset", "http2", "system-proxy", "json", "stream"] }
-futures-util = "0.3"
-jsonschema = { version = "0.61", default-features = false }
+lattice-core = { path = "crates/lattice-core" }
+serde.workspace = true
+serde_json.workspace = true
+jiff.workspace = true
+sha2.workspace = true
+tokio-util.workspace = true
+tokio.workspace = true
+reqwest.workspace = true
+futures-util.workspace = true
+jsonschema.workspace = true
 # Parse data only: no YAML serialization, includes, or property expansion.
 serde-saphyr = { version = "2.0", default-features = false, features = ["deserialize"] }
 # On macOS use kernel notifications without registering with fseventsd.
@@ -44,16 +72,16 @@ html2text = "0.17.1"
 html5ever = "0.40.1"
 # Bundled syntaxes and themes only; no YAML, plist, or HTML loaders.
 syntect = { version = "5.3.0", default-features = false, features = ["default-syntaxes", "default-themes", "regex-onig"] }
-base64 = "0.23"
-png = "0.18"
+base64.workspace = true
+png.workspace = true
 tungstenite = "0.30"
-tempfile = "3"
+tempfile.workspace = true
 # Parse complete shell syntax before matching command authorization prefixes.
 tree-sitter = "0.26.13"
 tree-sitter-bash = "0.25"
 
 [target.'cfg(unix)'.dependencies]
-libc = "0.2"
+libc.workspace = true
 
 [features]
 default = ["cli"]
@@ -71,8 +99,9 @@ name = "chat"
 required-features = ["cli"]
 
 [dev-dependencies]
+lattice-core = { path = "crates/lattice-core", features = ["test-support"] }
 vt100 = "=0.18.1"
-tokio = { version = "1", features = ["test-util"] }
-tempfile = "3"
-sha2 = "0.10"
-jsonschema = { version = "0.61", default-features = false }
+tokio = { workspace = true, features = ["test-util"] }
+tempfile.workspace = true
+sha2.workspace = true
+jsonschema.workspace = true

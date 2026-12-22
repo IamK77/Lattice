@@ -11,6 +11,18 @@ release. Published artifacts and their publication dates are recorded in
 
 - Building from source now requires Rust 1.98 or newer. The minimum follows the
   latest stable Rust release minus two minor versions.
+- Rust API: a failed ledger write is now an error instead of a panic.
+  `run_until_quiescent` returns `KernelError::Ledger`, and `EventLog::append`
+  returns `AuditViolation::LedgerWrite`; close that kernel and open the ledger
+  again. `KernelError` and `AuditViolation` are non-exhaustive, so a `match` on
+  them needs a `_` arm, and `RenderEvent` has a new variant, `LedgerFailed`.
+- Rust API: the kernel, the ledger, the context gate, the agent loop and the
+  model adapters now live in the `lattice-core` crate. Paths under `lattice::`
+  still work. `EventLog::register_types`, `EventLog::collect_where`,
+  `LogReader::collect_where`, `Redactor::apply_text` and
+  `StreamHost::open_derived_with` are gone; declare event types when opening a
+  ledger, and use `scan_back`, `Redactor::apply` and `StreamHost::open_derived`
+  or `open_observing`.
 
 ## [0.1.0]
 

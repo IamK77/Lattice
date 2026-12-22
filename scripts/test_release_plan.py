@@ -45,11 +45,12 @@ class ManifestTests(unittest.TestCase):
         updated = prepare_files(files, "2.4.7", [{"sha": "a" * 40, "message": "fix: verify packaging"}])
         self.assertEqual(files, original)
         cargo = tomllib.loads(files["Cargo.toml"])
-        cargo["package"]["version"] = "2.4.7"
+        cargo["workspace"]["package"]["version"] = "2.4.7"
         self.assertEqual(tomllib.loads(updated["Cargo.toml"]), cargo)
         lock = tomllib.loads(files["Cargo.lock"])
         for package in lock["package"]:
-            if package["name"] == "lattice" and "source" not in package:
+            if "source" not in package:
+                self.assertIn(package["name"], {"lattice", "lattice-core"})
                 package["version"] = "2.4.7"
         self.assertEqual(tomllib.loads(updated["Cargo.lock"]), lock)
         package = json.loads(files["clients/ink/package.json"])
@@ -60,13 +61,24 @@ class ManifestTests(unittest.TestCase):
         self.assertEqual(json.loads(updated["clients/ink/package-lock.json"]), frontend_lock)
 
     def test_package_section_is_not_confused_with_dependency_versions(self):
-        manifest = '[package]\nname = "app"\nversion = "1.0.0" # selected\n\n[dependencies.other]\nversion = "1.0.0"\n'
+        manifest = '[workspace.package]\nversion = "1.0.0" # selected\n\n[package]\nname = "app"\nversion.workspace = true\n\n[dependencies.other]\nversion = "1.0.0"\n'
         result = cargo_manifest(manifest, "1.0.1")
         self.assertIn('version = "1.0.1" # selected', result)
         self.assertEqual(tomllib.loads(result)["dependencies"]["other"]["version"], "1.0.0")
         lock = 'version = 4\n\n[[package]]\nname = "app"\nversion = "1.0.0"\n\n[[package]]\nname = "app"\nversion = "1.0.0"\nsource = "registry+example"\n'
-        result = tomllib.loads(cargo_lock(lock, "app", "1.0.1"))
+        result = tomllib.loads(cargo_lock(lock, ["app"], "1.0.1"))
         self.assertEqual([item["version"] for item in result["package"]], ["1.0.1", "1.0.0"])
+
+    def test_every_local_crate_moves_to_the_release_version_together(self):
+        lock = 'version = 4\n\n[[package]]\nname = "app"\nversion = "1.0.0"\n\n[[package]]\nname = "app-core"\nversion = "1.0.0"\n'
+        result = tomllib.loads(cargo_lock(lock, {"app", "app-core"}, "1.0.1"))
+        self.assertEqual([item["version"] for item in result["package"]], ["1.0.1", "1.0.1"])
+        with self.assertRaisesRegex(ValueError, "exactly the local release packages"):
+            cargo_lock(lock, {"app"}, "1.0.1")
+        with self.assertRaisesRegex(ValueError, "share one version"):
+            cargo_lock(lock.replace("1.0.0", "0.9.0", 1), {"app", "app-core"}, "1.0.1")
+        with self.assertRaisesRegex(ValueError, "inherit the workspace version"):
+            cargo_manifest('[workspace.package]\nversion = "1.0.0"\n\n[package]\nname = "app"\nversion = "1.0.0"\n', "1.0.1")
 
 
 class ChangelogTests(unittest.TestCase):

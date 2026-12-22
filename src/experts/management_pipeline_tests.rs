@@ -384,7 +384,7 @@ fn frontend_bridge_uses_the_real_gate_without_creating_a_model_turn() {
         .unwrap();
     assert_eq!(origin.event_type, ce::EXTERNAL_INPUT);
     assert!(origin.causes.is_empty());
-    assert!(crate::components::call_purpose::auxiliary(
+    assert!(lattice_core::unstable::components::call_purpose::auxiliary(
         &kernel.log().reader(),
         &outcomes(&kernel)[0]
     )
