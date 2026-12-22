@@ -124,7 +124,7 @@ fn offline_saved_ledger_first_frame() {
     })
     .unwrap();
     watcher
-        .watch(&root, notify::RecursiveMode::NonRecursive)
+        .watch(&root, notify::RecursiveMode::Recursive)
         .unwrap();
     for launch in 1..=2 {
         let reader = lattice::LogReader::segmented_snapshot(&root).unwrap();

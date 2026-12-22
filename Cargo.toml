@@ -54,7 +54,7 @@ jsonschema.workspace = true
 # Parse data only: no YAML serialization, includes, or property expansion.
 serde-saphyr = { version = "2.0", default-features = false, features = ["deserialize"] }
 # On macOS use kernel notifications without registering with fseventsd.
-notify = { version = "8", default-features = false, features = ["macos_kqueue"] }
+notify = { version = "9", default-features = false, features = ["macos_kqueue"] }
 unicode-width = "0.2"
 unicode-segmentation = "1"
 similar = "3.3"
