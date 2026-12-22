@@ -21,6 +21,9 @@ use lattice::{
     EventEnvelope, Factory, Kernel, KernelOptions, PortDecl, RuntimeKind, Wire,
 };
 
+#[path = "common/own_home.rs"]
+mod own_home;
+
 struct Driver;
 impl Component for Driver {
     fn handle(&mut self, _p: &str, _e: &EventEnvelope, _c: &mut Ctx) {}
@@ -259,7 +262,7 @@ fn fetch_stops_at_the_download_bound_and_identifies_its_client() {
         manifest,
         Box::new(|_| {
             Box::new(net_tools::NetTools::from_config(Some(
-                &json!({"maxDownloadBytes":8}),
+                &json!({"maxDownloadBytes":8,"allowPrivate":true}),
             )))
         }),
     );
@@ -287,13 +290,93 @@ fn fetch_returns_status_and_body() {
     let url = canned_server("200 OK", "hello from the server");
     let mut kernel = tool_kernel(
         net_tools::manifest(),
-        Box::new(|c| Box::new(net_tools::NetTools::from_config(c))),
+        Box::new(|_| {
+            Box::new(net_tools::NetTools::from_config(Some(
+                &json!({"allowPrivate":true}),
+            )))
+        }),
     );
     let outcome = call(&mut kernel, "f1", "Fetch", json!({"url": url}));
     assert_eq!(outcome["status"], "ok", "{outcome}");
     assert_eq!(outcome["result"]["http_status"], 200);
     assert_eq!(outcome["result"]["body"], "hello from the server");
     kernel.shutdown();
+}
+
+/// What listens on this machine often trusts whoever can connect to it, and
+/// `Fetch` does not ask.
+#[test]
+fn fetch_leaves_this_machine_to_run() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let mut kernel = tool_kernel(
+        net_tools::manifest(),
+        Box::new(|c| Box::new(net_tools::NetTools::from_config(c))),
+    );
+    for host in ["127.0.0.1", "localhost", "2130706433", "[::ffff:127.0.0.1]"] {
+        for method in ["GET", "DELETE"] {
+            let args = json!({"url": format!("http://{host}:{port}/"), "method": method});
+            let outcome = call(&mut kernel, &format!("{method} {host}"), "Fetch", args);
+            assert_eq!(
+                outcome["error"]["code"], "tool.address_refused",
+                "{outcome}"
+            );
+            assert_eq!(outcome["error"]["retryable"], false, "{outcome}");
+            let message = outcome["error"]["message"].as_str().unwrap();
+            assert!(message.contains("use Run"), "it says what to do: {message}");
+        }
+    }
+    kernel.shutdown();
+    let nobody = listener.accept().unwrap_err();
+    assert_eq!(nobody.kind(), std::io::ErrorKind::WouldBlock);
+}
+
+/// A proxy usually is on this machine, and may be set by name. It is not where
+/// the fetch goes, so it is reached; where the proxy leads is still checked.
+#[test]
+fn fetch_goes_through_a_local_proxy_and_checks_where_it_leads() {
+    if own_home::ran_in_own_home() {
+        return;
+    }
+    let private = TcpListener::bind("127.0.0.1:0").unwrap();
+    private.set_nonblocking(true).unwrap();
+    let away = format!("http://{}/", private.local_addr().unwrap());
+    let proxy = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = proxy.local_addr().unwrap().port();
+    std::env::set_var("HTTP_PROXY", format!("http://localhost:{port}"));
+    std::env::set_var("http_proxy", format!("http://localhost:{port}"));
+    let server = std::thread::spawn(move || {
+        for reply in [
+            "HTTP/1.1 200 OK\r\nContent-Length: 6\r\n".to_string(),
+            format!("HTTP/1.1 302 Found\r\nLocation: {away}\r\nContent-Length: 0\r\n"),
+        ] {
+            let (mut stream, _) = proxy.accept().unwrap();
+            let mut request = [0u8; 4096];
+            let read = stream.read(&mut request).unwrap();
+            assert!(request[..read].starts_with(b"GET http://site.example/"));
+            let body = if reply.contains("200") { "public" } else { "" };
+            write!(stream, "{reply}Connection: close\r\n\r\n{body}").unwrap();
+        }
+    });
+    let mut kernel = tool_kernel(
+        net_tools::manifest(),
+        Box::new(|c| Box::new(net_tools::NetTools::from_config(c))),
+    );
+    let mut fetch = |id: &str| {
+        let args = json!({"url": "http://site.example/"});
+        call(&mut kernel, id, "Fetch", args)
+    };
+    assert_eq!(fetch("page")["result"]["body"], "public");
+    let redirected = fetch("redirect");
+    assert_eq!(
+        redirected["error"]["code"], "tool.address_refused",
+        "{redirected}"
+    );
+    kernel.shutdown();
+    server.join().unwrap();
+    let nobody = private.accept().unwrap_err();
+    assert_eq!(nobody.kind(), std::io::ErrorKind::WouldBlock);
 }
 
 #[test]

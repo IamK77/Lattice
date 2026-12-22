@@ -27,6 +27,9 @@ release. Published artifacts and their publication dates are recorded in
   paths it does not cover as `unwatched`. Before, the whole watch failed.
 - On macOS, a `Watch` with `recursive: false` on a directory names the directory,
   not the file that was added or removed in it.
+- `Fetch` reaches public addresses only, also after a redirect. For this machine or
+  a private network, Lattice uses `Run`, which asks first. A custom assembly can
+  allow private addresses with `"allowPrivate": true` on its `net-tools` instance.
 
 ### Removed
 
