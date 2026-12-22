@@ -593,7 +593,8 @@ impl Component for ShellTools {
     fn handle(&mut self, port: &str, event: &EventEnvelope, ctx: &mut Ctx) {
         if port != "execute" {
             // Nothing left to do: the waiting commands find both an interrupt
-            // and a request to move in the ledger. The wires say who may ask.
+            // and a request to move in the ledger. In a process of its own the
+            // shell sees no ledger, and the interrupt's wire is what reaches it.
             return;
         }
         let tool = event.payload["tool"].as_str().unwrap_or("");

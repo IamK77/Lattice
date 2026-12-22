@@ -450,6 +450,33 @@ fn the_key_is_never_typed_into_a_panel_or_form() {
     }
 }
 
+/// Answering a card in between shows that the person has moved on from the list.
+#[test]
+fn a_card_after_a_closed_list_ends_the_wait_for_its_key() {
+    let mut screen = Screen::new();
+    let commands = ["one", "two"].map(|name| (name, screen.run(name)));
+    screen.ctrl_b();
+    for (name, started) in &commands {
+        screen.complete(name, started, "ok", json!({"exit_code": 0}));
+    }
+    let request = json!({"call": "ask", "tool": "Run", "arguments": {"command": "ask"}});
+    let held = screen.add(ce::TOOL_EXEC_STARTED, &[], request);
+    let question = json!({
+        "request": held, "held": held, "tool": "Run", "summary": "ask", "grants": [],
+    });
+    screen.add(operation_policy::AUTH_REQUESTED, &[&held], question);
+    assert!(screen.ui.pending_auth().is_some());
+    screen.press(KeyCode::Up, KeyModifiers::NONE);
+    screen.complete("ask", &held, "error", json!("refused"));
+    assert!(screen.ui.pending_auth().is_none());
+    screen.press(KeyCode::Enter, KeyModifiers::NONE);
+    let sent = screen.sent();
+    assert!(
+        sent.iter().any(|e| e.payload["text"] == "half a thought"),
+        "{sent:#?}"
+    );
+}
+
 #[test]
 fn an_authorization_card_keeps_the_keyboard_and_the_hint_goes() {
     let mut screen = Screen::new();

@@ -38,8 +38,10 @@ release. Published artifacts and their publication dates are recorded in
 - `yieldAfterMs` in the configuration of the shell component is accepted and
   ignored. A complete assembly of your own (`LATTICE_ASSEMBLY`) needs the wire
   `ui.answer` to `shell.answer` to move commands to the background; Ctrl+B says
-  so when it is missing. Export the assembly again, or add the wire together with
-  `ui.interrupt` to `shell.control`.
+  so when it is missing. A shell that such an assembly runs in a process of its
+  own also needs the wire `ui.interrupt` to `shell.control` and today's component
+  declaration; without them an interrupt does not stop its commands. Exporting
+  the assembly again gives you both wires.
 - Stopping `lattice serve` cancels the turns that are running instead of waiting
   for them to end.
 - `Watch` keeps going when it cannot read part of a directory tree and lists the

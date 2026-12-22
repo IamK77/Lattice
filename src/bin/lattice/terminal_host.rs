@@ -1413,6 +1413,7 @@ fn on_key(
     if ui.pending_auth().is_some() {
         // Authorization owns the keyboard, including modified edit/submit keys.
         // Details scroll inside the transient panel, not in the transcript.
+        ui.domain.commands.forget_closed_list();
         if permission_actions::is_shortcut(key) {
             ack(ui, permission_actions::toggle_permission(session));
             return false;

@@ -78,6 +78,12 @@ impl RunningCommands {
         }
     }
 
+    /// Something else took the keyboard, so no key is on its way to the list
+    /// that closed.
+    pub fn forget_closed_list(&mut self) {
+        self.closed = None;
+    }
+
     /// What to tell the person about a move they asked for, once.
     pub fn take_note(&mut self) -> Option<String> {
         self.note.take()
