@@ -1,9 +1,9 @@
 //! A setup-owned alternate screen, separate from the main TUI's lifetime.
 use ratatui::crossterm::{
-    cursor::{MoveTo, Show},
-    event::DisableBracketedPaste,
-    execute,
-    style::ResetColor,
+    cursor::{Hide, MoveTo, Show},
+    event::{DisableBracketedPaste, EnableBracketedPaste},
+    execute, queue,
+    style::{Color, Print, ResetColor, SetForegroundColor},
     terminal::{self, Clear, ClearType, EnterAlternateScreen, LeaveAlternateScreen},
 };
 use std::io::{self, Write};
@@ -55,6 +55,15 @@ impl Screen {
     pub fn draw(&mut self, lines: &[String]) -> io::Result<()> {
         draw_to(&mut io::stderr().lock(), lines)
     }
+    pub fn paint(
+        &mut self,
+        page: &[String],
+        prompt: &[Row],
+        caret: (usize, usize),
+    ) -> io::Result<()> {
+        let height = self.size()?.1;
+        paint(&mut io::stderr().lock(), page, prompt, caret, height)
+    }
     pub fn busy(&mut self, lines: &[String]) -> io::Result<()> {
         // Inquire restores cooked mode after each answer. Keep Ctrl+C as input
         // while an audited synchronous request is in flight, rather than letting
@@ -67,6 +76,65 @@ impl Drop for Screen {
     fn drop(&mut self) {
         let _ = self.close();
     }
+}
+
+/// Single keys and whole pastes, until this is dropped. Then the terminal is
+/// again as it was, also after an error.
+pub(super) struct Typing {
+    was_raw: bool,
+}
+impl Typing {
+    pub fn start() -> io::Result<Self> {
+        let typing = Self {
+            was_raw: terminal::is_raw_mode_enabled()?,
+        };
+        terminal::enable_raw_mode()?;
+        execute!(io::stderr(), EnableBracketedPaste)?;
+        Ok(typing)
+    }
+}
+impl Drop for Typing {
+    fn drop(&mut self) {
+        let _ = execute!(io::stderr(), DisableBracketedPaste, ResetColor, Show);
+        if !self.was_raw {
+            let _ = terminal::disable_raw_mode();
+        }
+    }
+}
+
+/// A row of a prompt, in runs of one color.
+pub(super) type Row = Vec<(Color, String)>;
+/// Draw a page and the prompt below it over what is on the screen. When both
+/// do not fit, the top of the page goes, as if it had scrolled.
+pub(super) fn paint(
+    out: &mut impl Write,
+    page: &[String],
+    prompt: &[Row],
+    caret: (usize, usize),
+    height: usize,
+) -> io::Result<()> {
+    let at = |n: usize| u16::try_from(n).unwrap_or(u16::MAX);
+    let hidden = (page.len() + prompt.len()).saturating_sub(height);
+    let text = page.iter().map(|line| vec![(Color::Reset, line.clone())]);
+    let rows = text.chain(prompt.iter().cloned());
+    queue!(out, Hide)?;
+    for (y, row) in rows.skip(hidden).enumerate() {
+        queue!(out, MoveTo(0, at(y)))?;
+        for (color, text) in row {
+            queue!(out, SetForegroundColor(color), Print(text))?;
+        }
+        queue!(out, ResetColor, Clear(ClearType::UntilNewLine))?;
+    }
+    queue!(
+        out,
+        Clear(ClearType::FromCursorDown),
+        MoveTo(
+            at(caret.1),
+            at((page.len() + caret.0).saturating_sub(hidden))
+        ),
+        Show
+    )?;
+    out.flush()
 }
 
 pub(super) fn draw_to(out: &mut impl Write, lines: &[String]) -> io::Result<()> {
@@ -100,6 +168,8 @@ pub(super) fn clip(text: &str, width: usize) -> String {
     }
     result
 }
+/// Punctuation that belongs to the character before it.
+const NOT_FIRST: &str = "，。、；：？！）》」』”";
 /// Wrap by display width between words, leaving the terminal's last column
 /// unused so rendering never relies on delayed automatic line wrapping.
 /// `lattice::wrap` breaks at spaces only, which leaves rows of Chinese with a
@@ -117,15 +187,15 @@ pub(super) fn wrap(text: &str, columns: usize) -> Vec<String> {
         for grapheme in paragraph.graphemes(true) {
             let size = grapheme.width();
             let space = grapheme == " ";
-            if !space && (open || size > 1) {
+            if !space && (open || size > 1) && !NOT_FIRST.contains(grapheme) {
                 word = line.len();
             }
             open = space || size > 1;
-            if used + size > width && !line.is_empty() {
-                // The break takes the place of a space that does not fit.
-                if space {
-                    continue;
-                }
+            // The break takes the place of a space that does not fit.
+            if space && used + size > width {
+                continue;
+            }
+            while used + size > width && !line.is_empty() {
                 // Without a place to break, the word is longer than the line.
                 let rest = line.split_off(if word > 0 { word } else { line.len() });
                 lines.push(std::mem::replace(&mut line, rest));
@@ -173,6 +243,7 @@ mod tests {
         // A space that no longer fits is the break itself.
         assert_eq!(trimmed("four four four", 10), ["four four", "four"]);
         assert_eq!(trimmed("模型配置已保存", 8), ["模型配", "置已保", "存"]);
+        assert_eq!(trimmed("模型配。置已", 8), ["模型", "配。置", "已"]);
         // Chinese fills the row after an English word; the next one stays whole.
         assert_eq!(
             trimmed("Lattice 需要 Responses 接口。", 18),
@@ -185,6 +256,32 @@ mod tests {
     }
 
     #[test]
+    fn a_prompt_that_grows_keeps_its_own_rows_and_the_caret_on_the_screen() {
+        let page: Vec<String> = ["title", "", "text"].map(str::to_owned).to_vec();
+        let prompt: Vec<Row> = ["# error", "? question", "[keys]"]
+            .map(|row| vec![(Color::Cyan, row.to_owned())])
+            .to_vec();
+        let shown = |height: u16| {
+            let mut out = Vec::new();
+            paint(&mut out, &page, &prompt, (1, 3), usize::from(height)).unwrap();
+            let size = |n| std::num::NonZeroU16::new(n).unwrap();
+            let mut screen = vt100::Parser::new(size(height), size(20), 0);
+            screen.process(b"left over\r\nleft over\r\n\r\n\r\n\r\n\r\nleft over");
+            screen.process(&out);
+            let screen = screen.screen();
+            assert!(!screen.hide_cursor());
+            (screen.contents(), screen.cursor_position())
+        };
+        let all = "title\n\ntext\n# error\n? question\n[keys]";
+        assert_eq!(shown(8), (all.into(), (4, 3)));
+        assert_eq!(shown(6), (all.into(), (4, 3)));
+        assert_eq!(
+            shown(4),
+            ("text\n# error\n? question\n[keys]".into(), (2, 3))
+        );
+    }
+
+    #[test]
     fn a_word_longer_than_the_line_is_split_on_lines_of_its_own() {
         let url = format!("https://example.invalid/{}", "x".repeat(40));
         let lines = wrap(&format!("Endpoint: {url} is used"), 31);
@@ -192,5 +289,6 @@ mod tests {
         assert_eq!(lines[1..4].concat(), format!("{url} is used"));
         assert!(lines.iter().all(|line| line.width() <= 30));
         assert_eq!(wrap("中文", 1), ["中", "文"]);
+        assert_eq!(wrap("中文。", 4), ["中", "文", "。"]);
     }
 }

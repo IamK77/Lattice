@@ -18,6 +18,8 @@ mod finish;
 mod i18n;
 #[path = "setup/input.rs"]
 mod input;
+#[path = "setup/line.rs"]
+mod line;
 #[path = "setup/probe.rs"]
 mod probe;
 #[path = "setup/prompts.rs"]

@@ -1,14 +1,14 @@
-//! Inquire owns each widget; Screen owns the bounded setup-only display lifetime.
+//! Inquire owns the menus and `line` the prompts that take text; Screen owns the
+//! bounded setup-only display lifetime.
 use super::{
     i18n::{self, Id as M, Language},
     input::Field,
+    line::{Line, Press},
     screen::{self, Screen},
     Error, Questions, Result,
 };
-use inquire::{
-    error::InquireError, validator::Validation, Confirm, MultiSelect, Password,
-    PasswordDisplayMode, Select, Text,
-};
+use inquire::{error::InquireError, Confirm, MultiSelect, Select};
+use ratatui::crossterm::event::{self, Event};
 
 pub struct Terminal {
     language: Language,
@@ -55,11 +55,30 @@ impl Terminal {
         lines.push(String::new());
         lines
     }
+    fn body(&self) -> Vec<String> {
+        [&self.context[..], &self.notes].concat()
+    }
     fn start_prompt(&mut self, message: &str, count: usize, help: &str) -> Result<usize> {
-        let mut body = self.context.clone();
-        body.extend(self.notes.iter().cloned());
+        let body = self.body();
         let result = self.draw_prompt(&body, message, count, help);
         finish_display(&mut self.notes, result)
+    }
+    fn compose(
+        &self,
+        body: &[String],
+        message: &str,
+        count: usize,
+        help: &str,
+        (width, height): (usize, usize),
+    ) -> Page {
+        layout(
+            self.header(width),
+            &screen::wrap(&body.join("\n"), width),
+            &screen::wrap(&self.label(M::DetailsShown), width),
+            rows(message, width) + rows(help, width),
+            count,
+            height,
+        )
     }
     fn draw_prompt(
         &mut self,
@@ -72,15 +91,8 @@ impl Terminal {
         loop {
             // A detail page may have outlived a window resize. Recompute the
             // outer page too instead of restoring its previous dimensions.
-            let (width, height) = self.dimensions()?;
-            let page = layout(
-                self.header(width),
-                &screen::wrap(&body.join("\n"), width),
-                &screen::wrap(&self.label(M::DetailsShown), width),
-                rows(message, width) + rows(help, width),
-                count,
-                height,
-            );
+            let size = self.dimensions()?;
+            let page = self.compose(body, message, count, help, size);
             if !page.complete && !explained {
                 // Never silently drop long safety explanations or errors.
                 self.show_details(M::PageDetails, body)?;
@@ -89,6 +101,56 @@ impl Terminal {
             }
             self.screen.draw(&page.lines).map_err(io_error)?;
             return Ok(page.options);
+        }
+    }
+    /// Read a line until `field` accepts it.
+    fn ask(
+        &mut self,
+        message: &str,
+        help: M,
+        field: Option<Field>,
+        mut line: Line,
+    ) -> Result<String> {
+        let help = self.label(help);
+        let body = self.body();
+        self.start_prompt(message, line.options(), &help)?;
+        let _typing = screen::Typing::start().map_err(io_error)?;
+        let mut accepted = None;
+        loop {
+            let size = self.screen.size().map_err(io_error)?;
+            let page = self.compose(&body, message, line.options(), &help, size);
+            let (prompt, caret) = line.rows(message, &help, size.0, page.options);
+            self.screen
+                .paint(&page.lines, &prompt, caret)
+                .map_err(io_error)?;
+            if let Some(answer) = accepted {
+                return Ok(answer);
+            }
+            let key = match event::read().map_err(io_error)? {
+                Event::Key(key) => key,
+                Event::Paste(text) => {
+                    line.paste(&text);
+                    continue;
+                }
+                _ => continue,
+            };
+            match line.press(key, page.options) {
+                Press::Stay => {}
+                Press::Back => return Err(Error::Back),
+                Press::Cancel => return Err(Error::Cancelled),
+                Press::Submit => {
+                    let answer = line.answer();
+                    match field.as_ref().map_or(Ok(()), |f| f.validate(&answer)) {
+                        Ok(()) => {
+                            if let Some(field) = &field {
+                                line.accept(&field.answer(&answer));
+                            }
+                            accepted = Some(answer);
+                        }
+                        Err(id) => line.refuse(self.label(id)),
+                    }
+                }
+            }
         }
     }
     fn show_details(&mut self, title: M, body: &[String]) -> Result<()> {
@@ -230,8 +292,8 @@ fn score(query: &str, choice: &Choice, _display: &str, _index: usize) -> Option<
 }
 fn fitting_suggestions(values: &[String], columns: usize) -> (Vec<String>, bool) {
     use unicode_width::UnicodeWidthStr;
-    // Inquire commits a displayed Text suggestion verbatim. Unlike indexed
-    // menu choices, truncating these strings would change the actual model ID.
+    // A suggestion is committed as displayed. Unlike indexed menu choices,
+    // truncating these strings would change the actual model ID.
     let fitting: Vec<_> = values
         .iter()
         .filter(|s| s.width() <= columns.saturating_sub(10))
@@ -248,12 +310,6 @@ fn error(error: InquireError) -> Error {
         InquireError::OperationCanceled => Error::Back,
         InquireError::OperationInterrupted => Error::Cancelled,
         other => Error::Failed(format!("terminal prompt failed: {other}")),
-    }
-}
-fn validation(field: &Field, language: Language, text: &str) -> Validation {
-    match field.validate(text) {
-        Ok(()) => Validation::Valid,
-        Err(id) => Validation::Invalid(i18n::text(language, id, &[]).into()),
     }
 }
 impl Questions for Terminal {
@@ -323,15 +379,7 @@ impl Questions for Terminal {
         )
     }
     fn text(&mut self, message: &str, default: &str) -> Result<String> {
-        let help = self.label(M::InputHelp);
-        self.start_prompt(message, 0, &help)?;
-        let width = self.dimensions()?.0;
-        Text::new(&question(message, width))
-            .with_initial_value(default)
-            .with_help_message(&hints(&help, width))
-            .with_render_config(self.render_config())
-            .prompt()
-            .map_err(error)
+        self.ask(message, M::InputHelp, None, Line::text(default, vec![]))
     }
     fn input(
         &mut self,
@@ -340,52 +388,20 @@ impl Questions for Terminal {
         field: Field,
         suggestions: &[String],
     ) -> Result<String> {
-        let language = self.language;
-        let check = field.clone();
         let (suggestions, omitted) = fitting_suggestions(suggestions, self.dimensions()?.0);
         if omitted {
             self.say(M::LongSuggestions, &[]);
         }
-        let help = self.label(if matches!(field, Field::Tokens | Field::OutputTokens(_)) {
+        let help = if matches!(field, Field::Tokens | Field::OutputTokens(_)) {
             M::TokenHelp
         } else {
             M::InputHelp
-        });
-        let page_size = self.start_prompt(message, suggestions.len(), &help)?;
-        let formatter = |value: &str| field.answer(value);
-        let width = self.dimensions()?.0;
-        Text::new(&question(message, width))
-            .with_initial_value(default)
-            .with_help_message(&hints(&help, width))
-            .with_page_size(page_size)
-            .with_validator(move |value: &str| Ok(validation(&check, language, value)))
-            .with_autocomplete(move |query: &str| {
-                let query = query.to_ascii_lowercase();
-                Ok(suggestions
-                    .iter()
-                    .filter(|s| s.to_ascii_lowercase().contains(&query))
-                    .cloned()
-                    .collect())
-            })
-            .with_formatter(&formatter)
-            .with_render_config(self.render_config())
-            .prompt()
+        };
+        self.ask(message, help, Some(field), Line::text(default, suggestions))
             .map(|s| s.trim().to_owned())
-            .map_err(error)
     }
     fn secret(&mut self, message: &str) -> Result<String> {
-        let language = self.language;
-        let help = self.label(M::SecretHelp);
-        self.start_prompt(message, 0, &help)?;
-        let width = self.dimensions()?.0;
-        Password::new(&question(message, width))
-            .with_display_mode(PasswordDisplayMode::Masked)
-            .without_confirmation()
-            .with_help_message(&hints(&help, width))
-            .with_validator(move |value: &str| Ok(validation(&Field::Key, language, value)))
-            .with_render_config(self.render_config())
-            .prompt()
-            .map_err(error)
+        self.ask(message, M::SecretHelp, Some(Field::Key), Line::secret())
     }
     fn confirm(&mut self, message: &str, default: bool) -> Result<bool> {
         let help = self.label(M::ConfirmHelp);

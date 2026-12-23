@@ -40,6 +40,7 @@ release. Published artifacts and their publication dates are recorded in
 - In a narrow terminal, a notice goes on in the next row instead of losing its end, and the bottom line names fewer keys instead of cutting one in half; `Enter` and `Esc` stay. Text that is still cut ends with `…`. The table in the context panel fits 60 columns.
 - `Esc` closes the list of commands and keeps what you typed. Before, the bottom line offered it and nothing happened.
 - First-time setup no longer cuts words in two at the end of a line, and shows the extra page `Page details` only when the text does not fit. Before, the page came up in a window of 60 columns and 24 rows although everything fit.
+- Ctrl+U clears an address, a key or any other text you enter in first-time setup. Before, it typed the letter `u`.
 
 ## [0.3.0]
 
