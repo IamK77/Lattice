@@ -110,6 +110,15 @@ pub fn messages_request(
     None
 }
 
+/// Whether a conversation in the Messages format gets cache markers. Services
+/// that cache by themselves ignore them. For Gemini, OpenRouter makes an entry
+/// at the last marker, which costs more than the input itself, and does not say
+/// that a longer conversation can read the entry of a shorter one:
+/// <https://openrouter.ai/docs/guides/best-practices/prompt-caching>.
+pub fn caches_conversation(base: &str, model: &str) -> bool {
+    host(base).as_deref() != Some("openrouter.ai") || !model.starts_with("google/")
+}
+
 pub fn compatible_responses(base: &str) -> bool {
     let host = host(base).unwrap_or_default();
     qwen_host(&host)
@@ -309,6 +318,22 @@ mod tests {
         let mut body = json!({"thinking":{"type":"disabled"}});
         assert!(messages_request("https://api.anthropic.com", &mut body, &[], false).is_none());
         assert_eq!(body["thinking"]["type"], "disabled");
+    }
+
+    #[test]
+    fn only_gemini_behind_openrouter_keeps_its_conversation_unmarked() {
+        for (base, model, marked) in [
+            ("https://api.anthropic.com", "claude-sonnet-5", true),
+            (
+                "https://openrouter.ai/api",
+                "anthropic/claude-sonnet-5",
+                true,
+            ),
+            ("https://openrouter.ai/api", "google/gemini-3-pro", false),
+            ("https://gateway.example", "google/gemini-3-pro", true),
+        ] {
+            assert_eq!(caches_conversation(base, model), marked, "{base} {model}");
+        }
     }
 
     #[test]
