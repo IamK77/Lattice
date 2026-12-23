@@ -25,6 +25,10 @@ pub const OUTPUT_REPLY: &str = "core.output.reply";
 pub const TURN_STARTED: &str = "core.control.turn_started";
 pub const TURN_COMPLETED: &str = "core.control.turn_completed";
 pub const COMPONENT_CRASHED: &str = "core.control.component_crashed";
+/// A component ran past the time it declared for one delivery, which is its
+/// cause, and was told to stop. Not an outcome: what the component still
+/// answers is, or else the interruption that follows.
+pub const DEADLINE_EXCEEDED: &str = "core.control.deadline_exceeded";
 /// The first event of every stream: what this conversation is, recorded so
 /// that reading it does not have to start by inferring it.
 ///
@@ -142,6 +146,11 @@ pub fn core_event_decls() -> Vec<EventTypeDecl> {
             COMPONENT_CRASHED,
             include_str!("../../../../schemas/payloads/component_crashed.json"),
             "A component crashed (recorded by the kernel on its behalf)",
+        ),
+        schema(
+            DEADLINE_EXCEEDED,
+            include_str!("../../../../schemas/payloads/deadline_exceeded.json"),
+            "A component ran past its deadline and was told to stop",
         ),
         EventTypeDecl::decision(
             COMPONENT_INSTALLED,

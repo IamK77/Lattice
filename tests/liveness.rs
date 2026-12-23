@@ -164,11 +164,11 @@ fn deadline_cancels_a_cooperative_worker_without_any_human() {
     let types: Vec<&str> = events.iter().map(|e| e.event_type.as_str()).collect();
     assert_eq!(
         types,
-        vec![ce::TURN_STARTED, ce::INTERRUPTED, ce::TURN_COMPLETED]
+        vec![ce::TURN_STARTED, ce::DEADLINE_EXCEEDED, ce::TURN_COMPLETED]
     );
-    // The deadline interrupt is kernel-recorded, causally tied to the work
+    // The deadline is kernel-recorded, causally tied to the work
     assert_eq!(events[1].source, KERNEL_SOURCE);
-    assert_eq!(events[1].payload["by"], "deadline");
+    assert_eq!(events[1].payload["component"], "worker");
     assert_eq!(events[1].causes, vec![events[0].id.clone()]);
     // The worker wound down cooperatively and saw itself in the log
     assert_eq!(events[2].payload["cancelled"], true);
@@ -203,7 +203,11 @@ fn unresponsive_worker_is_declared_crashed_after_grace() {
     let types: Vec<&str> = events.iter().map(|e| e.event_type.as_str()).collect();
     assert_eq!(
         types,
-        vec![ce::TURN_STARTED, ce::INTERRUPTED, ce::COMPONENT_CRASHED]
+        vec![
+            ce::TURN_STARTED,
+            ce::DEADLINE_EXCEEDED,
+            ce::COMPONENT_CRASHED
+        ]
     );
     assert_eq!(events[2].payload["component"], "worker");
     assert!(events[2].payload["detail"]

@@ -12,6 +12,17 @@ release. Published artifacts and their publication dates are recorded in
 - Long conversations through the Anthropic format cost less. The whole conversation goes into the prompt cache now, not only the system prompt and the tools. By Anthropic's published prices, 170K tokens of earlier conversation cost about $0.03 in a request to Claude Sonnet 5 instead of $0.34. What is new in a request costs a quarter more than before. So does the whole conversation when more than 5 minutes have passed since the last request began, because the cache has expired by then. Services that cache by themselves, such as DeepSeek, charge as before.
 - Through the Anthropic format, a new skill or tool that changes the system prompt or the tool list is taken up by the first request that comes more than 5 minutes after the last one, because the whole conversation is paid for again then. With `deepseek-v4-flash` it was taken up at once before.
 
+### Changed in the Rust API
+
+- `core.control.deadline_exceeded` (`core_events::DEADLINE_EXCEEDED`) is a new event: a component ran past its `handleTimeoutMs` and was told to stop. It does not end the call. The kernel records a `core.control.interrupted` event with `by: "deadline"` only if the component does not answer within the grace period. Lattice 0.3.0 opens ledgers with the new event.
+- A model that runs out of time and stops still ends its turn with `TurnOutcome::Unanswered`, but the event that caused the turn's end can be a different one. If the adapter says within the grace period how far it got, it is that answer, a `core.model.call_completed` with the status `cancelled`, and no longer a `core.control.interrupted` whose `reason` you can show. In that case take the reason from the `core.control.deadline_exceeded` event with the same request among its `causes`; it has the `component` and its `timeoutMs`. For every other `Unanswered`, the interruption and its `reason` are there as before. An answer that is complete after all, within the grace period, counts as one.
+
+### Fixed
+
+- A tool call could stay open for good, and the turn with it, when the component that had taken it to answer later crashed or was removed. The call now ends as interrupted, and the agent goes on. This also goes for calls that a permission check was still holding, and for requests that nobody but an observer receives. A component that takes requests has to declare an output for the result, or for passing the request on, as the built-in ones do; otherwise it counts as an observer.
+- Lattice notices at once when a component in its own process ends while it is idle. Before, it noticed only at the next request to that component.
+- A tool or model call that runs out of time gets one ending instead of two. Lattice tells it to stop and waits up to five seconds for what it managed to do; before, it recorded an interruption at once, and the answer came on top. The agent is told that the time limit was the reason, also by `Browser` and `Desktop`, and the terminal still says `Timed out`.
+
 ## [0.3.0]
 
 ### Added

@@ -9,7 +9,7 @@ impl Component for Idle {
 
 // Keep the real dispatcher and mailbox, but acknowledge deliveries explicitly.
 // No worker scheduling or elapsed wall time determines the queue's state.
-fn controlled_mailbox(workers: usize) -> (Kernel, mpsc::Receiver<Delivery>) {
+fn controlled_mailbox(workers: usize) -> (Kernel, mpsc::Receiver<Mail>) {
     let manifest = ComponentManifest {
         name: "receiver".into(),
         version: "0.0.0".into(),
@@ -52,11 +52,13 @@ fn controlled_mailbox(workers: usize) -> (Kernel, mpsc::Receiver<Delivery>) {
     )
     .unwrap();
     let (mailbox, receiver) = mpsc::channel();
-    kernel.mailboxes.insert("receiver".into(), mailbox);
+    kernel
+        .mailboxes
+        .insert("receiver".into(), Arc::new(mailbox));
     (kernel, receiver)
 }
 
-fn request(kernel: &mut Kernel, receiver: &mpsc::Receiver<Delivery>, call: &str) -> Delivery {
+fn request(kernel: &mut Kernel, receiver: &mpsc::Receiver<Mail>, call: &str) -> Delivery {
     kernel.dispatch(
         "receiver".into(),
         "out".into(),
@@ -66,7 +68,14 @@ fn request(kernel: &mut Kernel, receiver: &mpsc::Receiver<Delivery>, call: &str)
             json!({"call": call, "tool": "probe", "arguments": {}}),
         ),
     );
-    receiver.try_recv().expect("dispatch delivered the request")
+    delivered(receiver)
+}
+
+fn delivered(receiver: &mpsc::Receiver<Mail>) -> Delivery {
+    match receiver.try_recv() {
+        Ok(Mail::Deliver(delivery)) => *delivery,
+        _ => panic!("nothing was delivered"),
+    }
 }
 
 #[test]
@@ -84,7 +93,7 @@ fn settlement_deadline_starts_on_promotion_not_while_queued() {
             .deadline
             .is_none());
         kernel.settle_chain(&active[0].1.id, "test", "test settlement", json!({}));
-        let (_, ending, token) = receiver.try_recv().expect("settlement was delivered");
+        let (_, ending, token) = delivered(&receiver);
         assert_eq!(ending.event_type, ce::INTERRUPTED);
         assert_eq!(kernel.in_flight, workers + 2);
         assert!(
@@ -159,7 +168,7 @@ fn settlement_in_an_available_worker_slot_has_a_deadline_immediately() {
     let (mut kernel, receiver) = controlled_mailbox(2);
     let (_, call, _) = request(&mut kernel, &receiver, "active");
     kernel.settle_chain(&call.id, "test", "test settlement", json!({}));
-    let (_, ending, _) = receiver.try_recv().expect("settlement was delivered");
+    let (_, ending, _) = delivered(&receiver);
     let delivery = kernel.outstanding["receiver"].back().unwrap();
     assert_eq!(delivery.event_id, ending.id);
     assert!(delivery.deadline.is_some());

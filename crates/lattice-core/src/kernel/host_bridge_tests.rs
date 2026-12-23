@@ -19,6 +19,7 @@ fn seat(entry: &str) -> BridgeSeat {
         ledger_closed: Arc::default(),
         overheard: None,
         history: None,
+        mailbox: Weak::new(),
     }
 }
 

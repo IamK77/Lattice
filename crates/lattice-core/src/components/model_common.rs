@@ -7,6 +7,7 @@ pub(super) use background_refs::BackgroundReferences;
 
 use serde_json::{json, Value};
 
+use crate::contracts::event::EventEnvelope;
 use crate::kernel::log::LogReader;
 use sha2::{Digest, Sha256};
 
@@ -496,6 +497,20 @@ pub fn completion_text(payload: &Value) -> String {
     }
 }
 
+/// What an answer says to the model, as [`completion_text_at`] puts it, and
+/// that it was cut short by its deadline, if it was. That stands on the ledger
+/// before the answer does, so the same answer always reads the same.
+pub fn answer_text(answer: &EventEnvelope, log: &LogReader) -> Result<String, String> {
+    let text = completion_text_at(&answer.payload, &answer.id);
+    let cancelled = answer.payload["status"] == "cancelled";
+    if cancelled && log.ran_out_of_time(answer).map_err(|e| e.to_string())? {
+        return Ok(format!(
+            "[deadline] this call ran past its time limit. {text}"
+        ));
+    }
+    Ok(text)
+}
+
 /// A concise receipt always names the immutable evidence it stands for.
 pub fn completion_text_at(payload: &Value, id: &str) -> String {
     let text = completion_text(payload);
@@ -658,6 +673,39 @@ mod tests {
             assert!(!text.contains("FULL_AUDIT_ONLY"));
         }
         assert_eq!(completed.payload["result"]["preview"], "FULL_AUDIT_ONLY");
+    }
+
+    #[test]
+    fn a_result_cut_short_by_its_deadline_says_so_on_every_wire() {
+        use crate::contracts::core_events::{self as ce, core_event_decls};
+        use crate::kernel::log::EventLog;
+        use crate::EventDraft;
+        for (overdue, ending) in [("shell", true), ("observer", false)] {
+            let mut log = EventLog::in_memory(core_event_decls(), "deadline");
+            let mut add = |kind: &str, causes: &[&str], payload, source: &str| {
+                let draft = EventDraft::new(kind, causes, payload);
+                log.append(draft, source).unwrap()
+            };
+            let calls = json!([{"id": "slow", "tool": "Run", "arguments": {}}]);
+            let asked = json!({"status": "ok", "toolCalls": calls});
+            let asked = add(ce::MODEL_CALL_COMPLETED, &[], asked, "model");
+            let call = json!({"call": "slow", "tool": "Run", "arguments": {}});
+            let started = add(ce::TOOL_EXEC_STARTED, &[&asked.id], call, "loop");
+            let late = json!({"component": overdue});
+            add(ce::DEADLINE_EXCEEDED, &[&started.id], late, "core");
+            let answer = json!({"call": "slow", "status": "cancelled", "result": "half"});
+            let answer = add(ce::TOOL_EXEC_COMPLETED, &[&started.id], answer, "shell");
+            let parts = [json!({"event": asked.id}), json!({"event": answer.id})];
+            for messages in [
+                crate::components::openai_model::materialize(&parts, &log.reader(), None).unwrap(),
+                crate::components::anthropic_model::materialize(&parts, &log.reader(), None)
+                    .unwrap(),
+            ] {
+                let text = serde_json::to_string(&messages).unwrap();
+                assert!(text.contains("half"), "{text}");
+                assert_eq!(text.contains("ran past its time limit"), ending, "{text}");
+            }
+        }
     }
 
     #[test]
