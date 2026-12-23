@@ -2,7 +2,7 @@
 
 use super::thousands;
 use crate::terminal_host::panel_sources::ConfigSources;
-use lattice::view::View;
+use lattice::{models::catalog::api_name, view::View};
 
 pub(crate) fn rows(view: &dyn View, sources: &ConfigSources) -> Vec<(String, String)> {
     let mut rows = Vec::new();
@@ -18,7 +18,7 @@ pub(crate) fn rows(view: &dyn View, sources: &ConfigSources) -> Vec<(String, Str
     if let Some(now) = view.models().current() {
         say("model", now.id.clone(), from_prefs("model"));
         say("model id", now.model.clone(), "models.json");
-        say("dialect", now.dialect.clone(), "models.json");
+        say("API format", api_name(&now.dialect).into(), "models.json");
         say("endpoint", now.endpoint.clone(), "models.json");
         // Only the variable name and presence, never the secret value.
         say("api key", super::key_state(now), "models.json");

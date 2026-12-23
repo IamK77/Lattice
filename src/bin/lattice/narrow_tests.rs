@@ -103,6 +103,41 @@ fn the_keys_that_confirm_and_leave_are_whole_at_every_width() {
     }
 }
 
+#[test]
+fn the_form_for_a_model_says_all_that_is_wrong() {
+    let mut ui = with_models();
+    ui.panel.show(AT_MODELS);
+    ui.controls.open_form();
+    let problem = "a key is missing: enter the key itself, or the name of a variable holding it";
+    ui.controls.form_problem(problem.into());
+    for width in [40, 60, 100] {
+        let rows = snapshot(&ui, width, 30).rows.join(" ");
+        let words: Vec<&str> = rows.split_whitespace().collect();
+        assert!(words.join(" ").contains(problem), "{width}: {rows}");
+    }
+}
+
+#[test]
+fn the_form_says_that_the_other_kind_of_key_empties_the_field() {
+    let mut ui = with_models();
+    ui.panel.show(AT_MODELS);
+    ui.controls.open_form();
+    for _ in 0..4 {
+        press(&mut ui, KeyCode::Tab);
+    }
+    for hint in [
+        "← → name a variable instead, which empties this field",
+        "← → enter the key instead, which empties this field",
+    ] {
+        for width in [40, 60, 100] {
+            let rows = snapshot(&ui, width, 30).rows.join(" ");
+            let words: Vec<&str> = rows.split_whitespace().collect();
+            assert!(words.join(" ").contains(hint), "{width}: {rows}");
+        }
+        press(&mut ui, KeyCode::Right);
+    }
+}
+
 /// Nothing else on the screen names these.
 #[test]
 fn a_usual_narrow_window_names_every_key_of_the_model_list() {

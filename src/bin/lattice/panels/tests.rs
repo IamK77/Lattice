@@ -136,7 +136,7 @@ fn model_form_masks_the_key_and_takes_precedence_over_the_catalog() {
     assert!(!text.contains("never-display-this-key"));
     assert!(!text.contains("catalog-model"));
     assert!(text.contains(&"•".repeat(22)));
-    assert!(text.contains("fill ONE"));
+    assert!(text.contains("name a variable instead"));
 }
 
 #[test]

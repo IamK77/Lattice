@@ -19,6 +19,7 @@ release. Published artifacts and their publication dates are recorded in
 - The panels of the terminal use plainer words: `Nothing running`, `not set`, `model id`, `source`. Work without a short number is named by what it is instead of by an internal key.
 - The card that asks for permission starts with the question, for example `Run this command?`, and with the whole command; the choices come after it. It takes up to half of the window instead of ten rows, and pages when that is not enough. `Allow for this conversation` says next to it what it would allow, such as `git push origin …, with any further arguments`. A component that the model wrote shows its code. Characters that a terminal acts on or does not show are written out. What the choices do has not changed.
 - The bottom line of the terminal explains the keys of the model, component, expert and permission panels, which no longer repeat them. A model without a key says `no key` in its row instead of being marked with a symbol.
+- When you add a model in the model panel (`/model`, then `a`), you choose the API format with ← →. All four are there, Google Interactions too, with the names that first-time setup uses. There is one field for the key; ← → switches between entering the key and naming a variable that holds it, and empties the field. The config and session panels and the model picker say `API format` too, instead of `dialect`.
 
 ### Changed in the Rust API
 
@@ -28,6 +29,7 @@ release. Published artifacts and their publication dates are recorded in
 - `View::tabs` returns a list of `view::Tab` instead of a finished line of text.
 - `view::authorization_request` returns the parts of a permission request, and `view::AuthorizationPrompt` holds them in `asks` instead of a text in `description`. `view::authorization_description` still returns one text, in new words.
 - `View` has a new method with a default, `hints_closed`.
+- `view::ModelForm` has a new field, `names_variable`. It says which of the last two `values` the form offers, the key or the name of a variable; `entry` does not look at it. End the forms you build with `..Default::default()`. The names of the API formats are in `models::catalog::API_FORMATS`, and `models::catalog::api_name` finds one.
 
 ### Fixed
 

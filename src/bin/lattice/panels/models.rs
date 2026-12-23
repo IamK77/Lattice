@@ -2,6 +2,9 @@
 //! module never reads the environment, writes a model or commits a selection.
 
 use super::{key_column, table_row, thousands};
+use crate::terminal_host::model_controls::{FORMAT, KEY, KEY_VARIABLE};
+use crate::terminal_host::text;
+use lattice::models::catalog::api_name;
 use lattice::view::{ModelForm, View};
 
 pub(crate) fn rows(view: &dyn View, width: usize, catalog_path: &str) -> Vec<(String, String)> {
@@ -11,37 +14,54 @@ pub(crate) fn rows(view: &dyn View, width: usize, catalog_path: &str) -> Vec<(St
             String::new(),
             "  a model to add to ~/.lattice/models.json".to_string(),
         )];
+        let not_offered = if form.names_variable {
+            KEY
+        } else {
+            KEY_VARIABLE
+        };
         for (i, (label, hint)) in ModelForm::FIELDS.iter().enumerate() {
+            if i == not_offered {
+                continue;
+            }
             let mark = if i == form.at { "▸" } else { " " };
             let value = &form.values[i];
-            // The direct key must not be readable in a screenshot.
-            let shown = if i == 4 && !value.is_empty() {
-                "•".repeat(value.chars().count().min(24))
-            } else {
-                value.clone()
+            let shown = match i {
+                FORMAT => api_name(value).to_string(),
+                // The direct key must not be readable in a screenshot.
+                KEY => "•".repeat(value.chars().count().min(24)),
+                _ => value.clone(),
             };
-            let trailing = if i == form.at { "_" } else { "" };
+            let trailing = if i == form.at && i != FORMAT { "_" } else { "" };
             let after = if value.is_empty() && i != form.at {
                 format!("  {hint}")
             } else {
                 String::new()
             };
             rows.push((
-                format!("{mark} {label}"),
+                // Room for the longest label, which comes and goes with a switch.
+                format!("{mark} {label:<12}"),
                 format!("  {shown}{trailing}{after}"),
             ));
         }
         rows.push((String::new(), String::new()));
+        // Beside the column of labels, which is as wide as in the rows above.
+        let room = width.saturating_sub(4 + 2 + 16);
+        let whole = |text: &str| {
+            let lines = text::rows(text, room, 6).into_iter();
+            lines.map(|line| (String::new(), format!("  {line}")))
+        };
         if let Some(problem) = &form.problem {
-            rows.push((String::new(), format!("  {problem}")));
+            rows.extend(whole(problem));
             rows.push((String::new(), String::new()));
         }
-        rows.push((
-            String::new(),
-            "  fill ONE of the two key fields — a key written here is a key on \
-                     disk this agent can read; a variable name is not"
-                .to_string(),
-        ));
+        // The other keys are in the status bar.
+        let arrows = match form.at {
+            FORMAT => "← → choose the format",
+            KEY => "← → name a variable instead, which empties this field",
+            KEY_VARIABLE => "← → enter the key instead, which empties this field",
+            _ => return rows,
+        };
+        rows.extend(whole(arrows));
         return rows;
     }
     if models.rows.is_empty() {
@@ -80,7 +100,7 @@ pub(crate) fn rows(view: &dyn View, width: usize, catalog_path: &str) -> Vec<(St
         let cells = &cells[usize::from(widest == 0)..];
         format!("  {}", table_row(cells, room))
     };
-    let mut rows = vec![(String::new(), lay("", "model", "dialect", "endpoint"))];
+    let mut rows = vec![(String::new(), lay("", "model", "API", "endpoint"))];
     for (i, row) in models.rows.iter().enumerate() {
         let mark = if i == sel { "▸" } else { " " };
         rows.push((

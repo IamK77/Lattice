@@ -197,13 +197,17 @@ pub struct ModelRow {
 /// Adding a model to the catalog, one field at a time.
 ///
 /// A form rather than a line to type, for the same reason `/help` is a panel:
-/// this asks for six things, and half of them are things you have to be TOLD
-/// about — that the dialect is a fixed set, that the key can be written here
-/// or named here and that those are different decisions.
+/// half of what it asks for are things you have to be TOLD about — that the API
+/// format is a fixed set, that the key can be written here or named here and
+/// that those are different decisions.
 #[derive(Default, Clone)]
 pub struct ModelForm {
+    /// One for each of [`Self::FIELDS`], spelled as the catalog spells it.
     pub values: [String; 6],
     pub at: usize,
+    /// Whether the key is named rather than written down. The last two fields
+    /// are alternatives: the one that this rules out is not offered.
+    pub names_variable: bool,
     /// What was wrong with the last attempt to save. Kept on the form rather
     /// than flashed away, because the thing it is about is still on screen.
     pub problem: Option<String>,
@@ -213,10 +217,10 @@ impl ModelForm {
     /// Label, and what the field is for. The order is the order it is asked in.
     pub const FIELDS: [(&'static str, &'static str); 6] = [
         ("short name", "what you pick it by"),
-        ("dialect", "openai · anthropic · responses"),
+        ("API format", "how to talk to the endpoint"),
         ("model", "what the endpoint calls it"),
         ("endpoint", "https://…"),
-        ("api key", "the key itself, kept in this file"),
+        ("API key", "the key itself, kept in this file"),
         ("key variable", "the NAME of a variable holding it"),
     ];
 
@@ -228,6 +232,9 @@ impl ModelForm {
     pub fn entry(&self) -> Result<(String, serde_json::Value), String> {
         let [id, adapter, model, base_url, api_key, key_env] =
             self.values.each_ref().map(|value| value.trim());
+        if adapter.is_empty() {
+            return Err("the API format is missing: choose one".into());
+        }
         // As setup does: an adapter appends its path to this.
         let base_url = base_url.trim_end_matches('/');
         let mut spec = serde_json::json!({"adapter": adapter, "model": model});
@@ -1648,8 +1655,7 @@ mod tests {
     fn form(values: [&str; 6]) -> ModelForm {
         ModelForm {
             values: values.map(str::to_string),
-            at: 0,
-            problem: None,
+            ..Default::default()
         }
     }
 

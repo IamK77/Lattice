@@ -1,6 +1,6 @@
 //! Static help and the current session's identifying facts.
 use crate::terminal_host::slash_catalog::SLASH;
-use lattice::view::View;
+use lattice::{models::catalog::api_name, view::View};
 
 pub(crate) fn commands() -> Vec<(String, String)> {
     SLASH
@@ -41,7 +41,7 @@ pub(crate) fn session(view: &dyn View) -> Vec<(String, String)> {
     if let Some(now) = view.models().current() {
         rows.push(("model".to_string(), now.model.clone()));
         rows.push(("endpoint".to_string(), now.endpoint.clone()));
-        rows.push(("dialect".to_string(), now.dialect.clone()));
+        rows.push(("API format".to_string(), api_name(&now.dialect).to_string()));
         rows.push((
             "reads images".to_string(),
             if now.accepts_images { "yes" } else { "no" }.to_string(),

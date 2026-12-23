@@ -2,7 +2,7 @@
 use lattice::{
     models::{
         self,
-        catalog::{self, Snapshot},
+        catalog::{self, api_name, Snapshot},
         Entry,
     },
     preset::PresetConfig,
@@ -120,15 +120,6 @@ fn choose(ui: &mut impl Questions, message: M, options: &[M]) -> Result<usize> {
         &ui.label(message),
         &options.iter().map(|id| ui.label(*id)).collect::<Vec<_>>(),
     )
-}
-fn api_name(adapter: &str) -> &str {
-    match adapter {
-        "openai" => "OpenAI Chat Completions",
-        "responses" => "OpenAI Responses",
-        "interactions" => "Google Interactions",
-        "anthropic" => "Anthropic Messages",
-        other => other,
-    }
 }
 fn connection_context(spec: &Value) -> Vec<String> {
     match (spec["adapter"].as_str(), spec["baseUrl"].as_str()) {
