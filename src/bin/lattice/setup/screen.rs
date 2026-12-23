@@ -100,8 +100,10 @@ pub(super) fn clip(text: &str, width: usize) -> String {
     }
     result
 }
-/// Wrap by display width and grapheme boundaries, leaving the terminal's last
-/// column unused so rendering never relies on delayed automatic line wrapping.
+/// Wrap by display width between words, leaving the terminal's last column
+/// unused so rendering never relies on delayed automatic line wrapping.
+/// `lattice::wrap` breaks at spaces only, which leaves rows of Chinese with a
+/// few English words half empty.
 pub(super) fn wrap(text: &str, columns: usize) -> Vec<String> {
     let width = columns.saturating_sub(1).max(1);
     let safe = safe(text);
@@ -109,11 +111,26 @@ pub(super) fn wrap(text: &str, columns: usize) -> Vec<String> {
     for paragraph in safe.split('\n') {
         let mut line = String::new();
         let mut used = 0;
+        // Where the line can break: after a space, and around a wide character.
+        let mut word = 0;
+        let mut open = false;
         for grapheme in paragraph.graphemes(true) {
             let size = grapheme.width();
+            let space = grapheme == " ";
+            if !space && (open || size > 1) {
+                word = line.len();
+            }
+            open = space || size > 1;
             if used + size > width && !line.is_empty() {
-                lines.push(std::mem::take(&mut line));
-                used = 0;
+                // The break takes the place of a space that does not fit.
+                if space {
+                    continue;
+                }
+                // Without a place to break, the word is longer than the line.
+                let rest = line.split_off(if word > 0 { word } else { line.len() });
+                lines.push(std::mem::replace(&mut line, rest));
+                used = line.width();
+                word = 0;
             }
             line.push_str(grapheme);
             used += size;
@@ -121,6 +138,11 @@ pub(super) fn wrap(text: &str, columns: usize) -> Vec<String> {
         lines.push(line);
     }
     lines
+}
+/// Text for inquire, which wraps too, but in the middle of a word. Four columns
+/// are for what it puts around the text.
+pub(super) fn hang(text: &str, columns: usize, indent: &str) -> String {
+    wrap(text, columns.saturating_sub(4)).join(&format!("\n{indent}"))
 }
 
 #[cfg(test)]
@@ -134,5 +156,41 @@ mod tests {
         assert!(!lines.join("").contains('\u{1b}'));
         assert_eq!(lines.join(""), safe(input).replace('\n', ""));
         assert!(lines.iter().any(|line| line.contains("e\u{301}")));
+    }
+
+    #[test]
+    fn lines_break_between_words_and_between_chinese_characters() {
+        let trimmed = |text, columns| -> Vec<String> {
+            wrap(text, columns)
+                .iter()
+                .map(|line| line.trim_end().into())
+                .collect()
+        };
+        assert_eq!(
+            trimmed("Regions can require different keys.", 21),
+            ["Regions can require", "different keys."]
+        );
+        // A space that no longer fits is the break itself.
+        assert_eq!(trimmed("four four four", 10), ["four four", "four"]);
+        assert_eq!(trimmed("模型配置已保存", 8), ["模型配", "置已保", "存"]);
+        // Chinese fills the row after an English word; the next one stays whole.
+        assert_eq!(
+            trimmed("Lattice 需要 Responses 接口。", 18),
+            ["Lattice 需要", "Responses 接口。"]
+        );
+        assert_eq!(
+            trimmed("Lattice 配置向导需要至少四十列", 18),
+            ["Lattice 配置向导", "需要至少四十列"]
+        );
+    }
+
+    #[test]
+    fn a_word_longer_than_the_line_is_split_on_lines_of_its_own() {
+        let url = format!("https://example.invalid/{}", "x".repeat(40));
+        let lines = wrap(&format!("Endpoint: {url} is used"), 31);
+        assert_eq!(lines[0], "Endpoint: ");
+        assert_eq!(lines[1..4].concat(), format!("{url} is used"));
+        assert!(lines.iter().all(|line| line.width() <= 30));
+        assert_eq!(wrap("中文", 1), ["中", "文"]);
     }
 }

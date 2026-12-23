@@ -13,6 +13,8 @@ use std::{
 
 #[path = "first_run_setup/diagnostics.rs"]
 mod diagnostics;
+#[path = "first_run_setup/narrow.rs"]
+mod narrow;
 
 struct Terminal {
     child: Child,
