@@ -80,6 +80,8 @@ fn a_mistake_turns_off_one_server_and_says_what_is_wrong() {
         "http": {"type": "http", "url": "https://example.com"},
         "url": {"url": "https://example.com"},
         "sse": {"type": "sse", "url": "https://example.com"},
+        "both": {"url": "https://example.com", "type": "http", "command": "x"},
+        "open": {"url": "http://example.com"},
         "same": {"command": "x"},
         "SAME": {"command": "x"},
         "a__b": {"command": "x"},
@@ -96,8 +98,10 @@ fn a_mistake_turns_off_one_server_and_says_what_is_wrong() {
         ("default", "`${B:-c}`"),
         ("missing", "LATTICE_TEST_NOT_SET is not set"),
         ("key", "a key that Lattice itself uses"),
-        ("http", "over HTTP yet"),
-        ("url", "over HTTP yet"),
+        ("http", "lattice mcp check http"),
+        ("url", "lattice mcp check url"),
+        ("both", "`command`"),
+        ("open", "https://"),
         ("sse", "deprecated"),
         ("same", "letter case"),
         ("SAME", "letter case"),
@@ -107,7 +111,7 @@ fn a_mistake_turns_off_one_server_and_says_what_is_wrong() {
     ] {
         assert!(states[name].contains(says), "{name}: {}", states[name]);
     }
-    assert_eq!(states.len(), 16);
+    assert_eq!(states.len(), 18);
 }
 
 #[test]
@@ -171,7 +175,7 @@ fn a_file_that_cannot_be_read_is_an_error_and_stays_as_it_is() {
     let home = Home::new();
     let files = home.files();
     let entry = json!({"command": "x"});
-    let launch = Server::read(&entry).unwrap().launch;
+    let reach = Server::read(&entry).unwrap().reach;
     add(&files, "a", &entry, &confirmed("a", &["x"])).unwrap();
     for path in [files.servers(), files.record()] {
         let good = std::fs::read(&path).unwrap();
@@ -192,7 +196,7 @@ fn a_file_that_cannot_be_read_is_an_error_and_stays_as_it_is() {
                 "{bad}"
             );
             assert!(
-                confirm(&files, "a", &launch, &confirmed("a", &[])).is_err(),
+                confirm(&files, "a", &reach, &confirmed("a", &[])).is_err(),
                 "{bad}"
             );
             assert!(remove(&files, "a").is_err(), "{bad}");
@@ -305,8 +309,15 @@ fn a_launch_is_filled_with_variables_and_nothing_else_is_passed_on() {
         ]),
         cwd: None,
     };
-    let filled = launch.fill(&home.files(), "s").unwrap();
-    let command = &filled.command;
+    let fill = |launch: &Launch| Reach::from(launch.clone()).fill(&home.files(), "s");
+    let (endpoint, secrets) = fill(&launch).unwrap();
+    let Endpoint::Process {
+        command,
+        environment,
+    } = endpoint
+    else {
+        panic!("a program");
+    };
     let person = std::env::var("HOME").unwrap();
     assert_eq!(command.get_program(), "xbin");
     let args: Vec<_> = command.get_args().collect();
@@ -316,9 +327,10 @@ fn a_launch_is_filled_with_variables_and_nothing_else_is_passed_on() {
     assert_eq!(command.get_current_dir(), Some(own.as_path()));
     assert!(own.is_dir());
     // What every server gets is no secret, and a path in it is worth reading
-    assert_eq!(filled.secrets, ["s3cret value", "x"]);
+    let told = format!("s3cret value in {person}");
+    assert_eq!(secrets.cover(&told), format!("[redacted] in {person}"));
 
-    let environment: BTreeMap<_, _> = filled.environment.into_iter().collect();
+    let environment: BTreeMap<_, _> = environment.into_iter().collect();
     let names: Vec<_> = environment.keys().map(String::as_str).collect();
     assert_eq!(names, ["HOME", "PATH", "TERM", "TOKEN"]);
     assert_eq!(environment["TOKEN"], "s3cret value");
@@ -349,7 +361,7 @@ fn a_launch_is_filled_with_variables_and_nothing_else_is_passed_on() {
                 ..launch.clone()
             },
         ] {
-            let error = launch.fill(&home.files(), "s").err().unwrap();
+            let error = fill(&launch).err().unwrap();
             assert!(error.contains(says), "{text}: {error}");
             assert!(
                 !error.contains("key\"") && !error.contains("s3cret"),
@@ -357,6 +369,105 @@ fn a_launch_is_filled_with_variables_and_nothing_else_is_passed_on() {
             );
         }
     }
+}
+
+#[test]
+fn an_address_is_one_that_nobody_can_listen_to_and_the_headers_are_filled() {
+    if ran_in_own_home() {
+        return;
+    }
+    std::env::set_var("MINE", "s3cret value");
+    std::env::set_var("LINES", "a\r\nHost: elsewhere");
+    let read = |url: &str, headers: Value| Server::read(&json!({"url": url, "headers": headers}));
+    let home = Home::new();
+
+    let headers = json!({"Authorization": "Bearer ${MINE}", "X-Team": "7"});
+    let server = read("https://example.com/mcp?team=1", headers).unwrap();
+    let (endpoint, secrets) = server.reach.fill(&home.files(), "s").unwrap();
+    let Endpoint::Remote(address) = endpoint else {
+        panic!("an address");
+    };
+    assert_eq!(address.url.as_str(), "https://example.com/mcp?team=1");
+    assert_eq!(address.headers["authorization"], "Bearer s3cret value");
+    assert_eq!(address.headers.len(), 2);
+    assert!(address.token);
+    assert_eq!(secrets.cover("s3cret value"), "[redacted]");
+    assert!(!home.files().directory("s").exists(), "nothing runs here");
+
+    for url in [
+        "http://localhost:3000/mcp",
+        "http://127.0.0.1/",
+        "http://127.1.2.3:80/",
+        "http://[::1]:3000/",
+        "HTTPS://EXAMPLE.com",
+    ] {
+        assert!(read(url, json!({})).is_ok(), "{url}");
+    }
+    for url in [
+        "http://example.com/mcp",
+        "http://localhost.example.com/",
+        "http://127.0.0.1.example.com/",
+        "http://10.0.0.1/",
+        "http://0.0.0.0/",
+        "http://[::ffff:10.0.0.1]/",
+        "ws://localhost/",
+        "file:///etc/passwd",
+        "example.com/mcp",
+        "",
+        "https://me:pw@example.com/",
+        "https://me@example.com/",
+        "https://example.com/#x",
+        "https://${MINE}/",
+        "https://example.com/?key=${MINE}",
+    ] {
+        assert!(read(url, json!({})).unwrap_err().contains("`url`"), "{url}");
+    }
+    for headers in [
+        json!({"Host": "x"}),
+        json!({"content-Length": "5"}),
+        json!({"Mcp-Session-Id": "x"}),
+        json!({"mcp-method": "x"}),
+        json!({"a b": "x"}),
+        json!({"": "x"}),
+        json!({"A": "x", "a": "y"}),
+        json!({"A": "x\r\nHost: y"}),
+        json!({"A": "${B:-c}"}),
+        json!({"A": 5}),
+        json!("A: b"),
+    ] {
+        let error = read("https://example.com/", headers.clone()).unwrap_err();
+        assert!(error.contains("`headers`"), "{headers}: {error}");
+    }
+    // With the scheme in the variable, and what is no token
+    std::env::set_var("ALL", "Bearer correct-horse\n");
+    for (headers, token) in [
+        (json!({"Authorization": "${ALL}"}), true),
+        (json!({"X-Pat": "${ALL}"}), true),
+        (json!({"X-Api-Key": "7"}), true),
+        (json!({"X-Team": "7 of nine-hundred"}), false),
+        (json!({}), false),
+    ] {
+        let server = read("https://example.com/", headers.clone()).unwrap();
+        let (endpoint, secrets) = server.reach.fill(&home.files(), "s").unwrap();
+        let Endpoint::Remote(address) = endpoint else {
+            panic!("an address");
+        };
+        assert_eq!(address.token, token, "{headers}");
+        let told = secrets.cover("It is correct-horse, nine-hundred");
+        let expected = match headers.to_string().contains("ALL") {
+            true => "It is [redacted], nine-hundred",
+            false => "It is correct-horse, nine-hundred",
+        };
+        assert_eq!(told, expected, "{headers}");
+    }
+    let error = read("https://example.com!/", json!({})).unwrap_err();
+    assert!(error.contains("is not how the name of a host"), "{error}");
+    let server = read("https://example.com/", json!({"A": "${LINES}"})).unwrap();
+    let error = server.reach.fill(&home.files(), "s").err().unwrap();
+    assert!(
+        error.contains("header A") && !error.contains("elsewhere"),
+        "{error}"
+    );
 }
 
 #[test]
@@ -368,7 +479,10 @@ fn a_path_starts_where_the_server_works() {
             cwd: cwd.map(str::to_owned),
             ..Launch::default()
         };
-        let command = launch.fill(&home.files(), "s").unwrap().command;
+        let (endpoint, _) = Reach::from(launch).fill(&home.files(), "s").unwrap();
+        let Endpoint::Process { command, .. } = endpoint else {
+            panic!("a program");
+        };
         let directory = command.get_current_dir().unwrap().to_owned();
         (PathBuf::from(command.get_program()), directory)
     };

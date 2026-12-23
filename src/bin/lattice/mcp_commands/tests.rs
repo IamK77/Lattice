@@ -34,6 +34,30 @@ fn a_command_is_taken_as_it_is_after_the_dashes() {
 }
 
 #[test]
+fn an_address_takes_the_place_of_a_command() {
+    let (name, entry) = added(&["add", "far", "--url", "https://example.com/mcp"]);
+    assert_eq!(name, "far");
+    assert_eq!(
+        entry,
+        json!({"type": "http", "url": "https://example.com/mcp"})
+    );
+    let (_, entry) = added(&[
+        "add",
+        "--url=https://example.com/mcp?a=b",
+        "--header",
+        "Authorization: Bearer ${A}:x",
+        "far",
+        "--header=X-Team:7",
+    ]);
+    let headers = json!({"Authorization": "Bearer ${A}:x", "X-Team": "7"});
+    let url = "https://example.com/mcp?a=b";
+    assert_eq!(
+        entry,
+        json!({"type": "http", "url": url, "headers": headers})
+    );
+}
+
+#[test]
 fn what_is_not_understood_is_an_error() {
     for args in [
         &["add"][..],
@@ -48,7 +72,16 @@ fn what_is_not_understood_is_an_error() {
         &["add", "db", "--cwd", "a", "--cwd", "b", "--", "x"],
         &["add", "db", "--yes", "--", "x"],
         &["add", "db", "-y", "--", "x"],
-        &["add", "db", "--url", "https://example.com"],
+        &["add", "db", "--url", "https://example.com", "--", "x"],
+        &["add", "db", "--url", "https://example.com", "--env", "A=1"],
+        &["add", "db", "--url", "https://example.com", "--cwd", "."],
+        &["add", "db", "--url", "a", "--url", "b"],
+        &["add", "db", "--url", "a", "--header", "A"],
+        &[
+            "add", "db", "--url", "a", "--header", "A: 1", "--header", "A: 2",
+        ],
+        &["add", "db", "--header", "A: 1", "--", "x"],
+        &["add", "--url", "a"],
         &["check", "a", "b"],
         &["check", "--yes"],
         &["list", "a"],
@@ -58,8 +91,6 @@ fn what_is_not_understood_is_an_error() {
     ] {
         assert!(parsed(args).is_err(), "{args:?}");
     }
-    let error = parsed(&["add", "db", "--url", "https://example.com"]).unwrap_err();
-    assert!(error.contains("over HTTP yet"), "{error}");
 }
 
 #[test]

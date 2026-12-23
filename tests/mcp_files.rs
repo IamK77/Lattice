@@ -21,6 +21,11 @@ fn lock() -> jsonschema::Validator {
 fn an_entry_is_right_for_the_schema_exactly_when_it_is_for_lattice() {
     let schema = servers();
     let with = |field: &str, value: Value| json!({"command": "x", field: value});
+    let far = |field: &str, value: Value| {
+        let mut entry = json!({"type": "http", "url": "https://example.com"});
+        entry[field] = value;
+        entry
+    };
     let right = [
         json!({"command": "npx"}),
         json!({"type": "stdio", "command": "npx", "args": ["-y", "a b", ""], "env": {"A": "1", "b.c": ""},
@@ -31,6 +36,21 @@ fn an_entry_is_right_for_the_schema_exactly_when_it_is_for_lattice() {
             "args",
             json!(["${A}${B_2}", "costs $5", "$", "$$", "{x}", "~"]),
         ),
+        json!({"url": "https://example.com"}),
+        json!({"type": "streamable-http", "url": "HTTPS://example.com:8443/mcp?a=b",
+            "headers": {"Authorization": "Bearer ${A}", "X-Mcp-Team": "7\t8", "Hosts": ""},
+            "allow": ["*"], "disabled": true, "timeoutSeconds": 5}),
+        far("url", json!("http://localhost")),
+        far("url", json!("http://localhost:3000/mcp")),
+        far("url", json!("http://127.0.0.1?a=b")),
+        far("url", json!("http://[::1]:80/")),
+        far("url", json!("http://LocalHost:80")),
+        far(
+            "url",
+            json!("https://server.example/@owner/name/mcp?a=[1]&b=$x"),
+        ),
+        far("url", json!("https://xn--bcher-kva.example:443/")),
+        far("url", json!("https://[2001:db8::1]:8443/mcp")),
     ];
     let wrong = [
         json!({}),
@@ -46,9 +66,43 @@ fn an_entry_is_right_for_the_schema_exactly_when_it_is_for_lattice() {
         with("type", json!("http")),
         with("type", json!("streamable-http")),
         with("type", json!("made up")),
-        json!({"url": "https://example.com"}),
-        json!({"type": "http", "url": "https://example.com"}),
+        json!({"type": "stdio", "url": "https://example.com"}),
+        json!({"type": "http", "url": "https://example.com", "command": "x"}),
+        json!({"type": "http"}),
         with("url", json!("https://example.com")),
+        far("url", json!(5)),
+        far("url", json!("http://example.com")),
+        far("url", json!("http://localhost.example.com/")),
+        far("url", json!("http://localhost:80@example.com/")),
+        far("url", json!("https://me:pw@example.com")),
+        far("url", json!("https://example.com/#a")),
+        far("url", json!("https://example.com/?key=${A}")),
+        far("url", json!("example.com")),
+        far("url", json!("https:example.com")),
+        far("url", json!("https:///example.com")),
+        far("url", json!("https://@example.com/")),
+        far("url", json!(" https://example.com/")),
+        far("url", json!("https://example.com/a b")),
+        far("url", json!("https://example.com/a\nb")),
+        far("url", json!("https://example.com\u{2044}mcp.evil.example/")),
+        far("url", json!("https://ex%61mple.com/")),
+        far("url", json!("https://example.com!/")),
+        far("url", json!("https://example.com:x/")),
+        far("url", json!("http://127.0.0.1:1\\@localhost:2/../mcp")),
+        far("url", json!("http://127.1/")),
+        far("headers", json!(["A: b"])),
+        far("headers", json!({"A": 1})),
+        far("headers", json!({"a b": "x"})),
+        far("headers", json!({"": "x"})),
+        far("headers", json!({"hOst": "x"})),
+        far("headers", json!({"Content-Type": "x"})),
+        far("headers", json!({"MCP-Session-Id": "x"})),
+        far("headers", json!({"A": "${B:-c}"})),
+        far("headers", json!({"A": "b\nc"})),
+        far("env", json!({"A": "1"})),
+        far("args", json!([])),
+        far("allow", json!(["a*b"])),
+        far("timeoutSeconds", json!(0)),
         with("args", json!("-y")),
         with("args", json!([1])),
         with("args", json!(["${A:-b}"])),
@@ -134,8 +188,8 @@ fn what_lattice_writes_is_right_for_both_schemas_and_reads_back() {
     let entry =
         json!({"command": "npx", "args": ["-y", "db@1"], "allow": ["run.*"], "timeoutSeconds": 5});
     config::add(&files, "db", &entry, &confirmed(Era::Greeting)).unwrap();
-    let launch = Server::read(&entry).unwrap().launch;
-    config::confirm(&files, "db", &launch, &confirmed(Era::Stateless)).unwrap();
+    let reach = Server::read(&entry).unwrap().reach;
+    config::confirm(&files, "db", &reach, &confirmed(Era::Stateless)).unwrap();
 
     let read = |path| -> Value { serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap() };
     let (written, recorded) = (read(files.servers()), read(files.record()));

@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 
-use super::{Confirmed, Files, Launch};
+use super::{Confirmed, Files, Reach};
 
 /// Raised when a field of the record changes its meaning or goes away.
 const VERSION: u64 = 1;
@@ -61,27 +61,27 @@ pub(super) fn records(files: &Files) -> Result<BTreeMap<String, Record>, String>
 
 /// Add a server that was confirmed. There must not be one with this name yet.
 pub fn add(files: &Files, name: &str, entry: &Value, confirmed: &Confirmed) -> Result<(), String> {
-    let launch = super::Server::read(entry)?.launch;
+    let reach = super::Server::read(entry)?.reach;
     change(files, |servers, records| {
         if servers.keys().any(|other| other.eq_ignore_ascii_case(name)) {
             return Err(format!("there is a server {name:?} already"));
         }
         servers.insert(name.into(), entry.clone());
-        records.insert(name.into(), record(&launch, confirmed));
+        records.insert(name.into(), record(&reach, confirmed));
         Ok(true)
     })
     .map(drop)
 }
 
-/// Record what was confirmed about a server, for the launch it was shown with.
+/// Record what was confirmed about a server, for the way it was shown with.
 pub fn confirm(
     files: &Files,
     name: &str,
-    launch: &Launch,
+    reach: &Reach,
     confirmed: &Confirmed,
 ) -> Result<(), String> {
     change(files, |_, records| {
-        records.insert(name.into(), record(launch, confirmed));
+        records.insert(name.into(), record(reach, confirmed));
         Ok(true)
     })
     .map(drop)
@@ -96,9 +96,9 @@ pub fn remove(files: &Files, name: &str) -> Result<bool, String> {
     })
 }
 
-fn record(launch: &Launch, confirmed: &Confirmed) -> Value {
+fn record(reach: &Reach, confirmed: &Confirmed) -> Value {
     json!(Record {
-        launch: launch.fingerprint(),
+        launch: reach.fingerprint(),
         confirmed: confirmed.clone(),
     })
 }

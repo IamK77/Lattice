@@ -4,7 +4,9 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 
-use lattice::mcp::config::{self, Confirmed, ConfirmedTool, Files, Server, State};
+use lattice::mcp::config::{
+    self, Confirmed, ConfirmedTool, Files, Launch, Reach, Remote, Server, State,
+};
 use lattice::mcp::setup::{self, Changes, Look, Said};
 use lattice::view::printable;
 use lattice::CancellationToken;
@@ -20,13 +22,15 @@ use terminal::Terminal;
 
 const USAGE: &str = "\
 usage: lattice mcp add NAME [--env NAME=VALUE]... [--cwd DIR] -- COMMAND [ARGUMENT]...
+       lattice mcp add NAME --url ADDRESS [--header 'NAME: VALUE']...
        lattice mcp check [NAME]
        lattice mcp list
        lattice mcp remove NAME
 
 add asks a server for its tools, shows them, and records those you agree to.
 check does it again, for one server or for all, and shows what has changed.
-A value can name a variable instead of holding it: --env 'TOKEN=${MY_TOKEN}'.
+A value can name a variable instead of holding it: --env 'TOKEN=${MY_TOKEN}',
+--header 'Authorization: Bearer ${MY_TOKEN}'.
 The servers are in ~/.lattice/mcp.json, which you can also edit yourself.";
 
 #[derive(Debug, PartialEq)]
@@ -96,10 +100,12 @@ fn parse_add(args: &[String]) -> Result<Task, String> {
     let mut name = None;
     let mut env = Map::new();
     let mut cwd = None;
+    let mut url = None;
+    let mut headers = Map::new();
     let mut args = args.iter();
     let mut command = loop {
         let Some(arg) = args.next() else {
-            return Err("the command has to follow after `--`".into());
+            break args;
         };
         let (option, given) = match arg.split_once('=') {
             Some((option, value)) if option.starts_with("--") => (option, Some(value)),
@@ -125,8 +131,22 @@ fn parse_add(args: &[String]) -> Result<Task, String> {
                     return Err("--cwd can only be given once".into());
                 }
             }
-            "--url" | "--header" => {
-                return Err("Lattice cannot connect to servers over HTTP yet".into())
+            "--url" => {
+                if url.replace(value()?).is_some() {
+                    return Err("--url can only be given once".into());
+                }
+            }
+            "--header" => {
+                let value = value()?;
+                let Some((name, value)) = value.split_once(':') else {
+                    return Err("--header needs 'NAME: VALUE'".into());
+                };
+                if headers
+                    .insert(name.trim().into(), value.trim().into())
+                    .is_some()
+                {
+                    return Err(format!("--header sets {name} twice"));
+                }
             }
             option if option.starts_with('-') => return Err(format!("unknown option {option}")),
             word => {
@@ -137,7 +157,21 @@ fn parse_add(args: &[String]) -> Result<Task, String> {
         }
     };
     let name = name.ok_or("the server needs a name")?;
-    let program = command.next().ok_or("there is no command after `--`")?;
+    let program = command.next();
+    if let Some(url) = url {
+        if program.is_some() || !env.is_empty() || cwd.is_some() {
+            return Err("a server with --url has no command, --env or --cwd".into());
+        }
+        let mut entry = json!({"type": "http", "url": url});
+        if !headers.is_empty() {
+            entry["headers"] = Value::Object(headers);
+        }
+        return Ok(Task::Add { name, entry });
+    }
+    if !headers.is_empty() {
+        return Err("--header needs --url".into());
+    }
+    let program = program.ok_or("the command has to follow after `--`, or an address --url")?;
     let mut entry = json!({"command": program});
     let arguments: Vec<&String> = command.collect();
     if !arguments.is_empty() {
@@ -169,8 +203,8 @@ fn add(files: &Files, name: &str, entry: &Value) -> Result<(), String> {
         ));
     }
     let mut terminal = Terminal::open()?;
-    terminal.say(&launch(files, name, &server))?;
-    if !terminal.agrees("Start it now and ask it for its tools?")? {
+    terminal.say(&way(files, name, &server))?;
+    if !terminal.agrees(begin(&server))? {
         return Err("nothing was added".into());
     }
     let look = look(&mut terminal, files, name, &server)?;
@@ -221,15 +255,15 @@ fn check_one(terminal: &mut Terminal, files: &Files, name: &str) -> Result<(), S
     let before = config::confirmed(files, name)?;
     let same_launch = before
         .as_ref()
-        .is_some_and(|(launch, _)| *launch == server.launch.fingerprint());
-    terminal.say(&launch(files, name, &server))?;
+        .is_some_and(|(launch, _)| *launch == server.reach.fingerprint());
+    terminal.say(&way(files, name, &server))?;
     if !same_launch {
         let why = match before {
-            Some(_) => "This is not the way to start it that you confirmed before.",
+            Some(_) => "This is not the way to it that you confirmed before.",
             None => "You have not confirmed this server yet.",
         };
         terminal.say(&format!("{why}\n"))?;
-        if !terminal.agrees("Start it now and ask it for its tools?")? {
+        if !terminal.agrees(begin(&server))? {
             return Err("nothing was changed".into());
         }
     }
@@ -254,7 +288,7 @@ fn check_one(terminal: &mut Terminal, files: &Files, name: &str) -> Result<(), S
     if !terminal.agrees(&agreement(&server, &look.confirmed))? {
         return Err("nothing was changed".into());
     }
-    config::confirm(files, name, &server.launch, &look.confirmed)?;
+    config::confirm(files, name, &server.reach, &look.confirmed)?;
     terminal.say(&format!("Recorded for {name}. {REOPEN}\n"))
 }
 
@@ -304,9 +338,12 @@ fn look(
     server: &Server,
 ) -> Result<Look, String> {
     let cancel = CancellationToken::new();
-    terminal.say("Starting it. The first time can take a while.\n")?;
+    terminal.say(match server.reach {
+        Reach::Local(_) => "Starting it. The first time can take a while.\n",
+        Reach::Remote(_) => "Connecting.\n",
+    })?;
     let _interruptible = terminal::interrupts(&cancel);
-    setup::look(files, name, &server.launch, &cancel).or_else(|problem| {
+    setup::look(files, name, &server.reach, &cancel).or_else(|problem| {
         // Much of it can be the server's own words
         let problem = barred(&problem, terminal.width());
         terminal.say(&format!("\nThis went wrong:\n{problem}"))?;
@@ -314,9 +351,40 @@ fn look(
     })
 }
 
-/// All of how a server is started, as it was written.
-fn launch(files: &Files, name: &str, server: &Server) -> String {
-    let launch = &server.launch;
+/// The first question. Nothing runs and nothing is sent before it.
+fn begin(server: &Server) -> &'static str {
+    match server.reach {
+        Reach::Local(_) => "Start it now and ask it for its tools?",
+        Reach::Remote(_) => "Connect to it now and ask it for its tools?",
+    }
+}
+
+/// All of the way to a server, as it was written.
+fn way(files: &Files, name: &str, server: &Server) -> String {
+    let mut text = match &server.reach {
+        Reach::Local(launch) => program(files, name, launch),
+        Reach::Remote(remote) => address(name, remote),
+    };
+    for place in setup::keys_written_out(&server.reach) {
+        text += &format!(
+            "Warning: {place} looks like a key written out, which mcp.json then holds. Put it \
+             into a variable and write ${{NAME}} here.\n"
+        );
+    }
+    text
+}
+
+fn address(name: &str, remote: &Remote) -> String {
+    let mut text = format!("\nMCP server {name}\n\n  {}\n", quoted(&remote.url));
+    for (name, value) in &remote.headers {
+        text += &format!("  with the header {}: {}\n", printable(name), quoted(value));
+    }
+    text += "\nIt belongs to whoever runs it. They get everything that the model sends it, and \
+             the headers with every call.\n";
+    text
+}
+
+fn program(files: &Files, name: &str, launch: &Launch) -> String {
     let words = [&launch.command].into_iter().chain(&launch.args);
     let command: Vec<String> = words.map(|word| quoted(word)).collect();
     let mut text = format!("\nMCP server {name}\n\n  {}\n", command.join(" "));
@@ -330,12 +398,6 @@ fn launch(files: &Files, name: &str, server: &Server) -> String {
     text += &format!("  in {}\n\n", printable(&directory.display().to_string()));
     text += "It is an ordinary program. Whenever it runs, it can read and change everything your \
              account can.\n";
-    for place in setup::keys_written_out(launch) {
-        text += &format!(
-            "Warning: {place} looks like a key written out, which mcp.json then holds. Put it \
-             into a variable and write ${{NAME}} here.\n"
-        );
-    }
     text
 }
 
