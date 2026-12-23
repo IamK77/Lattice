@@ -50,6 +50,8 @@ tokio-util.workspace = true
 tokio.workspace = true
 reqwest.workspace = true
 futures-util.workspace = true
+# The Model Context Protocol, client side only. Lattice starts the servers itself.
+rmcp = { version = "3.16", default-features = false, features = ["client"] }
 jsonschema.workspace = true
 # Parse data only: no YAML serialization, includes, or property expansion.
 serde-saphyr = { version = "2.0", default-features = false, features = ["deserialize"] }
