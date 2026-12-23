@@ -35,9 +35,11 @@ Explore the [architecture (Chinese)](docs/development/architecture-overview.zh-C
 
 ## Get started
 
-Build from source, connect your model, and launch in your project.
+Install Lattice, connect your model, and launch in your project.
 
-**Build requirements:** Rust/Cargo and a C toolchain; on Linux, also OpenSSL development libraries and `pkg-config`. Native packaging is tested on Ubuntu 24.04 x86-64 and macOS 15 Apple Silicon. See the [installation and upgrade guide](docs/guides/installation.md) for platform setup and release status.
+**Download a release:** [published versions](https://github.com/IamK77/Lattice/releases) include programs for macOS on Apple Silicon and Linux on x86-64, tested on macOS 15 and Ubuntu 24.04. [Download, verify and install one](docs/guides/installation.md#download-and-verify-a-release) with the commands in the installation guide.
+
+**Or [build from source](docs/guides/installation.md#build-from-source)** with Rust/Cargo and a C toolchain; on Linux, also OpenSSL development libraries and `pkg-config`:
 
 ```sh
 git clone https://github.com/IamK77/Lattice.git

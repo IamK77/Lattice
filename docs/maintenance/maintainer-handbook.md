@@ -43,7 +43,7 @@ Retain a reviewed record in the repository with concrete run IDs, source identit
 | Data boundary | Use only dedicated test history; demonstrate backup/restore separately from program switching |
 | Real provider | Record separately if explicitly performed; never infer it from help/version or scripted output |
 
-There are not yet two official releases to establish an official upgrade matrix. A development/preview switching exercise demonstrates that procedure, not arbitrary cross-version storage compatibility. Do not touch the runtime, model credentials, or user history carrying the maintainer's current conversation.
+No upgrade matrix between official releases has been established yet. A development/preview switching exercise demonstrates that procedure, not arbitrary cross-version storage compatibility. Do not touch the runtime, model credentials, or user history carrying the maintainer's current conversation.
 
 ### Repeatable runtime check
 
