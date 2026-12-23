@@ -52,7 +52,7 @@ fn the_picker_spells_out_what_switching_would_change() {
     let on_other = text(&models, 1);
     for shown in [
         "api.deepseek.com → api.anthropic.com",
-        "openai → anthropic",
+        "OpenAI Chat Completions → Anthropic Messages",
         "1M → 200k",
     ] {
         assert!(

@@ -3,6 +3,8 @@
 //! lifecycle and debug drivers share this host without owning its rules.
 //! Only the three launch functions are exposed to the process entry.
 
+#[path = "backdrop.rs"]
+mod backdrop;
 #[path = "backend_error.rs"]
 mod backend_error;
 #[path = "brand.rs"]
@@ -93,10 +95,14 @@ mod permission_actions;
 #[path = "permission_actions/entry_tests.rs"]
 mod permission_entry_tests;
 use model_state::ModelState;
+#[path = "key_help.rs"]
+mod key_help;
 #[path = "modal_keys.rs"]
 mod modal_keys;
 #[path = "model_controls.rs"]
 mod model_controls;
+#[path = "notify.rs"]
+mod notify;
 use model_controls::ModelControls;
 #[path = "background_state.rs"]
 mod background_state;
@@ -138,7 +144,7 @@ use transcript::{entry_lines, folded_work, transcript_body};
 use std::io::Stdout;
 use std::time::Duration;
 
-use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
+use ratatui::crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers};
 #[cfg(test)]
 use ratatui::crossterm::event::{MouseButton, MouseEventKind};
 use ratatui::layout::{Constraint, Layout};
@@ -246,7 +252,7 @@ struct Ui {
     /// Frontend-local browser launcher results, never model input.
     links: link_actions::LinkOpener,
     navigation: Option<tabs::Navigation>,
-    tab_line: String,
+    tabs: Vec<view::Tab>,
     replayed_through: u64,
     input_latency: lattice::input_latency::Tracker,
     initial_origin: Option<lattice::contracts::event::StreamRef>,
@@ -286,8 +292,8 @@ impl View for Ui {
     fn title(&self) -> &str {
         &self.domain.title
     }
-    fn tabs(&self) -> &str {
-        &self.tab_line
+    fn tabs(&self) -> &[view::Tab] {
+        &self.tabs
     }
     fn workspace(&self) -> &str {
         &self.workspace
@@ -300,6 +306,9 @@ impl View for Ui {
     }
     fn unseen(&self) -> &[String] {
         self.domain.unseen.lines()
+    }
+    fn hints_closed(&self) -> bool {
+        self.draft.hints_closed()
     }
     fn flash(&self) -> Option<&str> {
         self.flash.as_deref()
@@ -493,7 +502,7 @@ impl Ui {
             transcript_cache: Default::default(),
             interface_permission: false,
             navigation: None,
-            tab_line: String::new(),
+            tabs: Vec::new(),
             replayed_through: 0,
             input_latency: Default::default(),
             initial_origin: None,
@@ -1099,6 +1108,11 @@ fn run_slash(ui: &mut Ui, line: &str, session: Option<&Session>) -> bool {
         }
         Intent::Model(rest) => run_model_action(ui, session, model_actions::Action::Model(rest)),
         Intent::Permission(rest) => ack(ui, permission_actions::permission(session, rest)),
+        Intent::Notify(rest) => {
+            let preferences = ui.files.as_ref().and_then(|f| f.preferences.as_deref());
+            let answer = notify::command(rest, preferences);
+            ack(ui, answer);
+        }
         Intent::Grants => {
             ui.grants.refresh(session);
             ui.panel.show(panels::AT_GRANTS);
@@ -1127,6 +1141,7 @@ fn run_slash(ui: &mut Ui, line: &str, session: Option<&Session>) -> bool {
 
 fn tui_loop(
     term: &mut Terminal<ratatui::backend::CrosstermBackend<Stdout>>,
+    input: &mut backdrop::Input,
     session: &Session,
     mut startup: Option<StartupTrace>,
     initial: initialization::Main,
@@ -1149,12 +1164,16 @@ fn tui_loop(
     // screen it described is still the screen.
     let mut hit = Hit::default();
     let mut redraw = true;
+    let mut light = false;
     let mut cost = RenderCost::default();
     let mut settled_at = ui.domain.turns.done_at();
     let mut shown_second = activity::clock_second(&ui);
     let mut tabs = tabs::Tabs::interactive(session, tab_config, &main_ledger, &mut ui, true);
+    let way = notify::Way::of(|name| std::env::var(name).ok());
+    let mut watch = notify::Watch::new(way, std::time::Instant::now());
 
     let result = (|| {
+        input.settle()?;
         loop {
             ui.tick = ui.tick.wrapping_add(1);
 
@@ -1175,6 +1194,14 @@ fn tui_loop(
 
             redraw |= drain_link_open_results(&mut ui);
             let folded = tabs.drain(&mut ui)?;
+            notify::call(
+                &mut watch,
+                tabs.standings(&ui),
+                std::time::Instant::now(),
+                ui.files.as_ref().and_then(|f| f.preferences.as_deref()),
+                &ui.workspace,
+                term.backend_mut(),
+            )?;
             if let Some(notice) = diagnostics.notice()? {
                 ui.flash = Some(notice);
                 redraw = true;
@@ -1187,10 +1214,19 @@ fn tui_loop(
             let second = activity::clock_second(&ui);
             redraw |= second != shown_second;
             shown_second = second;
+            // The terminal may say only now that it is light.
+            let was_light = std::mem::replace(&mut light, input.backdrop(term.backend_mut())?);
+            redraw |= light != was_light;
             if folded || redraw || animating(&ui) {
                 redraw = false;
-                hit =
-                    initialization::draw_observed(term, &mut ui, session, &mut startup, &mut cost)?;
+                hit = initialization::draw_observed(
+                    term,
+                    &mut ui,
+                    light,
+                    session,
+                    &mut startup,
+                    &mut cost,
+                )?;
             } else {
                 cost.skipped += 1;
             }
@@ -1203,14 +1239,15 @@ fn tui_loop(
                 session.note_render_cost(cost.take(ui.entry_count()));
             }
 
-            if !event::poll(Duration::from_millis(50))? {
+            let Some(event) = input.next(Duration::from_millis(50))? else {
                 continue;
-            }
+            };
             // Anything the person did can change what is on screen. Rather than
             // work out which keys cannot, draw on all of them: a missed frame is a
             // frozen terminal, a spare one costs a few milliseconds.
             redraw = true;
-            match event::read()? {
+            watch.event(&event, std::time::Instant::now());
+            match event {
                 // Bracketed paste arrives whole — insert it verbatim (may be multi-line).
                 Event::Paste(text) => {
                     ui.flash = None;
@@ -1454,6 +1491,7 @@ fn on_key(
     // not in the event loop so a test can drive it; and cleared BEFORE the key
     // is handled, so a command that leaves a receipt still leaves one.
     ui.flash = None;
+    ui.draft.settle_hints();
     if ui.pending_auth().is_some() {
         // Authorization owns the keyboard, including modified edit/submit keys.
         // Details scroll inside the transient panel, not in the transcript.
@@ -1519,7 +1557,8 @@ fn on_key(
         }
         // Ctrl-D quits. Ctrl-C interrupts a running turn wherever the reader is,
         // else clears the input line. Esc drops back to the latest when scrolled
-        // up, else interrupts a turn or a compaction.
+        // up, else closes the list of commands, else interrupts a turn or a
+        // compaction.
         KeyCode::Char('d') if ctrl => return true,
         KeyCode::Char('c') if ctrl => {
             if ui.domain.turns.busy() {
@@ -1540,11 +1579,16 @@ fn on_key(
             // What the bar says it does, in the bar's order. A command may have
             // been running for an hour: nobody loses it by going to the bottom.
             let scrolled = ui.browsing.offset() > 0;
-            let listing = || !slash_matches(&ui.input(), ui.skills(), &ui.effort()).is_empty();
+            let listing = !ui
+                .draft
+                .hints(&ui.domain.skills, ui.domain.model.effort())
+                .is_empty();
             let running = ui.domain.turns.busy() || ui.compacting();
             if scrolled && (hit.more_below || !running) {
                 ui.browsing.pin();
-            } else if running && !listing() {
+            } else if listing {
+                ui.draft.close_hints();
+            } else if running {
                 if let Some(session) = session {
                     session.interrupt();
                 }
@@ -1896,10 +1940,23 @@ fn draw_ui<B: ratatui::backend::Backend>(
 where
     B::Error: backend_error::IntoIoError,
 {
+    draw_ui_on(term, ui, false)
+}
+
+/// Draw for a terminal whose own background is `light`, or is not.
+fn draw_ui_on<B: ratatui::backend::Backend>(
+    term: &mut Terminal<B>,
+    ui: &mut Ui,
+    light: bool,
+) -> std::io::Result<Hit>
+where
+    B::Error: backend_error::IntoIoError,
+{
     let hit = draw_cached(
         term,
         ui,
         Some((&ui.transcript_cache, ui.browsing.folds_revision())),
+        light,
     )?;
     if ui.panel.active().is_none() {
         if let Some(top) = hit.top {
@@ -1916,20 +1973,25 @@ fn draw<B: ratatui::backend::Backend>(
 where
     B::Error: backend_error::IntoIoError,
 {
-    draw_cached(term, view, None)
+    draw_cached(term, view, None, false)
 }
 
 fn draw_cached<B: ratatui::backend::Backend>(
     term: &mut Terminal<B>,
     view: &dyn View,
     cache: Option<(&std::cell::RefCell<transcript::Cache>, u64)>,
+    light: bool,
 ) -> std::io::Result<Hit>
 where
     B::Error: backend_error::IntoIoError,
 {
     let spinner = activity::spinner(view.tick());
     // Candidate commands to suggest under the input (empty unless typing a slash)
-    let hint = slash_matches(&view.input(), view.skills(), &view.effort());
+    let hint = if view.hints_closed() {
+        Vec::new()
+    } else {
+        slash_matches(&view.input(), view.skills(), &view.effort())
+    };
     // The dial replaces the INPUT BOX rather than hovering above it. It is a
     // mode, so leaving the prompt and a spent command on screen beside it
     // would be showing two things where only one is live.
@@ -1943,8 +2005,12 @@ where
         .picker()
         .map(|cursor| (cursor, picker_lines(&models, cursor)));
     let authorization = view.authorization_prompt()?;
-    let mode_h = if authorization.is_some() {
-        authorization_panel::HEIGHT
+    let size = term
+        .size()
+        .map_err(backend_error::IntoIoError::into_io_error)?;
+    let mode_h = if let Some(prompt) = &authorization {
+        let width = size.width.saturating_sub(2) as usize;
+        authorization_panel::height(prompt, width, size.height as usize) as u16
     } else {
         match (&dial, &picker) {
             (Some(_), _) => 2,
@@ -1966,16 +2032,9 @@ where
     let flash = view
         .flash()
         .filter(|_| hint_h == 0 && (mode_h == 0 || authorization.is_some()));
-    let flash_h: u16 = match flash {
-        Some(text) => (text.split('\n').count() as u16).min(4) + 1,
-        None => 0,
-    };
     let sel = view.hint_sel().min(hint.len().saturating_sub(1));
     // Rendering and cursor navigation use the same wrapped screen rows.
     let input = view.input();
-    let size = term
-        .size()
-        .map_err(backend_error::IntoIoError::into_io_error)?;
     let input_width = size.width.saturating_sub(4).max(1) as usize;
     let input_layout = lattice::editor::InputLayout::new(&input, input_width);
     let input_h = if mode_h > 0 {
@@ -2005,13 +2064,36 @@ where
     // While commands are waited for, their rows take that line's place, in as
     // much room as everything else leaves. The transcript gives way to a list
     // to choose from, and the blank rows give way to both.
-    let transcript_h = match view.command_choice() {
-        Some(_) if authorization.is_none() => 0,
-        _ => 3,
-    };
     let tabs_h = u16::from(!view.tabs().is_empty());
-    let taken = tabs_h + transcript_h + queued_h + hint_h + flash_h + input_h + 2 + 1;
-    let room = size.height.saturating_sub(taken);
+    let transcript_h = match view.command_choice() {
+        Some(_) => 0,
+        None => 3,
+    };
+    let fixed = tabs_h + queued_h + input_h + 2 + 1;
+    // As many rows as the notice needs, once everything else has its own: the
+    // line above it with its blank rows, and the blank row it starts with.
+    // What is asked comes before the notice, and both before what was said.
+    let (above_it, least) = match authorization {
+        Some(_) => (0, 0),
+        None => (transcript_h + 3, 1),
+    };
+    let flash_rows: Vec<String> = flash
+        .map(|text| {
+            let others = fixed + above_it + 1;
+            let most = size.height.saturating_sub(others).clamp(least, 6);
+            text::rows(text, size.width.saturating_sub(3) as usize, most as usize)
+        })
+        .unwrap_or_default();
+    let flash_h: u16 = match flash_rows.len() {
+        0 => 0,
+        rows => rows as u16 + 1,
+    };
+    let left = size.height.saturating_sub(fixed + hint_h + flash_h);
+    let transcript_h = match authorization {
+        Some(_) => left.min(3),
+        None => transcript_h,
+    };
+    let room = left.saturating_sub(transcript_h);
     let above = u16::from(view.commands().is_empty() || room > 1);
     let mut status = running_commands::lines(view, input_width, (room - above.min(room)) as usize);
     let status_h = status.len().max(1) as u16;
@@ -2020,7 +2102,9 @@ where
         (true, false) => 1,
         (false, false) => u16::from(room > above + status_h),
     };
-    let think_h: u16 = if show_line {
+    let think_h: u16 = if authorization.is_some() && room < above + status_h + below {
+        0
+    } else if show_line {
         above + status_h + below
     } else {
         0
@@ -2035,10 +2119,8 @@ where
         let mut screen = frame.area();
         if !view.tabs().is_empty() && screen.height > 0 {
             let header = ratatui::layout::Rect::new(screen.x, screen.y, screen.width, 1);
-            frame.render_widget(
-                Paragraph::new(view.tabs()).style(Style::default().fg(ACCENT)),
-                header,
-            );
+            let line = tabs::line::line(view.tabs(), header.width as usize);
+            frame.render_widget(Paragraph::new(line), header);
             screen.y += 1;
             screen.height -= 1;
         }
@@ -2261,13 +2343,11 @@ where
         // The receipt sits on the BOTTOM row of its region; the row above it
         // stays blank, setting it off from whatever the transcript ended with.
         // Dim, because it is the frontend talking, not the conversation.
-        if let Some(text) = flash {
+        if flash_h > 0 {
             let mut at = areas[4];
-            let room = (at.width as usize).saturating_sub(2);
-            let rows: Vec<Line> = text
-                .split('\n')
-                .map(|l| format!("  {}", clip(l, room)))
-                .map(|l| Line::from(Span::styled(l, Style::default().fg(DIM))))
+            let rows: Vec<Line> = flash_rows
+                .iter()
+                .map(|row| Line::from(Span::styled(format!("  {row}"), Style::default().fg(DIM))))
                 .collect();
             at.y += 1;
             at.height = at.height.saturating_sub(1);
@@ -2333,88 +2413,30 @@ where
         // a report on things you cannot touch until you take it — and the way
         // out is written in these keys and nowhere else, which is also why this
         // half of the bar is not configurable.
-        let (keys, mode): (Vec<Span>, bool) = if authorization.is_some() {
-            (vec![Span::styled(authorization_panel::KEYS, dimmed)], true)
+        let scrolled = "⌃ scrolled up";
+        let (keys, mode): (&[&str], bool) = if authorization.is_some() {
+            (authorization_panel::KEYS, true)
         } else if view.command_choice().is_some() {
-            (
-                vec![Span::styled(running_commands::LIST_KEYS, dimmed)],
-                true,
-            )
-        } else if view.panel() == Some(AT_COMPONENTS) {
-            (
-                vec![Span::styled(
-                    "↑↓ choose · Enter wiring · u remove · ← → tabs · Esc close",
-                    dimmed,
-                )],
-                true,
-            )
-        } else if view.panel() == Some(panels::AT_GRANTS) {
-            (
-                vec![Span::styled(
-                    if view
-                        .grant_panel()
-                        .is_some_and(|panel| panel.confirming.is_some())
-                    {
-                        "Enter confirm revoke · PgUp/PgDn details · Esc cancel"
-                    } else {
-                        "Up/Down select · d revoke · r refresh · PgUp/PgDn scroll · Esc close"
-                    },
-                    dimmed,
-                )],
-                true,
-            )
+            (running_commands::LIST_KEYS, true)
         } else if view.panel().is_some() {
-            (
-                vec![Span::styled(
-                    if view.panel() == Some(panels::AT_EXPERTS) {
-                        "Experts · PgUp/PgDn scroll"
-                    } else {
-                        "↑↓ PgUp/PgDn scroll · ← → tabs · Esc close"
-                    },
-                    dimmed,
-                )],
-                true,
-            )
+            (key_help::panel(view), true)
         } else if view.scroll() > 0 && more_below {
-            (
-                vec![
-                    Span::styled("⌃ scrolled up", Style::default().fg(ACCENT)),
-                    Span::styled(" · wheel/PgUp/PgDn · Esc to bottom", dimmed),
-                ],
-                true,
-            )
+            (&[scrolled, "wheel/PgUp/PgDn", "Esc to bottom"], true)
         } else if dial.is_some() {
-            (
-                vec![Span::styled("← → choose · Enter set · Esc cancel", dimmed)],
-                true,
-            )
+            (&["← → choose", "Enter set", "Esc cancel"], true)
         } else if picker.is_some() {
-            (
-                vec![Span::styled(
-                    "← → choose · Enter switch · Esc cancel",
-                    dimmed,
-                )],
-                true,
-            )
+            (&["← → choose", "Enter switch", "Esc cancel"], true)
         } else if hint_h > 0 {
-            (
-                vec![Span::styled(
-                    "↑↓ select · Tab fill · Enter run · Esc cancel",
-                    dimmed,
-                )],
-                true,
-            )
+            (&["↑↓ select", "Tab fill", "Enter run", "Esc cancel"], true)
         } else if view.busy() || view.compacting() {
-            (vec![Span::styled("Esc interrupt", dimmed)], false)
+            (&["Esc interrupt"], false)
         } else if !view.input().is_empty() {
-            (
-                vec![Span::styled("Ctrl-C clear · ⌥⏎ newline", dimmed)],
-                false,
-            )
+            (&["Ctrl-C clear", "⌥⏎ newline"], false)
         } else {
-            (vec![Span::styled("Ctrl-D quit", dimmed)], false)
+            (&["Ctrl-D quit"], false)
         };
 
+        const PAD: usize = 2; // one column of margin at each end
         let mut bar = areas[6];
         if view.interface_permission() && bar.width >= 10 {
             let padding = u16::from(bar.width > 10);
@@ -2426,14 +2448,25 @@ where
             );
             bar.width -= 10 + padding;
         }
-        let keys_w: usize = keys.iter().map(|s| wrap::str_cols(&s.content)).sum();
+        let mut key_spans: Vec<Span> = Vec::new();
+        for key in key_help::fit(keys, (bar.width as usize).saturating_sub(PAD)) {
+            if !key_spans.is_empty() {
+                key_spans.push(Span::styled(key_help::JOIN, dimmed));
+            }
+            let style = if key == scrolled {
+                Style::default().fg(ACCENT)
+            } else {
+                dimmed
+            };
+            key_spans.push(Span::styled(key, style));
+        }
+        let keys_w: usize = key_spans.iter().map(|s| wrap::str_cols(&s.content)).sum();
         let mut state = if mode { Vec::new() } else { status_state(view) };
         // Too narrow: shed readouts from the far end, one at a time, and never
         // a key. The keys are the half that tells you what to press, so the
         // half that goes is the half that only tells you where you are. Before
         // this the whole row was simply cut at the terminal's edge, mid-word
         // and without an ellipsis — and it was the keys that lost their tail.
-        const PAD: usize = 2; // one column of margin at each end
         let width = |state: &[status::Segment]| -> usize {
             let text: usize = state.iter().map(|s| wrap::str_cols(&s.text)).sum();
             let joins = state.len().saturating_sub(1) * 3; // " · "
@@ -2452,7 +2485,7 @@ where
         // the keys on the right they used to slide across the row as the mode
         // opened and closed. Now they never move at all.
         let mut spans: Vec<Span> = vec![Span::raw("  ")];
-        spans.extend(keys);
+        spans.extend(key_spans);
 
         let state_w: usize = state.iter().map(|s| wrap::str_cols(&s.text)).sum::<usize>()
             + state.len().saturating_sub(1) * 3;
@@ -2479,6 +2512,11 @@ where
             spans.push(Span::styled(seg.text.clone(), seg.style));
         }
         frame.render_widget(Paragraph::new(Line::from(spans)), bar);
+
+        // Last, so that no widget has to know what it is drawn on.
+        if light {
+            backdrop::paint(frame.buffer_mut());
+        }
     })
     .map_err(backend_error::IntoIoError::into_io_error)?;
     if let Some(error) = transcript_error {
@@ -2598,6 +2636,9 @@ mod compact_tests;
 #[cfg(test)]
 #[path = "interruption_tests.rs"]
 mod interruption_tests;
+#[cfg(test)]
+#[path = "narrow_tests.rs"]
+mod narrow_tests;
 
 #[cfg(test)]
 #[path = "terminal_host/tests.rs"]

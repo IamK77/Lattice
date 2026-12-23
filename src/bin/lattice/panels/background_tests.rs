@@ -126,7 +126,7 @@ fn background_aliases_show_kind_owner_and_whole_extended_ids_at_narrow_widths() 
             assert!(text.contains(kind));
         }
         assert!(text.contains("running"));
-        assert!(text.contains("armed"));
+        assert!(text.contains("waiting"));
         assert!(text.contains("owner-stream"));
         assert!(text.contains("second-stream"));
         for live in &view.live {

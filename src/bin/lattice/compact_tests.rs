@@ -672,13 +672,17 @@ fn escape_does_what_the_bar_says_before_it_stops_a_compaction() {
 }
 
 #[test]
-fn a_reason_too_long_for_its_line_shows_that_it_was_cut() {
+fn a_reason_too_long_for_its_place_shows_that_it_was_cut() {
     let mut talk = Talk::new("claude-sonnet-5");
     let call = talk.compact(None);
-    talk.fail(&call, &"a long reason ".repeat(20));
+    talk.fail(&call, &"a long reason ".repeat(60));
     let frame = talk.frame(60, 24);
-    let row = frame.rows.iter().find(|row| row.contains("failed:"));
-    let row = row.unwrap().trim_end();
-    assert!(row.starts_with("  Compaction failed: a long reason a"));
-    assert!(row.ends_with('…'), "{row}");
+    let rows: Vec<&str> = frame
+        .rows
+        .iter()
+        .map(|row| row.trim_end())
+        .filter(|row| row.contains("long reason"))
+        .collect();
+    assert!(rows[0].starts_with("  Compaction failed: a long reason a"));
+    assert!(rows.last().unwrap().ends_with('…'), "{rows:#?}");
 }

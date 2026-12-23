@@ -47,7 +47,7 @@ impl Main {
             transcript_cache: Default::default(),
             interface_permission: false,
             navigation: None,
-            tab_line: String::new(),
+            tabs: Vec::new(),
             replayed_through: 0,
             input_latency: Default::default(),
             initial_origin: None,
@@ -136,6 +136,7 @@ impl Debug {
 pub(super) fn draw_observed<B: ratatui::backend::Backend>(
     term: &mut Terminal<B>,
     ui: &mut Ui,
+    light: bool,
     session: &Session,
     startup: &mut Option<StartupTrace>,
     cost: &mut RenderCost,
@@ -148,7 +149,7 @@ where
     }
     let frame_began = lattice::input_latency::clock_ns();
     let began = std::time::Instant::now();
-    let hit = draw_ui(term, ui)?;
+    let hit = draw_ui_on(term, ui, light)?;
     let frame_ended = lattice::input_latency::clock_ns();
     cost.frame(began.elapsed());
     for note in ui.input_latency.drawn(frame_began, frame_ended) {

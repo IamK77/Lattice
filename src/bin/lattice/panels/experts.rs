@@ -67,11 +67,6 @@ impl Canvas {
     fn field(&mut self, label: &str, value: &str) {
         self.text(format!("{label:<14}{value}"), FG);
     }
-    fn help(&mut self, text: &str) {
-        self.blank();
-        self.rule();
-        self.text(text, DIM);
-    }
 }
 fn str_field<'a>(value: &'a Value, key: &str) -> &'a str {
     value[key].as_str().unwrap_or_default()
@@ -120,6 +115,38 @@ fn badge(state: &str) -> (&str, Color) {
         "builtin" => ("Built-in", DIM),
         "pending" => ("Needs activation", WARM),
         _ => ("Unavailable", WARM),
+    }
+}
+
+/// The keys of the page that is open. Most important first, `Esc` last.
+pub(crate) fn keys(view: &dyn View) -> &'static [&'static str] {
+    match view.expert_panel().map(|panel| panel.mode) {
+        Some(Mode::Detail { details }) if details["builtin"] == true => {
+            &["c copy to edit", "PgUp/PgDn scroll", "Esc back"]
+        }
+        Some(Mode::Detail { .. }) => &[
+            "e edit",
+            "a activate",
+            "d delete",
+            "c copy",
+            "PgUp/PgDn scroll",
+            "Esc back",
+        ],
+        Some(Mode::Form { .. }) => &[
+            "F2 save",
+            "Tab/Shift-Tab field",
+            "PgUp/PgDn scroll",
+            "Esc discard",
+        ],
+        _ => &[
+            "↑↓ choose",
+            "Enter details",
+            "n new",
+            "F5 refresh",
+            "PgUp/PgDn scroll",
+            "← → tabs",
+            "Esc close",
+        ],
     }
 }
 
@@ -205,7 +232,6 @@ pub(crate) fn lines(view: &dyn View, width: usize) -> Vec<Line<'static>> {
                     c.blank();
                 }
             }
-            c.help("↑ ↓ Choose   Enter Details   n New expert   F5 Refresh   Esc Close");
         }
         Mode::Detail { details } => {
             let definition = details
@@ -273,11 +299,6 @@ pub(crate) fn lines(view: &dyn View, width: usize) -> Vec<Line<'static>> {
                 c.blank();
                 c.text(error, WARM);
             }
-            c.help(if builtin {
-                "c Copy to a custom expert   Esc Back   PgUp PgDn Scroll"
-            } else {
-                "e Edit   c Copy   a Activate   d Delete…   Esc Back   PgUp PgDn Scroll"
-            });
         }
         Mode::Form {
             values,

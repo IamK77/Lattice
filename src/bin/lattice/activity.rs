@@ -1,7 +1,7 @@
 //! Pure activity-line animation and pacing. The event loop supplies ticks;
 //! this module neither owns a turn nor advances the clock.
-use crate::terminal_host::theme::{ACCENT, DIM, RULE};
-use lattice::view::View;
+use crate::terminal_host::theme::{ACCENT, DIM, ERR, RULE};
+use lattice::view::{activity::Outcome, View};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 
@@ -58,9 +58,12 @@ pub(super) fn line(view: &dyn View, width: usize) -> Line<'static> {
     if view.busy() || view.compacting() {
         spans.extend(sweep_arc(&word, view.tick(), RULE, DIM));
     } else {
+        let failed = !view.waiting() && view.turn_status() == Outcome::Failed.label();
         spans.push(Span::styled(
             word.clone(),
-            Style::default().fg(RULE).add_modifier(Modifier::BOLD),
+            Style::default()
+                .fg(if failed { ERR } else { RULE })
+                .add_modifier(Modifier::BOLD),
         ));
     }
     if !suffix.is_empty() {

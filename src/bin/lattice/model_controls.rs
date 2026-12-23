@@ -3,7 +3,14 @@
 //! edits the controls.
 
 use super::effort_dial::{dial_home, dial_positions};
+use lattice::models::catalog::API_FORMATS;
 use lattice::view::{EffortView, ModelForm};
+
+/// Fields of the form that are not plain text. The key takes the last two: the
+/// key itself, or the name of a variable that holds it.
+pub(super) const FORMAT: usize = 1;
+pub(super) const KEY: usize = 4;
+pub(super) const KEY_VARIABLE: usize = 5;
 
 #[cfg(test)]
 #[path = "model_controls/tests.rs"]
@@ -78,22 +85,64 @@ impl ModelControls {
         }
     }
     pub fn next_field(&mut self) {
-        if let Some(form) = self.form.as_mut() {
-            form.at = (form.at + 1) % ModelForm::FIELDS.len();
-        }
+        self.move_field(1);
     }
     pub fn previous_field(&mut self) {
+        self.move_field(KEY);
+    }
+    fn move_field(&mut self, by: usize) {
         if let Some(form) = self.form.as_mut() {
-            form.at = (form.at + ModelForm::FIELDS.len() - 1) % ModelForm::FIELDS.len();
+            form.at = (form.at.min(KEY) + by) % (KEY + 1);
+            if form.at == KEY && form.names_variable {
+                form.at = KEY_VARIABLE;
+            }
+        }
+    }
+    /// Whether the field in focus is changed with ← →.
+    pub fn has_choice(&self) -> bool {
+        self.form
+            .as_ref()
+            .is_some_and(|form| form.at == FORMAT || form.at >= KEY)
+    }
+    pub fn choose(&mut self, forward: bool) {
+        let Some(form) = self.form.as_mut() else {
+            return;
+        };
+        form.problem = None;
+        if form.at == FORMAT {
+            let count = API_FORMATS.len();
+            // None is chosen at first: a wrong one is only noticed when the
+            // model does not answer.
+            let now = API_FORMATS
+                .iter()
+                .position(|(id, _)| *id == form.values[FORMAT]);
+            let next = match (now, forward) {
+                (Some(now), true) => (now + 1) % count,
+                (Some(now), false) => (now + count - 1) % count,
+                (None, true) => 0,
+                (None, false) => count - 1,
+            };
+            form.values[FORMAT] = API_FORMATS[next].0.into();
+        } else {
+            // A key must not turn up in the field that shows what is typed, nor
+            // stay behind where nobody sees it.
+            form.values[KEY].clear();
+            form.values[KEY_VARIABLE].clear();
+            form.names_variable = !form.names_variable;
+            form.at = if form.names_variable {
+                KEY_VARIABLE
+            } else {
+                KEY
+            };
         }
     }
     pub fn backspace(&mut self) {
-        if let Some(form) = self.form.as_mut() {
+        if let Some(form) = self.form.as_mut().filter(|form| form.at != FORMAT) {
             form.values[form.at].pop();
         }
     }
     pub fn type_character(&mut self, character: char) {
-        if let Some(form) = self.form.as_mut() {
+        if let Some(form) = self.form.as_mut().filter(|form| form.at != FORMAT) {
             form.values[form.at].push(character);
             form.problem = None;
         }
@@ -105,7 +154,7 @@ impl ModelControls {
         };
         if text.chars().any(char::is_control) {
             form.problem = Some("Paste a single value without control characters".into());
-        } else {
+        } else if form.at != FORMAT {
             form.values[form.at].push_str(text);
             form.problem = None;
         }

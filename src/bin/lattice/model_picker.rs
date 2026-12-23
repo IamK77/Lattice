@@ -2,7 +2,7 @@
 //! separate from the display of the facts that make that selection meaningful.
 
 use super::theme::{ACCENT, DIM, FG};
-use lattice::view::ModelView;
+use lattice::{models::catalog::api_name, view::ModelView};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
@@ -60,7 +60,7 @@ pub(super) fn picker_lines(models: &ModelView, cursor: usize) -> Vec<Line<'stati
     let dim = Style::default().fg(DIM);
     let mut fact = |label: &str, text: String| {
         lines.push(Line::from(vec![
-            Span::styled(format!("     {label:9}"), dim),
+            Span::styled(format!("     {label:12}"), dim),
             Span::styled(text, Style::default().fg(FG)),
         ]));
     };
@@ -85,7 +85,8 @@ pub(super) fn picker_lines(models: &ModelView, cursor: usize) -> Vec<Line<'stati
                 fact("endpoint", changed(&now.endpoint, &row.endpoint));
             }
             if now.dialect != row.dialect {
-                fact("dialect", changed(&now.dialect, &row.dialect));
+                let formats = changed(api_name(&now.dialect), api_name(&row.dialect));
+                fact("API format", formats);
             }
             if now.window != row.window {
                 fact(

@@ -227,9 +227,16 @@ pub(crate) fn picture(view: &dyn View, width: usize) -> Vec<Line<'static>> {
             .unwrap_or(0)
     };
     let widest = legend.iter().map(|(k, _)| k.len()).max().unwrap_or(0);
+    // The numbers and their headings come first; the bars get what is left.
+    const NUMBERS: usize = 3 + 3 + 2 + 9 + 2 + 10 + 2 + 9;
+    const BARS: usize = 16;
+    let bars = match width.saturating_sub(NUMBERS + widest) {
+        0..6 => 0,
+        room => room.min(BARS),
+    };
     out.push(Line::from(Span::styled(
         format!(
-            "   {:<w$}  {:<16}{:>9}  {:>10}  {}",
+            "   {:<w$}  {:<bars$}{:>9}  {:>10}  {}",
             "",
             "",
             "in window",
@@ -253,10 +260,14 @@ pub(crate) fn picture(view: &dyn View, width: usize) -> Vec<Line<'static>> {
             Span::styled("   █  ", Style::default().fg(material_colour(kind))),
             Span::styled(format!("{kind:<widest$}  "), Style::default().fg(FG)),
             Span::styled(
-                format!(
-                    "{:<16}",
-                    "█".repeat((share * 14.0).round().max(1.0) as usize)
-                ),
+                match bars {
+                    0 => String::new(),
+                    _ => {
+                        let most = (bars - 2) as f64;
+                        let bar = "█".repeat((share * most).round().max(1.0) as usize);
+                        format!("{bar:<bars$}")
+                    }
+                },
                 Style::default().fg(material_colour(kind)),
             ),
             Span::styled(
@@ -265,10 +276,14 @@ pub(crate) fn picture(view: &dyn View, width: usize) -> Vec<Line<'static>> {
             ),
         ]));
     }
-    out.push(Line::from(Span::styled(
-        "   ≈ split by size · ever = all that entered the window, condensed or not",
-        Style::default().fg(DIM),
-    )));
+    let note = "≈ split by size · ever = all that entered the window, condensed or not";
+    for row in wrap::wrap(&[wrap::Run::new(note, 0)], width.saturating_sub(4).max(1)) {
+        let row: String = row.into_iter().map(|run| run.text).collect();
+        out.push(Line::from(Span::styled(
+            format!("   {row}"),
+            Style::default().fg(DIM),
+        )));
+    }
     // Show what each turn added, largest first. Keep the smaller-turn total.
     let history = view.history_growth();
     if history.records > 1 && !history.leaders.is_empty() {

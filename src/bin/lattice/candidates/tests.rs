@@ -45,6 +45,14 @@ fn actual_room_limits_rows_and_keeps_the_hidden_count_inside_the_last_row() {
     assert!(text.contains("/help"));
     assert!(text.ends_with(&format!("+{}", hints.len() - 1)));
     assert!(wrap::str_cols(&text) <= 36, "{text}");
+    // A summary that is cut says so, and the count stands at the right edge.
+    let narrow = lines(&hints, 0, 6, 50);
+    assert!(narrow.iter().any(|row| row.to_string().contains('…')));
+    let last = narrow.last().unwrap().to_string();
+    assert!(wrap::str_cols(&last) >= 49, "{last}");
+    assert!(narrow
+        .iter()
+        .all(|row| wrap::str_cols(&row.to_string()) <= 50));
     assert!(wrap::str_cols(&short[0].spans[2].content) < wrap::str_cols(&hints[0].summary));
     let fitting = &hints[..3];
     let full = lines(fitting, 0, hints.len(), 200);

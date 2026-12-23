@@ -14,6 +14,19 @@ fn with(field: &str, value: Value) -> Value {
     spec
 }
 
+/// Everything but the offline scripts, which are not a service to talk to.
+#[test]
+fn every_adapter_has_a_name_that_people_read() {
+    let mut named = API_FORMATS.map(|(id, _)| id).to_vec();
+    named.push("scripted");
+    named.sort();
+    let mut adapters = ADAPTERS.to_vec();
+    adapters.sort();
+    assert_eq!(named, adapters);
+    assert_eq!(api_name("anthropic"), "Anthropic Messages");
+    assert_eq!(api_name("unknown"), "unknown");
+}
+
 #[test]
 fn every_accepted_entry_loads_back_without_a_complaint() {
     let dir = tempfile::tempdir().unwrap();

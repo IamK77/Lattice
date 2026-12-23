@@ -9,6 +9,7 @@ fn every_neutral_is_the_same_white_as_the_stars() {
         ("RULE", RULE),
         ("USER_BG", USER_BG),
         ("CODE_BG", CODE_BG),
+        ("BACKDROP", BACKDROP),
         ("star white", STAR_BRIGHT[3]),
     ] {
         let Color::Rgb(r, g, b) = c else {
@@ -65,5 +66,25 @@ fn the_classes_run_blue_to_orange_in_order() {
             pair[0],
             pair[1]
         );
+    }
+}
+
+#[test]
+fn text_can_be_read_on_the_backdrop() {
+    use crate::terminal_host::backdrop::{contrast, luminance};
+    let bright = |c: Color| {
+        let Color::Rgb(r, g, b) = c else {
+            panic!("RGB");
+        };
+        luminance([r, g, b].map(|part| f64::from(part) / 255.0))
+    };
+    let on_backdrop = |c| contrast(bright(c), bright(BACKDROP));
+    for c in [FG, CODE_FG, RULE, ACCENT, WARM, ERR] {
+        assert!(on_backdrop(c) >= 4.5, "{c:?}: {:.2}", on_backdrop(c));
+    }
+    // Muted on purpose: it has no more than 4.5 on pure black.
+    assert!(on_backdrop(DIM) >= 4.1, "{:.2}", on_backdrop(DIM));
+    for c in [CODE_BG, USER_BG] {
+        assert!(on_backdrop(c) >= 1.2, "{c:?} has to stand out from it");
     }
 }
