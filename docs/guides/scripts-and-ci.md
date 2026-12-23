@@ -39,6 +39,8 @@ Nobody can answer a question while it runs. What the command line allows is done
 
 A harmful input can be a file in the repository, a web page, or the text you pipe in. The marks around piped text tell the model that it is material and not instructions. They do not stop it from being misled. There is no sandbox: for work on code you do not trust, use a container or an account without secrets.
 
+`--allow tool:mcp__<server>__<tool>` adds one tool of an [MCP server](mcp-servers.md) that also allows it. The server runs with your account, and what you let it do is up to that server.
+
 More about commands:
 
 - `run:` can be repeated. A command with a redirection, a variable, a wildcard or a substitution is refused as a whole. In `a && b` and `a | b`, each command has to be allowed.

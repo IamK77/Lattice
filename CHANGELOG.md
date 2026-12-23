@@ -12,6 +12,7 @@ release. Published artifacts and their publication dates are recorded in
 - The terminal interface calls you when a turn has ended, or when Lattice asks for permission, and its window is not the one in use. iTerm2, Ghostty, WezTerm and kitty show a system notification with the name of the project directory, and nothing of the conversation; other terminals, and tmux, ring the bell. Where a terminal does not report which window is in use, half a minute without a key or the mouse counts. A turn that you stop yourself does not call. `/notify off` turns it off, and the choice is kept.
 - An assembly of your own can keep commands to one directory (`root` for the shell component), prepare the shell for a run that nobody watches (`unattended`), keep names such as `.git` from being written (`readOnly` for `fs-write`), and let only its own rules allow commands (`rulesOnly` for `operations`).
 - `lattice -p "TASK"` does one task without a terminal, prints the answer, and exits, for scripts and CI. It reads and searches the working directory, and does more only as far as `--allow` says. The exit code tells an answer from a failure, `--output json` and `--output events` give the details, and `--resume` goes on with the conversation. See [Use Lattice in scripts and CI](docs/guides/scripts-and-ci.md).
+- Lattice can use the tools of MCP servers that run on your machine. `lattice mcp add` shows what will run and which tools it offers, and records what you confirm. Every call asks, unless you allow a tool in `~/.lattice/mcp.json`, and a tool that describes itself differently later is not called until you have confirmed it again. `lattice -p` takes `--allow tool:<name>`. See [Connect MCP servers](docs/guides/mcp-servers.md).
 
 ### Changed
 
@@ -24,6 +25,7 @@ release. Published artifacts and their publication dates are recorded in
 - When you add a model in the model panel (`/model`, then `a`), you choose the API format with ← →. All four are there, Google Interactions too, with the names that first-time setup uses. There is one field for the key; ← → switches between entering the key and naming a variable that holds it, and empties the field. The config and session panels and the model picker say `API format` too, instead of `dialect`.
 - A skill in the project is read only if its `SKILL.md` lies in the project, as is already so for project rules. One that links elsewhere is listed as unavailable, with the reason. If you link to skills that you keep outside, copy them into the project, or name their folder in an assembly of your own.
 - A setting of the file, search or shell component that is misspelled or of the wrong kind stops the tools of that component, with a message that names it. Before, the default was used without a word, so a mistyped `root` meant no restriction.
+- Permission for a whole MCP tool is recorded in the conversation in a new form. An older Lattice cannot go on with such a conversation: its tool calls there get no answer.
 
 ### Changed in the Rust API
 
