@@ -775,12 +775,8 @@ fn warm_state_matches_full_replay_and_never_saves_live_mutations() {
         .fixture_edit(0, |row| row.tools = 999);
     warm.draft.edit().clear();
     assert_eq!(
-        warm.authorization_prompt().unwrap().unwrap().description,
-        reference
-            .authorization_prompt()
-            .unwrap()
-            .unwrap()
-            .description,
+        warm.authorization_prompt().unwrap().unwrap().asks,
+        reference.authorization_prompt().unwrap().unwrap().asks,
         "warm recovery resolves the same pending request details as full replay"
     );
     for key in [

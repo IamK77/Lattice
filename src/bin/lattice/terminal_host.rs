@@ -1971,8 +1971,12 @@ where
         .picker()
         .map(|cursor| (cursor, picker_lines(&models, cursor)));
     let authorization = view.authorization_prompt()?;
-    let mode_h = if authorization.is_some() {
-        authorization_panel::HEIGHT
+    let size = term
+        .size()
+        .map_err(backend_error::IntoIoError::into_io_error)?;
+    let mode_h = if let Some(prompt) = &authorization {
+        let width = size.width.saturating_sub(2) as usize;
+        authorization_panel::height(prompt, width, size.height as usize) as u16
     } else {
         match (&dial, &picker) {
             (Some(_), _) => 2,
@@ -2001,9 +2005,6 @@ where
     let sel = view.hint_sel().min(hint.len().saturating_sub(1));
     // Rendering and cursor navigation use the same wrapped screen rows.
     let input = view.input();
-    let size = term
-        .size()
-        .map_err(backend_error::IntoIoError::into_io_error)?;
     let input_width = size.width.saturating_sub(4).max(1) as usize;
     let input_layout = lattice::editor::InputLayout::new(&input, input_width);
     let input_h = if mode_h > 0 {
@@ -2033,11 +2034,16 @@ where
     // While commands are waited for, their rows take that line's place, in as
     // much room as everything else leaves. The transcript gives way to a list
     // to choose from, and the blank rows give way to both.
-    let transcript_h = match view.command_choice() {
-        Some(_) if authorization.is_none() => 0,
-        _ => 3,
-    };
     let tabs_h = u16::from(!view.tabs().is_empty());
+    let transcript_h = match view.command_choice() {
+        // What is asked comes before what was said.
+        _ if authorization.is_some() => {
+            let card = tabs_h + input_h + 2 + 1;
+            size.height.saturating_sub(card).min(3)
+        }
+        Some(_) => 0,
+        None => 3,
+    };
     let taken = tabs_h + transcript_h + queued_h + hint_h + flash_h + input_h + 2 + 1;
     let room = size.height.saturating_sub(taken);
     let above = u16::from(view.commands().is_empty() || room > 1);
@@ -2048,7 +2054,9 @@ where
         (true, false) => 1,
         (false, false) => u16::from(room > above + status_h),
     };
-    let think_h: u16 = if show_line {
+    let think_h: u16 = if authorization.is_some() && room < above + status_h + below {
+        0
+    } else if show_line {
         above + status_h + below
     } else {
         0

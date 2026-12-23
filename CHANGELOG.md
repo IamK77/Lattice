@@ -13,6 +13,7 @@ release. Published artifacts and their publication dates are recorded in
 - Through the Anthropic format, a new skill or tool that changes the system prompt or the tool list is taken up by the first request that comes more than 5 minutes after the last one, because the whole conversation is paid for again then. With `deepseek-v4-flash` it was taken up at once before.
 - The row at the top of the terminal lists the open conversations, the current one in bold, and is there only when there is more than one. When they do not all fit, it keeps the current one and says how many wait for an answer. `/btw`, `/tab` and `/back` work as before.
 - The panels of the terminal use plainer words: `Nothing running`, `not set`, `model id`, `source`. Work without a short number is named by what it is instead of by an internal key.
+- The card that asks for permission starts with the question, for example `Run this command?`, and with the whole command; the choices come after it. It takes up to half of the window instead of ten rows, and pages when that is not enough. `Allow for this conversation` says next to it what it would allow, such as `git push origin …, with any further arguments`. A component that the model wrote shows its code. Characters that a terminal acts on or does not show are written out. What the choices do has not changed.
 
 ### Changed in the Rust API
 
@@ -20,6 +21,7 @@ release. Published artifacts and their publication dates are recorded in
 - A model that runs out of time and stops still ends its turn with `TurnOutcome::Unanswered`, but the event that caused the turn's end can be a different one. If the adapter says within the grace period how far it got, it is that answer, a `core.model.call_completed` with the status `cancelled`, and no longer a `core.control.interrupted` whose `reason` you can show. In that case take the reason from the `core.control.deadline_exceeded` event with the same request among its `causes`; it has the `component` and its `timeoutMs`. For every other `Unanswered`, the interruption and its `reason` are there as before. An answer that is complete after all, within the grace period, counts as one.
 - `view::activity::Outcome` has a new variant, `Failed`.
 - `View::tabs` returns a list of `view::Tab` instead of a finished line of text.
+- `view::authorization_request` returns the parts of a permission request, and `view::AuthorizationPrompt` holds them in `asks` instead of a text in `description`. `view::authorization_description` still returns one text, in new words.
 
 ### Fixed
 

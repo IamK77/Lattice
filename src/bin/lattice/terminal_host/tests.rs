@@ -3576,6 +3576,29 @@ fn authorization_details_scroll_in_the_panel_and_leave_no_history_residue() {
 }
 
 #[test]
+fn authorization_panel_takes_the_room_its_window_has() {
+    let script: Vec<String> = (0..42).map(|n| format!("step-{n:02}")).collect();
+    let mut ask = test_event(trust_policy::AUTH_REQUESTED, &["call"]);
+    ask.id = "question".into();
+    ask.payload = json!({"tool":"Run", "summary":script.join("\n"), "grants":[]});
+    let mut u = ui(vec![Entry::Agent("an answer".into())], true);
+    u.note_authorization(&ask);
+    let steps = |height: u16| {
+        let rows = snapshot(&u, 60, height).rows;
+        let steps = rows.iter().filter(|row| row.contains("step-")).count();
+        assert!(rows.iter().any(|row| row.contains("> Refuse")), "{rows:#?}");
+        assert!(rows.iter().any(|row| row.contains("Run this command?")));
+        steps
+    };
+    // The choices never stand there alone, and a high window shows more.
+    for height in 9..=24 {
+        assert!(steps(height) > 0, "at {height} rows");
+    }
+    assert!(steps(24) < 10);
+    assert!(steps(48) > 15);
+}
+
+#[test]
 fn authorization_panel_ignores_modified_submit_and_repeat_keys() {
     use ratatui::crossterm::event::KeyEvent;
     let mut u = ui(vec![], false);
