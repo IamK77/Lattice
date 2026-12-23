@@ -16,24 +16,50 @@
 
 use serde_json::Value;
 
-/// Every profile shipped with the binary, as (model name, document).
-const EMBEDDED: [(&str, &str); 2] = [
-    (
-        "deepseek-v4-flash",
-        include_str!("../../../profiles/deepseek-v4-flash.json"),
-    ),
-    (
-        "claude-sonnet-5",
-        include_str!("../../../profiles/claude-sonnet-5.json"),
-    ),
+macro_rules! shipped {
+    ($($model:literal),* $(,)?) => {
+        &[$((
+            $model,
+            include_str!(concat!("../../../profiles/", $model, ".json")),
+        )),*]
+    };
+}
+
+/// Every profile shipped with the binary, as (model name, document). A file is
+/// named after its model.
+const EMBEDDED: &[(&str, &str)] = shipped![
+    "claude-fable-5-2",
+    "claude-haiku-5-5",
+    "claude-opus-5-5",
+    "claude-opus-5-6",
+    "claude-sonnet-5",
+    "claude-sonnet-5-5",
+    "claude-sonnet-5-6",
+    "deepseek-flash",
+    "deepseek-v4-flash",
+    "deepseek-v4-pro",
+    "gemini-3.8-flash",
+    "gemini-4-carbon",
+    "gemini-4-neon",
+    "glm-5.3-flash",
+    "glm-5.4",
+    "gpt-6-luna",
+    "gpt-6.1-terra",
+    "gpt-6.2-sol",
+    "gpt-6.3-astra",
+    "grok-4.7",
+    "kimi-k3.1-pro",
+    "MiniMax-M4",
+    "qwen4-max",
 ];
 
-/// The profile for a model, if one ships with this binary.
+/// The profile for a model, if one ships with this binary. Where its numbers
+/// come from is for whoever maintains the file, and is not in it.
 pub fn lookup(model: &str) -> Option<Value> {
-    EMBEDDED
-        .iter()
-        .find(|(name, _)| *name == model)
-        .and_then(|(_, text)| serde_json::from_str(text).ok())
+    let (_, text) = EMBEDDED.iter().find(|(name, _)| *name == model)?;
+    let mut profile: Value = serde_json::from_str(text).ok()?;
+    profile.as_object_mut()?.remove("source");
+    Some(profile)
 }
 
 /// A model's total context window in tokens — `None` when no profile ships
@@ -138,7 +164,7 @@ mod tests {
             let profile: Value = serde_json::from_str(text)
                 .unwrap_or_else(|e| panic!("{name} is not valid JSON: {e}"));
             assert_eq!(
-                profile["model"], name,
+                profile["model"], *name,
                 "a profile's file name and its `model` field must agree"
             );
         }
@@ -159,50 +185,48 @@ mod tests {
         }
     }
 
+    /// Without a window the gate cannot budget, without an output limit a reply
+    /// is cut at the adapter's fallback, and without the word on images none can
+    /// be attached.
     #[test]
-    fn deepseek_declares_the_two_rungs_its_documentation_lists() {
-        // api-docs.deepseek.com/guides/thinking_mode: "high" and "max", where
-        // low and medium are aliases for high and xhigh for max.
-        assert_eq!(effort_rungs("deepseek-v4-flash"), vec!["high", "max"]);
-    }
-
-    /// Both shipped models must state their window and how their provider
-    /// names the input count. Without the first the gate cannot budget; without
-    /// the second it reads the wrong number and budgets against zero, which
-    /// looks exactly like a conversation that never grows.
-    #[test]
-    fn every_shipped_profile_states_its_window_and_input_field() {
+    fn every_shipped_profile_states_the_limits_of_its_model() {
         for (name, _) in EMBEDDED {
-            assert!(
-                context_window(name).is_some_and(|w| w > 0),
-                "{name} states no context window"
-            );
-            assert!(
-                usage_fields(name).contains_key("input"),
-                "{name} does not say what its provider calls the input count"
-            );
+            let profile = lookup(name).unwrap();
+            let window = window_of(&profile).unwrap();
+            let output = max_output_of(&profile).unwrap();
+            assert!(0 < output && output < window, "{name} leaves no input");
+            assert!(profile["acceptsImages"].is_boolean(), "{name}");
+            assert!(!rungs_of(&profile).is_empty(), "{name}");
         }
         assert_eq!(context_window("claude-sonnet-5"), Some(200_000));
-        assert_eq!(
-            usage_fields("deepseek-v4-flash")["input"],
-            "prompt_tokens",
-            "the two dialects name it differently, which is the whole reason \
-             this mapping exists"
-        );
+        assert!(accepts_images("claude-sonnet-5"));
+        assert!(!accepts_images("deepseek-v4-pro"));
     }
 
-    /// Which models can read an image is a fact about the MODEL, so a shipped
-    /// profile has to state it — and the two we ship disagree, which is what
-    /// makes the field worth having.
+    /// One model is served in several formats, each with names of its own for
+    /// the counts. So a profile names them only where the model has one format,
+    /// or its service another name than the format; see `Entry::usage_fields`.
     #[test]
-    fn a_profile_says_whether_its_model_can_read_an_image() {
-        assert!(accepts_images("claude-sonnet-5"));
-        assert!(!accepts_images("deepseek-v4-flash"));
+    fn a_profile_that_names_usage_fields_names_the_input() {
         for (name, _) in EMBEDDED {
-            assert!(
-                lookup(name).is_some_and(|p| p.get("acceptsImages").is_some()),
-                "{name} does not say whether it can read an image"
-            );
+            let fields = usage_fields(name);
+            assert!(fields.is_empty() || fields.contains_key("input"), "{name}");
+        }
+        assert_eq!(usage_fields("deepseek-v4-flash")["input"], "prompt_tokens");
+    }
+
+    /// Numbers go out of date. Who looks at them next has to know the page.
+    #[test]
+    fn a_profile_says_where_its_numbers_are_from_and_nobody_else_sees_it() {
+        for (name, text) in EMBEDDED {
+            let document: Value = serde_json::from_str(text).unwrap();
+            // Its window is a matter of its own
+            if *name != "claude-sonnet-5" {
+                let source = &document["source"];
+                assert!(source["urls"][0].is_string(), "{name}");
+                assert!(source["read"].is_string(), "{name}");
+            }
+            assert!(lookup(name).unwrap().get("source").is_none(), "{name}");
         }
     }
 

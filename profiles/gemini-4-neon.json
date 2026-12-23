@@ -1,0 +1,19 @@
+{
+  "model": "gemini-4-neon",
+  "contextWindow": 1048576,
+  "maxOutputTokens": 65536,
+  "acceptsImages": true,
+  "effort": [
+    "low",
+    "medium",
+    "high",
+    "xhigh"
+  ],
+  "source": {
+    "urls": [
+      "https://aistudio.google.com/docs/models/gemini-4-neon",
+      "https://aistudio.google.com/docs/thinking"
+    ],
+    "read": "2026-12-23"
+  }
+}

@@ -1,0 +1,20 @@
+{
+  "model": "grok-4.7",
+  "contextWindow": 500000,
+  "maxOutputTokens": 128000,
+  "acceptsImages": true,
+  "effort": [
+    "low",
+    "medium",
+    "high",
+    "xhigh"
+  ],
+  "source": {
+    "urls": [
+      "https://docs.grok.com/developers/models/grok-4.7",
+      "https://docs.grok.com/developers/model-capabilities/text/reasoning",
+      "https://docs.grok.com/developers/model-capabilities/text/best-practices"
+    ],
+    "read": "2026-12-23"
+  }
+}
