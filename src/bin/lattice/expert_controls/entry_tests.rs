@@ -42,7 +42,8 @@ fn expert_panel_keyboard_and_multiline_render_preserve_the_conversation_draft() 
             .collect::<Vec<_>>()
             .join("\n");
         assert!(text.contains("保留第二行。"));
-        assert!(text.contains("F2"));
+        let keys = key_help::fit(panels::experts::keys(&ui), width - 2);
+        assert!(keys.contains(&"F2 save".to_string()), "{keys:?}");
         for line in lines {
             assert!(lattice::wrap::str_cols(&line.to_string()) <= width);
         }

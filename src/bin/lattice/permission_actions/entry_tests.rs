@@ -260,10 +260,7 @@ fn authorization_panel_selection_saves_a_flow_grant_and_disappears() {
             .iter()
             .map(|cell| cell.symbol())
             .collect();
-        assert!(
-            shown.contains("Allow for this conversation (survives reopening)"),
-            "{shown}"
-        );
+        assert!(shown.contains("  Allow for this conversation: "), "{shown}");
         assert!(!shown.contains("Trust permanently"));
         assert!(shown.contains("> Refuse request"));
         press(&mut ui, &live, KeyCode::Up);
@@ -289,8 +286,7 @@ fn authorization_panel_selection_saves_a_flow_grant_and_disappears() {
             .iter()
             .map(|cell| cell.symbol())
             .collect();
-        assert!(!shown.contains("Approve Run operation"), "{shown}");
-        assert!(!shown.contains("Authorization:"), "{shown}");
+        assert!(!shown.contains("Run this command?"), "{shown}");
         assert!(shown.contains("unsent draft"));
         assert!(
             live.session()
@@ -314,8 +310,7 @@ fn authorization_panel_selection_saves_a_flow_grant_and_disappears() {
                 .iter()
                 .map(|cell| cell.symbol())
                 .collect();
-            assert!(!shown.contains("Approve Run operation"), "{shown}");
-            assert!(!shown.contains("Authorization:"), "{shown}");
+            assert!(!shown.contains("Run this command?"), "{shown}");
         }
         live.session().send_text("same command");
         finish(&mut ui, &live);

@@ -406,7 +406,7 @@ fn the_add_form_takes_the_keyboard_and_says_what_is_missing() {
 
     press(&mut u, KeyCode::Char('a'));
     let form = screen(&u);
-    for label in ["short name", "dialect", "model", "endpoint", "key variable"] {
+    for label in ["short name", "API format", "model", "endpoint", "API key"] {
         assert!(form.contains(label), "{label} is asked for: {form}");
     }
 
@@ -427,7 +427,7 @@ fn the_add_form_takes_the_keyboard_and_says_what_is_missing() {
     let complained = screen(&u);
     assert!(u.controls.form().is_some(), "the form stays up");
     assert!(
-        complained.contains("dialect") || complained.contains("model"),
+        complained.contains("the API format is missing"),
         "it says what is missing: {complained}"
     );
 
@@ -661,7 +661,7 @@ fn files_under(home: &std::path::Path) -> view::UserFiles {
     }
 }
 
-fn ui(entries: Vec<Entry>, busy: bool) -> Ui {
+pub(super) fn ui(entries: Vec<Entry>, busy: bool) -> Ui {
     let mut domain = domain_state::Live {
         title: "test".to_string(),
         ..Default::default()
@@ -681,7 +681,7 @@ fn ui(entries: Vec<Entry>, busy: bool) -> Ui {
         transcript_cache: Default::default(),
         interface_permission: false,
         navigation: None,
-        tab_line: String::new(),
+        tabs: Vec::new(),
         replayed_through: 0,
         input_latency: Default::default(),
         initial_origin: None,
@@ -1245,7 +1245,7 @@ fn the_model_panel_shows_what_the_choice_turns_on() {
     assert!(
         listed
             .lines()
-            .any(|l| l.contains("keyless") && l.contains('!')),
+            .any(|l| l.contains("keyless") && l.contains("no key")),
         "the one with no key is flagged: {listed}"
     );
 
@@ -1564,6 +1564,73 @@ fn panel_entries_preserve_action_specific_reset_rules() {
     assert_eq!(u.panel.active(), Some(AT_MODELS));
     assert_eq!(u.panel.scroll_offset(), 0);
     assert!(u.panel.details_expanded());
+}
+
+/// The format is chosen, and one field takes the key or names a variable. What
+/// was typed as a key must not turn up in the field that is readable.
+#[test]
+fn the_model_form_chooses_a_format_and_never_shows_a_typed_key() {
+    use ratatui::crossterm::event::{KeyCode, KeyEvent};
+    for width in [60, 84] {
+        let mut u = ui(vec![], false);
+        u.panel.show(AT_MODELS);
+        let screen = |u: &Ui| snapshot(u, width, 26).rows.join("\n");
+        let press = |u: &mut Ui, code| {
+            on_key(u, None, KeyEvent::from(code), &Hit::default());
+        };
+        press(&mut u, KeyCode::Char('a'));
+        press(&mut u, KeyCode::Tab);
+        // None is chosen for the person: a wrong one shows only later, when the
+        // model does not answer.
+        assert!(!screen(&u).contains("OpenAI"));
+        assert!(screen(&u).contains("← → choose the format"));
+        for name in [
+            "OpenAI Chat Completions",
+            "OpenAI Responses",
+            "Anthropic Messages",
+            "Google Interactions",
+        ] {
+            press(&mut u, KeyCode::Right);
+            assert!(screen(&u).contains(name), "{}", screen(&u));
+        }
+        press(&mut u, KeyCode::Left);
+        // Typing, deleting and pasting leave a chosen value alone.
+        press(&mut u, KeyCode::Char('x'));
+        press(&mut u, KeyCode::Backspace);
+        absorb_paste(&mut u, "openai");
+        assert!(screen(&u).contains("Anthropic Messages"));
+
+        for _ in 0..3 {
+            press(&mut u, KeyCode::Tab);
+        }
+        let empty = screen(&u);
+        assert!(empty.contains("▸ API key"), "{empty}");
+        assert!(empty.contains("← → name a variable instead"), "{empty}");
+        assert!(!empty.contains("key variable"), "one field: {empty}");
+        assert!(!empty.contains("← → tabs"), "{empty}");
+        absorb_paste(&mut u, "sk-secret-value");
+        let masked = screen(&u);
+        assert!(masked.contains(&"•".repeat(15)), "{masked}");
+        press(&mut u, KeyCode::Right);
+        let named = screen(&u);
+        assert!(named.contains("▸ key variable"), "{named}");
+        assert!(named.contains("← → enter the key instead"), "{named}");
+        assert!(!named.contains("API key"), "one field: {named}");
+        for shown in [&masked, &named] {
+            assert!(!shown.contains("sk-") && !shown.contains("secret"));
+        }
+        assert!(!named.contains('•'), "nothing is carried over: {named}");
+        absorb_paste(&mut u, "MY_KEY");
+        assert!(screen(&u).contains("MY_KEY"), "a name is readable");
+        press(&mut u, KeyCode::Left);
+        let back = screen(&u);
+        assert!(back.contains("▸ API key"), "{back}");
+        assert!(!back.contains('•') && !back.contains("MY_KEY"), "{back}");
+        press(&mut u, KeyCode::Right);
+        let again = screen(&u);
+        assert!(again.contains("▸ key variable"), "{again}");
+        assert!(!again.contains("MY_KEY"), "it was emptied: {again}");
+    }
 }
 
 #[test]
@@ -3573,6 +3640,29 @@ fn authorization_details_scroll_in_the_panel_and_leave_no_history_residue() {
     assert!(shown.contains("saved draft"));
     assert!(!shown.contains("LAST-REVIEW-LINE"));
     assert!(!shown.contains("HISTORICAL-APPROVAL-ONLY"));
+}
+
+#[test]
+fn authorization_panel_takes_the_room_its_window_has() {
+    let script: Vec<String> = (0..42).map(|n| format!("step-{n:02}")).collect();
+    let mut ask = test_event(trust_policy::AUTH_REQUESTED, &["call"]);
+    ask.id = "question".into();
+    ask.payload = json!({"tool":"Run", "summary":script.join("\n"), "grants":[]});
+    let mut u = ui(vec![Entry::Agent("an answer".into())], true);
+    u.note_authorization(&ask);
+    let steps = |height: u16| {
+        let rows = snapshot(&u, 60, height).rows;
+        let steps = rows.iter().filter(|row| row.contains("step-")).count();
+        assert!(rows.iter().any(|row| row.contains("> Refuse")), "{rows:#?}");
+        assert!(rows.iter().any(|row| row.contains("Run this command?")));
+        steps
+    };
+    // The choices never stand there alone, and a high window shows more.
+    for height in 9..=24 {
+        assert!(steps(height) > 0, "at {height} rows");
+    }
+    assert!(steps(24) < 10);
+    assert!(steps(48) > 15);
 }
 
 #[test]

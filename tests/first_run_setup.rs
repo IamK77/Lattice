@@ -1,4 +1,4 @@
-//! Real inquire prompts and TUI handoff in a private terminal; synthetic keys only.
+//! Real prompts and TUI handoff in a private terminal; synthetic keys only.
 #![cfg(unix)]
 use std::{
     fs::File,
@@ -7,12 +7,16 @@ use std::{
     os::fd::{AsRawFd, FromRawFd},
     os::unix::process::CommandExt,
     process::{Child, Command, Stdio},
-    sync::mpsc,
+    sync::{mpsc, Mutex},
     time::{Duration, Instant},
 };
 
 #[path = "first_run_setup/diagnostics.rs"]
 mod diagnostics;
+#[path = "first_run_setup/lines.rs"]
+mod lines;
+#[path = "first_run_setup/narrow.rs"]
+mod narrow;
 
 struct Terminal {
     child: Child,
@@ -41,7 +45,7 @@ impl Terminal {
         rows: u16,
         cols: u16,
     ) -> Self {
-        Self::with_output(home, args, locale, rows, cols, false)
+        Self::with_output(home, args, locale, rows, cols, None)
     }
     fn with_output(
         home: &std::path::Path,
@@ -49,31 +53,11 @@ impl Terminal {
         locale: &str,
         rows: u16,
         cols: u16,
-        redirect_stderr: bool,
+        stderr: Option<File>,
     ) -> Self {
         // Reject an empty terminal before spawning anything into it.
         let parser = vt100::Parser::new(nonzero(rows), nonzero(cols), 100);
-        let (mut master, mut slave) = (-1, -1);
-        let mut size = libc::winsize {
-            ws_row: rows,
-            ws_col: cols,
-            ws_xpixel: 0,
-            ws_ypixel: 0,
-        };
-        assert_eq!(
-            unsafe {
-                libc::openpty(
-                    &mut master,
-                    &mut slave,
-                    std::ptr::null_mut(),
-                    std::ptr::null_mut(),
-                    std::ptr::addr_of_mut!(size),
-                )
-            },
-            0
-        );
-        let master = unsafe { File::from_raw_fd(master) };
-        let mut slave = unsafe { File::from_raw_fd(slave) };
+        let (master, mut slave) = pty(rows, cols);
         slave.write_all(b"PREVIOUS_SHELL_CONTENT\r\n").unwrap();
         let mut original = unsafe { std::mem::zeroed() };
         assert_eq!(
@@ -92,11 +76,9 @@ impl Terminal {
             .current_dir(home)
             .stdin(Stdio::from(slave.try_clone().unwrap()))
             .stdout(Stdio::from(slave.try_clone().unwrap()))
-            .stderr(Stdio::from(if redirect_stderr {
-                File::create(home.join("stderr.txt")).unwrap()
-            } else {
-                slave.try_clone().unwrap()
-            }));
+            .stderr(Stdio::from(
+                stderr.unwrap_or_else(|| slave.try_clone().unwrap()),
+            ));
         unsafe {
             command.pre_exec(|| {
                 #[allow(clippy::unnecessary_cast)]
@@ -107,7 +89,10 @@ impl Terminal {
                 Ok(())
             });
         }
-        let child = command.spawn().unwrap();
+        let child = {
+            let _held = DESCRIPTORS.lock().unwrap_or_else(|e| e.into_inner());
+            command.spawn().unwrap()
+        };
         drop(command);
         let mut reader = master.try_clone().unwrap();
         let (tx, output) = mpsc::channel();
@@ -212,6 +197,38 @@ impl Terminal {
             "terminal output flags must be restored"
         );
     }
+}
+/// Held while a terminal is opened or a program started: a program that takes
+/// over the descriptors of another test's terminal would keep it from closing.
+static DESCRIPTORS: Mutex<()> = Mutex::new(());
+fn pty(rows: u16, cols: u16) -> (File, File) {
+    let _held = DESCRIPTORS.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut master, mut slave) = (-1, -1);
+    let mut size = libc::winsize {
+        ws_row: rows,
+        ws_col: cols,
+        ws_xpixel: 0,
+        ws_ypixel: 0,
+    };
+    assert_eq!(
+        unsafe {
+            libc::openpty(
+                &mut master,
+                &mut slave,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::addr_of_mut!(size),
+            )
+        },
+        0
+    );
+    for fd in [master, slave] {
+        assert_eq!(
+            unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) },
+            0
+        );
+    }
+    unsafe { (File::from_raw_fd(master), File::from_raw_fd(slave)) }
 }
 /// The emulator rejects zero dimensions; fail the test instead of clamping them.
 fn nonzero(dimension: u16) -> NonZeroU16 {
@@ -651,7 +668,9 @@ fn narrow_chinese_pages_and_redirected_stderr_have_explicit_terminal_boundaries(
         .contents()
         .contains("PREVIOUS_SHELL_CONTENT"));
 
-    let mut redirected = Terminal::with_output(home.path(), &[], "en_US.UTF-8", 40, 120, true);
+    let stderr = File::create(home.path().join("stderr.txt")).unwrap();
+    let mut redirected =
+        Terminal::with_output(home.path(), &[], "en_US.UTF-8", 40, 120, Some(stderr));
     redirected.slave.take();
     // EOF is causal: every slave descriptor has closed. A broken detection
     // must time out rather than hang the test waiting for an invisible prompt.

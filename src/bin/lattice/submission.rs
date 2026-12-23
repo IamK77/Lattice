@@ -20,7 +20,7 @@ pub(super) fn submit(
     effort: &EffortView,
 ) -> Intent {
     // Match the raw buffer before expanding folds or trimming whitespace.
-    let candidates = candidates::slash_matches(draft.editor().text(), skills, effort);
+    let candidates = draft.hints(skills, effort);
     if !candidates.is_empty() {
         let hint = &candidates[draft.selected().min(candidates.len() - 1)];
         let name = hint.name.clone();

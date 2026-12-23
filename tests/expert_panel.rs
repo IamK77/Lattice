@@ -32,7 +32,7 @@ fn panel_copy_save_activate_and_delete_use_real_authorization_without_model_turn
         "● Needs activation",
         "● Ready",
         "Tool root",
-        "Confirm expert deletion",
+        "Delete this expert?",
         "user refused expert deletion",
         "Deleted.",
     ] {

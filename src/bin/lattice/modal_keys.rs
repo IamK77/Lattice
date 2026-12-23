@@ -26,6 +26,11 @@ pub(super) fn handle(
         KeyCode::BackTab | KeyCode::Up if controls.form().is_some() => controls.previous_field(),
         KeyCode::Backspace if controls.form().is_some() => controls.backspace(),
         KeyCode::Char(c) if controls.form().is_some() => controls.type_character(c),
+        KeyCode::Left | KeyCode::Right
+            if controls.has_choice() && panel.active() == Some(AT_MODELS) =>
+        {
+            controls.choose(key == KeyCode::Right)
+        }
         // An unrecognized form key intentionally continues into the other modes.
         KeyCode::Char('y') if controls.deletion().is_some() => return Model(Action::ConfirmDelete),
         _ if controls.deletion().is_some() => return Model(Action::CancelDelete),

@@ -53,6 +53,9 @@ pub(super) const CODE_BG: Color = Color::Rgb(30, 33, 39); // inline `code` chip 
 pub(super) const CODE_FG: Color = Color::Rgb(195, 199, 208);
 pub(super) const USER_BG: Color = Color::Rgb(37, 40, 47); // the user's question bar
 pub(super) const RULE: Color = Color::Rgb(231, 235, 244); // white input rules
+/// Under everything when the terminal is light; a dark one keeps its own. The
+/// same axis again, one step below the two backgrounds that lie on top of it.
+pub(super) const BACKDROP: Color = Color::Rgb(11, 13, 19);
 
 /// The cool accent: an O star, the hottest class there is — and so the bluest.
 /// Handles and furniture, the things you can act on.

@@ -11,16 +11,6 @@ pub(super) struct Route {
     // The bool selects the native Anthropic catalog (auth, pagination, metadata).
     pub models: Option<(&'static str, bool)>,
 }
-impl Route {
-    pub fn name(self) -> &'static str {
-        match self.adapter {
-            "anthropic" => "Anthropic Messages",
-            "responses" => "OpenAI Responses",
-            "interactions" => "Google Interactions",
-            _ => "OpenAI Chat Completions",
-        }
-    }
-}
 const fn route(adapter: &'static str, base: &'static str, models: Option<&'static str>) -> Route {
     Route {
         adapter,
