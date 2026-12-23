@@ -7,6 +7,8 @@ release. Published artifacts and their publication dates are recorded in
 
 ## [Unreleased]
 
+## [0.3.0]
+
 ### Added
 
 - In `lattice-core`, a ledger can branch: `EventLog::fork` starts one that shares another ledger's events up to a chosen one and goes on by itself, for example to have a turn done over. It copies nothing, and the first ledger can stay open. `EventLog::branch_point` and `EventLog::branches` tell which ledgers belong together, and `EventLog::remove` deletes a ledger unless something still branches from it. Delete such ledgers only that way: a branch needs the ledger it was taken from. `unstable::StreamHost::fork` starts a branch and opens its kernel. Lattice 0.2.0 and older refuse to open a branch. The terminal does not open branches yet.
