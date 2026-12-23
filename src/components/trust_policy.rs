@@ -558,7 +558,7 @@ pub fn admission_key(arguments: &Value) -> String {
     format!("sha256:{:x}", hasher.finalize())
 }
 
-fn canonical_json(value: &Value) -> String {
+pub(crate) fn canonical_json(value: &Value) -> String {
     match value {
         Value::Object(map) => {
             let sorted: std::collections::BTreeMap<&String, String> =

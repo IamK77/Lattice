@@ -241,7 +241,7 @@ pub(super) fn prompt() -> std::io::Result<()> {
         let Some(name) = decl["name"].as_str() else {
             continue;
         };
-        if lattice::preset::DEFERRED_TOOLS.contains(&name) {
+        if lattice::preset::DEFERRED_TOOLS.contains(&name) || name.starts_with("mcp__") {
             deferred.push(name.to_string());
         } else {
             resident.push(name.to_string());

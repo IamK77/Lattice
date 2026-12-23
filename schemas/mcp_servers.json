@@ -1,0 +1,62 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "The MCP servers a person has set up, in ~/.lattice/mcp.json. A mistake in one server turns off that one.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "$schema": {},
+    "mcpServers": {
+      "type": "object",
+      "description": "each server under its name, which becomes part of the names of its tools",
+      "propertyNames": {
+        "pattern": "^(?!.*__)[A-Za-z0-9]([A-Za-z0-9_-]{0,22}[A-Za-z0-9-])?$"
+      },
+      "additionalProperties": {"$ref": "#/$defs/server"}
+    }
+  },
+  "$defs": {
+    "text": {
+      "type": "string",
+      "description": "`${NAME}` stands for the variable of that name when the server is started; no other form of `${` is understood",
+      "pattern": "^([^$\\u0000]|\\$(?!\\{)|\\$\\{[A-Za-z_][A-Za-z0-9_]*\\})*$"
+    },
+    "server": {
+      "type": "object",
+      "required": ["command"],
+      "additionalProperties": false,
+      "properties": {
+        "type": {"enum": ["stdio", null], "description": "a program on this machine; servers over HTTP are not supported yet"},
+        "command": {
+          "allOf": [{"$ref": "#/$defs/text"}, {"pattern": "\\S"}, {"not": {"pattern": "^~(/|$)"}}],
+          "description": "a program in PATH, or a path that starts at `cwd`"
+        },
+        "args": {"type": "array", "items": {"$ref": "#/$defs/text"}},
+        "env": {
+          "type": "object",
+          "description": "added to HOME, LOGNAME, PATH, SHELL, TERM and USER, which every server gets; nothing else is passed on",
+          "propertyNames": {"pattern": "^[^=\\u0000]+$"},
+          "additionalProperties": {"$ref": "#/$defs/text"}
+        },
+        "cwd": {
+          "anyOf": [
+            {"type": "null"},
+            {"allOf": [{"$ref": "#/$defs/text"}, {"not": {"pattern": "^~(/|$)"}}]}
+          ],
+          "description": "where the server works, seen from where Lattice is started; without it, ~/.lattice/mcp/<name>"
+        },
+        "allow": {
+          "type": "array",
+          "description": "tools that run without asking, by the server's own names; `*` can end a name",
+          "items": {"type": "string", "pattern": "^([^*]+\\*?|\\*)$"}
+        },
+        "disabled": {"type": "boolean"},
+        "timeoutSeconds": {
+          "type": ["integer", "null"],
+          "minimum": 1,
+          "maximum": 3600,
+          "description": "for one call; 120 without it"
+        }
+      }
+    }
+  }
+}

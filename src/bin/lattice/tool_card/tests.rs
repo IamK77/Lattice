@@ -25,10 +25,30 @@ fn text(rows: &[(Line<'static>, u16)]) -> String {
 }
 
 #[test]
-fn tool_name_capitalizes() {
-    assert_eq!(capitalize("run"), "Run");
-    assert_eq!(capitalize("read_file"), "Read_file");
-    assert_eq!(capitalize(""), "");
+fn a_tool_is_called_by_its_name_and_its_server() {
+    for (tool, shown) in [
+        ("run", "Run"),
+        ("read_file", "Read_file"),
+        ("", ""),
+        ("mcp__db__get_rows", "get_rows on db"),
+        ("mcp__my_db__a__b", "a__b on my_db"),
+        ("mcp__db", "Mcp__db"),
+    ] {
+        assert_eq!(label(tool), shown);
+    }
+}
+
+/// A character that turns the line around shows, as in the question before.
+#[test]
+fn what_a_server_returns_has_nothing_hidden_in_it() {
+    let mut card = tool(vec!["safe\u{202e}elif\u{200b}\u{1b}[2J".into()]);
+    card.name = "mcp__db__get".into();
+    let shown = text(&tool_lines(&card, true, 80));
+    assert!(
+        shown.contains(r"safe\u{202e}elif\u{200b}\u{1b}[2J"),
+        "{shown}"
+    );
+    assert!(shown.contains("get on db"), "{shown}");
 }
 
 #[test]

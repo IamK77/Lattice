@@ -554,6 +554,7 @@ mod tests {
             scripted: Some(json!({"script":[{"status":"ok","text":"test answer"}]})),
             overlay: None,
             assembly: None,
+            mcp: None,
         }
     }
 

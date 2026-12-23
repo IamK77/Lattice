@@ -667,6 +667,7 @@ fn a_move_outlasts_a_change_of_tabs_and_is_told_where_it_was_asked() {
             thinking: None,
             overlay: None,
             assembly: None,
+            mcp: None,
         };
         let ledger = directory.path().join("main.jsonl");
         let (path, build) = (ledger.clone(), cfg.clone());

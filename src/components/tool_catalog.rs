@@ -108,17 +108,38 @@ impl ToolCatalog {
     }
 }
 
+/// With more names than this, those of MCP servers are only counted. A name is
+/// about 10 tokens, so this many are 1% of a window of 100,000.
+const MOST_NAMES: usize = 100;
+
 /// The prompt fragment: the names, and how to turn one into a call.
 pub fn fragment(deferred: &[String]) -> Option<String> {
     if deferred.is_empty() {
         return None;
     }
+    let mut names: Vec<String> = Vec::new();
+    let mut counted: std::collections::BTreeMap<&str, usize> = Default::default();
+    for name in deferred {
+        let server = name
+            .strip_prefix("mcp__")
+            .and_then(|rest| rest.split_once("__"));
+        match server {
+            Some((server, _)) if deferred.len() > MOST_NAMES => {
+                *counted.entry(server).or_default() += 1;
+            }
+            _ => names.push(name.clone()),
+        }
+    }
+    let counted = counted.into_iter();
+    names.extend(counted.map(|(server, tools)| {
+        format!("mcp__{server}__… ({tools} tools of the MCP server {server}: search for them)")
+    }));
     Some(format!(
         "These tools exist but are NOT in your schema, so you cannot call them \
          directly: {}.\nTo use one, call `{FIND_TOOLS}` to get its full declaration, \
          then call it through `UseDeferredTool` with its name and arguments. \
          Searching also finds tools installed during this conversation.",
-        deferred.join(", ")
+        names.join(", ")
     ))
 }
 
@@ -268,6 +289,24 @@ fn err(code: &str, message: &str) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_names_of_servers_with_many_tools_are_only_counted() {
+        let tools = |most: usize| {
+            let mut names = vec!["Browser".to_string(), "mcp__a__x".to_string()];
+            names.extend((names.len()..most).map(|n| format!("mcp__b__tool{n}")));
+            fragment(&names).unwrap()
+        };
+        let named = tools(MOST_NAMES);
+        assert!(
+            named.contains("Browser, mcp__a__x, mcp__b__tool2,"),
+            "{named}"
+        );
+        let counted = tools(MOST_NAMES + 1);
+        assert!(!counted.contains("mcp__b__tool"), "{counted}");
+        assert!(counted.contains("Browser, mcp__a__… (1 tools"), "{counted}");
+        assert!(counted.contains("mcp__b__… (99 tools"), "{counted}");
+    }
 
     #[test]
     fn repetition_does_not_change_query_weight() {

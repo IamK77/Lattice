@@ -12,7 +12,7 @@ use crate::{
 
 use super::{
     read_grants, AuthorizationSources, CommandRule, Decision, FlowGrant, GrantMatcher, GrantState,
-    Invocation, AUTH_REQUESTED, CHANNEL, DECISION, NAME, STATE,
+    Invocation, ToolRule, AUTH_REQUESTED, CHANNEL, DECISION, NAME, STATE,
 };
 
 pub fn manifest() -> ComponentManifest {
@@ -61,6 +61,7 @@ pub struct OperationPolicy {
     rules_only: bool,
     shell_tools: Vec<String>,
     rules: Vec<CommandRule>,
+    tool_rules: Vec<ToolRule>,
     sources: AuthorizationSources,
     controllers: Vec<String>,
     grants: GrantState,
@@ -108,17 +109,31 @@ impl OperationPolicy {
                 .ok_or_else(|| "rulesOnly must be true or false".to_string()),
         };
         let shell_tools = strings("shellTools", &["Run"]);
+        let tool_rules = match config.and_then(|c| c.get("toolRules")) {
+            None => Ok(Vec::new()),
+            Some(rules) => serde_json::from_value::<Vec<ToolRule>>(rules.clone())
+                .map_err(|error| error.to_string())
+                .and_then(|rules| {
+                    let shell_tools = shell_tools.as_deref().unwrap_or_default();
+                    rules.iter().try_for_each(|rule| rule.check(shell_tools))?;
+                    Ok(rules)
+                })
+                .map_err(|error| format!("toolRules: {error}")),
+        };
+
         let controllers = strings("controllers", &["ui"]);
         let invalid = invalid
             .or_else(|| shell_tools.as_ref().err().cloned())
             .or_else(|| controllers.as_ref().err().cloned())
-            .or_else(|| rules_only.as_ref().err().cloned());
+            .or_else(|| rules_only.as_ref().err().cloned())
+            .or_else(|| tool_rules.as_ref().err().cloned());
         Self {
             ask,
             // What cannot be read is not taken for permission
             rules_only: rules_only.unwrap_or(true),
             shell_tools: shell_tools.unwrap_or_default(),
             rules: rules.unwrap_or_default(),
+            tool_rules: tool_rules.unwrap_or_default(),
             sources: AuthorizationSources::from_config(config),
             controllers: controllers.unwrap_or_default(),
             grants: GrantState::default(),
@@ -218,6 +233,9 @@ impl OperationPolicy {
         }
         let tool = request.payload["tool"].as_str().unwrap_or_default();
         if !self.shell_tools.iter().any(|name| name == tool) {
+            if let Some(rule) = ToolRule::find(&self.tool_rules, tool).cloned() {
+                return self.review_tool(request, tool, &rule, ctx);
+            }
             // Existing providers keep their own confirmation and validation.
             ctx.emit(
                 "forward",
@@ -310,6 +328,72 @@ impl OperationPolicy {
             "commands":invocation.commands,"decomposed":invocation.decomposed,"grants":proposals,
             "grantScope":"This flow, including after reopening. Prefix grants do not restrict trailing arguments, working directory, or executable contents."
         })));
+        Ok(())
+    }
+
+    /// A tool that this gate has a rule for: allowed by it, by the person before,
+    /// or asked about.
+    fn review_tool(
+        &mut self,
+        request: &EventEnvelope,
+        tool: &str,
+        rule: &ToolRule,
+        ctx: &mut Ctx,
+    ) -> Result<(), String> {
+        let arguments = &request.payload["arguments"];
+        let allowed = match rule.decision {
+            Decision::Forbidden => {
+                self.deny(request, None, "A configured rule forbids this tool", ctx);
+                return Ok(());
+            }
+            Decision::Allow => Some((
+                "A configured rule allows this tool",
+                json!({"scope":"rule"}),
+            )),
+            Decision::Prompt if self.rules_only => None,
+            Decision::Prompt if rule.granted(&self.grants.matchers(), tool, arguments) => Some((
+                "The user allowed this tool for the conversation",
+                json!({"scope":"flow"}),
+            )),
+            Decision::Prompt => {
+                interface_permissions::allowance(ctx.log(), request, &self.sources.interfaces)
+                    .map_err(|e| e.to_string())?
+                    .map(|evidence| {
+                        (
+                            "A contributing source interface has live permission",
+                            json!({"scope":"interface","evidence":evidence}),
+                        )
+                    })
+            }
+        };
+        if let Some((reason, evidence)) = allowed {
+            self.forward(request, None, reason, evidence, ctx);
+            return Ok(());
+        }
+        if !self.ask {
+            let message = "This tool is not allowed, and nobody can be asked here";
+            self.deny(request, None, message, ctx);
+            return Ok(());
+        }
+        let proposals = vec![rule.proposal(tool, arguments)];
+        self.pending.insert(
+            request.id.clone(),
+            Pending {
+                request: request.clone(),
+                proposals: proposals.clone(),
+            },
+        );
+        let mut question = json!({
+            "request": request.id, "held": request.id, "key": request.id, "tool": tool,
+            "summary": format!("Call {tool} with {arguments}"), "grants": proposals,
+        });
+        if let Some(origin) = &rule.origin {
+            question["origin"] = origin.clone();
+        }
+        ctx.emit(
+            "request",
+            EventDraft::new(AUTH_REQUESTED, &[&request.id], question),
+        );
         Ok(())
     }
 

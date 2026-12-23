@@ -25,6 +25,7 @@ fn config(root: &std::path::Path) -> PresetConfig {
         ]})),
         overlay: None,
         assembly: None,
+        mcp: None,
     }
 }
 

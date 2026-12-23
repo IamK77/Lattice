@@ -21,6 +21,7 @@ fn config() -> PresetConfig {
         scripted: Some(json!({"script":[]})),
         overlay: None,
         assembly: None,
+        mcp: None,
     }
 }
 struct Live(Option<Session>);

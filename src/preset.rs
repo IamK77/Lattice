@@ -20,6 +20,7 @@ use crate::components::{
 };
 use crate::{AssemblyManifest, ComponentInstance, ComponentManifest, Factory, RuntimeKind, Wire};
 
+mod servers;
 mod unattended;
 pub use unattended::{unattended_assembly, Commands, Unattended};
 
@@ -85,6 +86,10 @@ pub struct PresetConfig {
     /// Complete user-selected baseline. Invalid documents fail startup;
     /// unlike the additive install overlay this is never silently skipped.
     pub assembly: Option<PathBuf>,
+    /// Where the person's MCP servers are set up. None = no servers, for tests
+    /// and library consumers that do not opt in.
+    #[serde(default)]
+    pub mcp: Option<crate::mcp::config::Files>,
 }
 
 impl PresetConfig {
@@ -112,6 +117,7 @@ impl PresetConfig {
                 assembly: std::env::var_os("LATTICE_ASSEMBLY")
                     .filter(|p| !p.is_empty())
                     .map(PathBuf::from),
+                mcp: mcp_from_env(),
             };
         }
         let dialect = std::env::var("LATTICE_ADAPTER").unwrap_or_else(|_| "openai".into());
@@ -187,6 +193,7 @@ impl PresetConfig {
             assembly: std::env::var_os("LATTICE_ASSEMBLY")
                 .filter(|p| !p.is_empty())
                 .map(PathBuf::from),
+            mcp: mcp_from_env(),
         }
     }
 }
@@ -298,6 +305,12 @@ pub(crate) fn overlay_from_env() -> Option<PathBuf> {
         Ok(path) => Some(PathBuf::from(path)),
         Err(_) => Some(crate::overlay::default_path()),
     }
+}
+
+fn mcp_from_env() -> Option<crate::mcp::config::Files> {
+    let home = std::env::var_os("HOME").filter(|home| !home.is_empty())?;
+    let directory = PathBuf::from(home).join(".lattice");
+    Some(crate::mcp::config::Files(directory))
 }
 
 /// The PRODUCT layer of the system prompt: who this agent is and how it works.
@@ -592,6 +605,7 @@ pub fn assembly_document(cfg: &PresetConfig) -> Result<Value, String> {
     let mut baseline = cfg.clone();
     baseline.overlay = None;
     baseline.assembly = None;
+    baseline.mcp = None;
     let (builtins, _, _) = standard(&baseline)?;
     let names = builtins.into_keys().collect();
     baseline.assembly = cfg.assembly.clone();
@@ -1095,6 +1109,19 @@ pub fn standard_at_depth(cfg: &PresetConfig, depth: u64) -> Result<StandardAssem
             return Err("complete assembly and installation overlay must be separate files".into());
         }
         assembly = crate::product_assembly::load(&mut registry, path, &assembly)?;
+    }
+    // Their own rules come with them, which a complete assembly of the
+    // person's does not have. Experts do without.
+    let mut factories = factories;
+    if let (0, Some(files)) = (depth, &cfg.mcp) {
+        let entries = crate::mcp::config::load(files);
+        if cfg.assembly.is_none() {
+            let mut parts = (registry, factories, assembly);
+            servers::add_all(&mut parts, files, entries?)?;
+            (registry, factories, assembly) = parts;
+        } else if entries.is_ok_and(|entries| !entries.is_empty()) {
+            eprintln!("note: with an assembly of your own, the servers in mcp.json are not used");
+        }
     }
     // The persistence half of hot installation: merge what the user had
     // installed. A problematic overlay is skipped whole — a startup without

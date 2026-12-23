@@ -2,8 +2,9 @@
 //! process launch choices and response shapes terminate in this adapter.
 use super::desktop_driver::{Action, DesktopDriver, Failure, Frame, Modifier, Target};
 use super::desktop_scope::{process_info, DesktopScope, WindowIdentity};
-use crate::mcp::{CallFailure, Connection, Limits};
+use crate::mcp::{secrets::Secrets, CallFailure, Connection, Era, Limits};
 use base64::{engine::general_purpose::STANDARD, Engine};
+use rmcp::model::CallToolResult;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
@@ -17,6 +18,8 @@ use tokio_util::sync::CancellationToken;
 /// long as the driver does, so the driver gets no time to wind down.
 const LIMITS: Limits = Limits {
     answer_bytes: 32 * 1024 * 1024,
+    // Its inventory of windows has a few thousand
+    answer_values: 200_000,
     request_bytes: 64 * 1024,
     start: Duration::from_secs(30),
     call: Duration::from_secs(30),
@@ -75,7 +78,7 @@ impl CuaDesktop {
                 .tempdir()
                 .map_err(|e| Failure::new(e.to_string()))?;
             let (command, environment) = launch(&executable, home.path());
-            let connection = Connection::open(command, environment, LIMITS, cancel);
+            let connection = Connection::open(command, environment, Era::Greeting, LIMITS, cancel);
             let connection = connection.map_err(driver_failure)?;
             self.connection = Some(connection);
             self.home = Some(home);
@@ -93,8 +96,8 @@ impl CuaDesktop {
     ) -> Result<Value, Failure> {
         let arguments = args.as_object().cloned().unwrap_or_default();
         let answer = self.connection(cancel)?.call(name, arguments, cancel);
-        let value = match answer {
-            Ok(result) => serde_json::to_value(result).map_err(|e| Failure::new(e.to_string()))?,
+        let value = match answer.and_then(result_of_a_tool) {
+            Ok(result) => result,
             Err(error) => {
                 let mut failure = driver_failure(error);
                 failure.may_have_run &= action;
@@ -162,9 +165,24 @@ fn require_permissions(state: &Value, input: bool) -> Result<(), Failure> {
     Ok(())
 }
 
+/// The driver's answer in the form that the protocol gives it. Another one does
+/// not tell what the driver did.
+fn result_of_a_tool(answer: Value) -> Result<Value, CallFailure> {
+    let fields = ["content", "structuredContent", "isError"];
+    let known = fields.iter().any(|field| answer.get(field).is_some());
+    let result = match answer.as_object().is_some_and(|answer| answer.is_empty()) {
+        true => Ok(CallToolResult::default()),
+        false if known => serde_json::from_value(answer).map_err(|error| error.to_string()),
+        false => Err("it is not the result of a tool".into()),
+    };
+    let result = result.and_then(|result: CallToolResult| {
+        serde_json::to_value(result).map_err(|error| error.to_string())
+    });
+    result.map_err(|why| CallFailure::after(format!("the driver's answer cannot be read: {why}")))
+}
 fn driver_failure(error: CallFailure) -> Failure {
     Failure {
-        message: format!("desktop driver: {}", error.message),
+        message: format!("desktop driver: {}", error.said(&Secrets::default())),
         interrupted: error.interrupted,
         may_have_run: error.may_have_run,
     }
@@ -450,7 +468,13 @@ for line in sys.stdin:
         );
         let mut driver = CuaDesktop::from_config(None);
         let none: [(&str, &str); 0] = [];
-        let connection = Connection::open(command, none, LIMITS, &CancellationToken::new());
+        let connection = Connection::open(
+            command,
+            none,
+            Era::Greeting,
+            LIMITS,
+            &CancellationToken::new(),
+        );
         driver.connection = Some(connection.unwrap());
         driver
             .frames
@@ -487,6 +511,21 @@ for line in sys.stdin:
             "{refused:?}"
         );
         assert!(!refused.may_have_run);
+    }
+    #[test]
+    fn an_answer_that_is_no_result_does_not_tell_what_happened() {
+        let read = result_of_a_tool(json!({"content": [], "extra": 1})).unwrap();
+        assert_eq!(read["content"], json!([]));
+        assert!(result_of_a_tool(json!({})).is_ok());
+        for answer in [
+            json!({"content": [{"type": "chart"}]}),
+            json!({"content": "text"}),
+            json!({"done": true}),
+            json!([]),
+        ] {
+            let failure = result_of_a_tool(answer.clone()).unwrap_err();
+            assert!(failure.may_have_run && !failure.refused, "{answer}");
+        }
     }
     #[test]
     fn missing_or_unknown_os_permissions_refuse_before_input() {

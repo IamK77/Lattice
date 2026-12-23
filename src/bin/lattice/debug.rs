@@ -112,6 +112,7 @@ pub(crate) fn run_debug_tui(args: Vec<String>) -> std::io::Result<()> {
         // Never inherit or write the user's real overlay.
         overlay: None,
         assembly: None,
+        mcp: None,
     };
     let models = model_catalog::from_config(&cfg);
     let debug_parts = session_build::preview(&cfg);

@@ -39,6 +39,7 @@ fn fixture() -> (Ui, Live) {
         scripted: Some(json!({"script": []})),
         overlay: None,
         assembly: None,
+        mcp: None,
     };
     let running = lattice::models::Entry {
         id: "scripted".into(),

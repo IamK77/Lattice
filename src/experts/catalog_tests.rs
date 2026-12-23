@@ -47,6 +47,7 @@ pub(super) fn setup() -> (tempfile::TempDir, Catalog, Candidate, Activation) {
         scripted: Some(json!({"script":[]})),
         overlay: None,
         assembly: None,
+        mcp: None,
     };
     let catalog = Catalog::new(Config {
         workspace: directory.path().join("project"),

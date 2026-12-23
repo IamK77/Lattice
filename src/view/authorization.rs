@@ -32,7 +32,17 @@ pub fn authorization_request(payload: &Value, arguments: &Value) -> Authorizatio
         covers: "only this same request".into(),
         ..Default::default()
     };
-    if let Some(grants) = payload["grants"].as_array() {
+    if let Some(origin) = payload["origin"].as_object() {
+        from_a_server(&mut request, origin, payload, arguments);
+    } else if summary.starts_with(&format!("Call {tool} with ")) {
+        // A rule of the assembly's asks about this tool
+        request.title = format!("Call {tool}?");
+        request.subject = given(payload, arguments);
+        if covers_any_call(payload) {
+            request.covers = format!("{tool}, until it describes itself differently");
+            request.beyond = "with any arguments".into();
+        }
+    } else if let Some(grants) = payload["grants"].as_array() {
         request.title = match tool {
             "Run" => "Run this command?".into(),
             _ => format!("Let {tool} run this command?"),
@@ -102,6 +112,43 @@ pub fn authorization_request(payload: &Value, arguments: &Value) -> Authorizatio
     }
     request.covers = printable(&request.covers).replace('\n', " ");
     request
+}
+
+/// A call to a tool that somebody else's server offers. What the server says
+/// about the tool is shown as its word.
+fn from_a_server(
+    request: &mut AuthorizationRequest,
+    origin: &serde_json::Map<String, Value>,
+    payload: &Value,
+    arguments: &Value,
+) {
+    let name = |key: &str| origin.get(key).and_then(Value::as_str).unwrap_or("?");
+    let (server, tool) = (name("server"), name("tool"));
+    request.title = format!("Call {tool} on the MCP server {server}?");
+    request.subject = given(payload, arguments);
+    if origin.get("saidToBeReadOnly") == Some(&Value::Bool(true)) {
+        let claim = "The server says that this only reads. Lattice cannot check that.";
+        request.notes.push(claim.into());
+    }
+    if covers_any_call(payload) {
+        request.covers = format!("{tool} on {server}, until it describes itself differently");
+        request.beyond = "with any arguments".into();
+    }
+}
+
+/// The arguments of a call, for a person.
+fn given(payload: &Value, arguments: &Value) -> String {
+    match arguments {
+        // Not at hand: the summary has them on one line
+        Value::Null => payload["summary"].as_str().unwrap_or_default().to_string(),
+        Value::Object(none) if none.is_empty() => "without arguments".into(),
+        _ => serde_json::to_string_pretty(arguments).unwrap_or_else(|_| arguments.to_string()),
+    }
+}
+
+fn covers_any_call(payload: &Value) -> bool {
+    let grants = payload["grants"].as_array();
+    grants.is_some_and(|grants| !grants.is_empty() && grants.iter().all(|g| g["kind"] == "tool"))
 }
 
 /// The same as lines of text, for a place without a card.
@@ -187,7 +234,7 @@ fn powers(effects: &Value) -> Option<String> {
 
 /// Write out what a terminal would act on or show as nothing, so that what is
 /// read is what is approved. Line breaks stay.
-fn printable(text: &str) -> String {
+pub fn printable(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text.chars().peekable();
     let mut before = '\n';
@@ -221,7 +268,7 @@ fn wide(c: char) -> bool {
 /// Characters without a shape of their own: what Unicode lets a program leave
 /// out (`Default_Ignorable_Code_Point`), what turns or annotates the text, and
 /// spaces that are none to a shell.
-fn unseen(c: char) -> bool {
+pub(crate) fn unseen(c: char) -> bool {
     matches!(c,
         '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}'..='\u{1160}' | '\u{17b4}'..='\u{17b5}'
         | '\u{180b}'..='\u{180f}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'

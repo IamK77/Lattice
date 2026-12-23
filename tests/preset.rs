@@ -30,6 +30,7 @@ fn scripted_config() -> PresetConfig {
         thinking: None,
         overlay: None,
         assembly: None,
+        mcp: None,
     }
 }
 

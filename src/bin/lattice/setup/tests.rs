@@ -245,6 +245,7 @@ fn cfg() -> PresetConfig {
         scripted: None,
         overlay: None,
         assembly: None,
+        mcp: None,
     }
 }
 fn first_steps(preferred: bool) -> Vec<Answer> {

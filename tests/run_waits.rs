@@ -815,6 +815,7 @@ fn the_standard_assembly_moves_and_interrupts_commands() {
         thinking: None,
         overlay: None,
         assembly: None,
+        mcp: None,
     };
     let session = Session::spawn("ui", move |renders| {
         let (registry, mut factories, assembly) = preset::standard(&cfg).unwrap();

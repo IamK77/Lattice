@@ -4,6 +4,8 @@
 //! writes down what it receives, and a named pipe that it and all it starts
 //! hold open tells when the last of them is gone.
 
+mod eras;
+mod lists;
 mod unruly;
 
 use std::io::Read;
@@ -92,7 +94,13 @@ impl Fixture {
         cancel: &CancellationToken,
     ) -> Result<Connection, CallFailure> {
         let environment = [("HERE", self.path())];
-        Connection::open(self.command(script), environment, limits, cancel)
+        Connection::open(
+            self.command(script),
+            environment,
+            Era::Greeting,
+            limits,
+            cancel,
+        )
     }
 
     fn received(&self) -> Vec<Value> {
@@ -129,6 +137,7 @@ const NOTHING: [(&str, &str); 0] = [];
 fn limits() -> Limits {
     Limits {
         answer_bytes: 1024 * 1024,
+        answer_values: 1_000,
         request_bytes: 64 * 1024,
         start: PATIENCE,
         call: PATIENCE,
@@ -151,9 +160,7 @@ fn arguments(value: Value) -> JsonObject {
 }
 
 fn call(connection: &mut Connection, value: Value) -> Result<Value, CallFailure> {
-    connection
-        .call("echo", arguments(value), &CancellationToken::new())
-        .map(|result| serde_json::to_value(result).unwrap())
+    connection.call("echo", arguments(value), &CancellationToken::new())
 }
 
 #[test]
@@ -165,7 +172,8 @@ fn a_call_arrives_once_and_as_given() {
     command.env("CARRIED", "by the command");
     let environment = [("HERE", fixture.path())];
     let cancel = CancellationToken::new();
-    let mut connection = Connection::open(command, environment, limits(), &cancel).unwrap();
+    let mut connection =
+        Connection::open(command, environment, Era::Greeting, limits(), &cancel).unwrap();
     let given = json!({"text": "first\nsecond", "path": "$HOME; `id`", "n": 1.5, "none": null});
     let result = call(&mut connection, given.clone()).unwrap();
     assert_eq!(result["structuredContent"]["arguments"], given);
@@ -201,10 +209,10 @@ serve(reply)";
     let mut connection = fixture.open(script, limits()).unwrap();
     let refused = call(&mut connection, json!({"kind": "error"})).unwrap_err();
     assert!(refused.message.contains("no such tool"), "{refused:?}");
-    assert!(refused.may_have_run && !refused.interrupted);
+    assert!(refused.may_have_run && refused.refused && !refused.interrupted);
 
     let more = call(&mut connection, json!({"kind": "more"})).unwrap_err();
-    assert!(more.may_have_run, "{more:?}");
+    assert!(more.may_have_run && !more.refused, "{more:?}");
     assert_eq!(
         fixture.calls(),
         2,
@@ -215,7 +223,7 @@ serve(reply)";
     assert_eq!(failed["isError"], true);
     assert_eq!(failed["content"][0]["text"], "disk full");
     let empty = call(&mut connection, json!({"kind": "empty"})).unwrap();
-    assert_eq!(empty["content"], json!([]));
+    assert!(empty["content"].is_null(), "as the server gave it");
     assert_eq!(fixture.calls(), 4);
 }
 
@@ -531,7 +539,13 @@ fn a_server_that_does_not_start_is_an_error_and_leaves_nothing() {
         fixture.nothing_is_left();
     }
     let missing = Command::new("/nonexistent/server");
-    let failure = Connection::open(missing, NOTHING, limits(), &CancellationToken::new());
+    let failure = Connection::open(
+        missing,
+        NOTHING,
+        Era::Greeting,
+        limits(),
+        &CancellationToken::new(),
+    );
     assert!(!failure.err().unwrap().may_have_run);
 }
 
@@ -555,7 +569,7 @@ fn an_interrupt_ends_the_start_too() {
     let never = fixture.path().join("never");
     let mut command = Command::new("touch");
     command.arg(&never);
-    let failure = Connection::open(command, NOTHING, limits(), &cancel);
+    let failure = Connection::open(command, NOTHING, Era::Greeting, limits(), &cancel);
     let failure = failure.err().unwrap();
     assert!(failure.interrupted && !failure.may_have_run, "{failure:?}");
     assert!(!never.exists(), "nothing is started after an interrupt");
