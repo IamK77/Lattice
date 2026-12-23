@@ -14,7 +14,6 @@ mod child_env;
 pub mod code_tools;
 pub mod desktop_cua;
 pub mod desktop_driver;
-pub mod desktop_mcp;
 pub mod desktop_scope;
 pub mod desktop_tools;
 pub mod environment;
