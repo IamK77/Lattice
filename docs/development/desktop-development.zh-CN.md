@@ -30,6 +30,8 @@
 
 随货适配件面向 Cua Driver 0.26.1 的 MCP 接口，但不会校验或锁定驱动版本。入口优先级为配置 `executable`、环境变量 `LATTICE_DESKTOP_DRIVER`、默认路径 `~/.lattice/drivers/desktop`。路径覆盖不构成任意程序兼容承诺。
 
+和驱动的连接在 [mcp.rs](../../src/mcp.rs)，协议部分用官方 Rust SDK `rmcp`，固定走 `initialize` 握手（2025-06-18 版）。一次调用只发一次；发出后没有回应的，标明可能已经执行，并停用这条连接。中断或超时时，立刻强制结束驱动所在的整个进程组，免得动作继续；取消通知只在来得及时送到。驱动自己退出时，进行中的调用随即结束，不等它留下的进程。空闲时关闭才逐步来：关闭它的输入，等 0.5 秒；还在就发 SIGTERM，再等 0.5 秒；最后强制结束整个进程组。
+
 驱动以 `mcp --direct` 启动，不连接共享桌面守护进程；使用独立临时 HOME、清理后的环境，并设置关闭遥测与更新检查的变量。macOS 权限属于实际启动 Lattice 的宿主。适配件检查权限而不绕过：观察需要屏幕录制，输入另需辅助功能。
 
 输入请求明确使用 `foreground` 投递，不在失败后偷偷升级方式。原焦点能否恢复由外部驱动承担，本仓真机测试没有建立无条件恢复保证，中断或终止时尤其不能承诺。
@@ -50,6 +52,7 @@
 
 ```sh
 cargo test --lib desktop
+cargo test --lib mcp
 cargo test --test desktop --test images
 cargo test --test preset the_standard_assembly_starts_and_runs_a_turn
 ```
