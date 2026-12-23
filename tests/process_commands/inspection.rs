@@ -115,10 +115,13 @@ fn builtin_file_component_speaks_only_bridge_messages_and_consumes_one_name() {
         "time":"2000-01-01T00:00:00Z","type":ce::TOOL_EXEC_STARTED,"source":"loop",
         "causes":[],"payload":{"call":"read-fixture","tool":"Read","arguments":{"path":"fixture.txt"}}});
     let input = [
-        json!({"hello":{"v":1,"instance":"fs","stream":"fixture","config":{"workspace":home.path()}}}),
+        json!({"hello":{"v":1,"instance":"fs","stream":"fixture","config":{"root":home.path()}}}),
         json!({"deliver":{"port":"execute","event":request}}),
         json!({"stop":{}}),
-    ].into_iter().map(|message| format!("{message}\n")).collect::<String>();
+    ]
+    .into_iter()
+    .map(|message| format!("{message}\n"))
+    .collect::<String>();
     let mut launch = command(home.path());
     launch.args(["component", "fs-reader", "ignored"]);
     let output = capture::output(launch, input.as_bytes(), Duration::from_secs(30)).unwrap();

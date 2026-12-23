@@ -22,23 +22,30 @@ pub(super) fn has_key(cfg: &PresetConfig) -> bool {
 }
 
 fn require_key(cfg: &PresetConfig) {
+    if let Some(problem) = missing_key(cfg) {
+        eprintln!("{problem}");
+        std::process::exit(1);
+    }
+}
+
+/// What to do about a model without a key, if there is no key.
+pub(super) fn missing_key(cfg: &PresetConfig) -> Option<String> {
     if has_key(cfg) {
-        return;
+        return None;
     }
     let catalog = lattice::models::load();
-    let reachable = catalog.iter().filter(|e| e.key_present()).count();
-    if reachable > 0 {
-        eprintln!(
-            "{:?} has no key, and this launch asked for it.\n",
+    let mut help = if catalog.iter().any(|entry| entry.key_present()) {
+        format!(
+            "{:?} has no key, and this launch asked for it.\n\n",
             cfg.model
-        );
+        )
     } else {
-        eprintln!("no model this installation can reach.\n");
-    }
+        "no model this installation can reach.\n\n".to_string()
+    };
     if catalog.is_empty() {
-        eprintln!("  the model catalog is empty");
+        help += "  the model catalog is empty\n";
     } else {
-        eprintln!("  configured models:");
+        help += "  configured models:\n";
         for entry in &catalog {
             let key = if entry.key_env.is_empty() {
                 "names no key".to_string()
@@ -48,28 +55,30 @@ fn require_key(cfg: &PresetConfig) {
                 format!("{} is NOT set", entry.key_env)
             };
             let mark = if entry.key_present() { "✓" } else { " " };
-            eprintln!("   {mark} {:<12} {:<24} {}", entry.id, entry.model, key);
+            help += &format!("   {mark} {:<12} {:<24} {}\n", entry.id, entry.model, key);
         }
     }
     let where_to = lattice::models::path()
         .map(|p| p.display().to_string())
         .unwrap_or_else(|| "~/.lattice/models.json".to_string());
-    eprintln!();
-    eprintln!("  set the key of one of them, or write a model into the catalog:");
-    eprintln!();
-    eprintln!("    {where_to}");
-    eprintln!();
-    eprintln!("      {{\"models\": {{\"my-model\": {{");
-    eprintln!("          \"adapter\": \"openai\", \"model\": \"…\",");
-    eprintln!("          \"baseUrl\": \"https://…\", \"apiKey\": \"…\"");
-    eprintln!("      }}}}}}");
-    eprintln!();
-    eprintln!("  `apiKey` holds the key itself; `apiKeyEnv` holds the NAME of a");
-    eprintln!("  variable holding it. A key in the file is a key on disk that this");
-    eprintln!("  agent can read — see the note in schemas/model_catalog.json.");
-    eprintln!();
-    eprintln!("  Or run with no model at all: LATTICE_SCRIPTED=1");
-    std::process::exit(1);
+    help += &format!(
+        r#"
+  set the key of one of them, or write a model into the catalog:
+
+    {where_to}
+
+      {{"models": {{"my-model": {{
+          "adapter": "openai", "model": "…",
+          "baseUrl": "https://…", "apiKey": "…"
+      }}}}}}
+
+  `apiKey` holds the key itself; `apiKeyEnv` holds the NAME of a
+  variable holding it. A key in the file is a key on disk that this
+  agent can read — see the note in schemas/model_catalog.json.
+
+  Or run with no model at all: LATTICE_SCRIPTED=1"#
+    );
+    Some(help)
 }
 
 /// Report malformed catalog entries while there is still a plain terminal.
@@ -123,6 +132,66 @@ fn past_ledgers(home: &Path) -> Vec<PathBuf> {
     }
 }
 
+/// The host that `lattice -p` records, also in the names of its ledgers.
+pub(super) const SCRIPTED: &str = "print";
+
+/// Whether a script opened this conversation: `<date>-<time>-print-<suffix>`.
+fn is_scripted(ledger: &Path) -> bool {
+    ledger
+        .file_stem()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.split('-').nth(2) == Some(SCRIPTED))
+}
+
+/// The newest conversation of this project that a script opened, or that a
+/// person did. Neither gets in the way of the other: a script run a hundred
+/// times does not hide the conversation somebody wants to go on with.
+fn latest(home: &Path, scripted: bool) -> Option<PathBuf> {
+    let cwd = std::env::current_dir().ok();
+    let newest = match &cwd {
+        Some(cwd) => lattice::ledgers::latest_here(home, cwd),
+        None => lattice::ledgers::all(home).into_iter().next(),
+    };
+    // Looking at every conversation takes longer, and is seldom needed
+    newest
+        .filter(|ledger| is_scripted(ledger) == scripted)
+        .or_else(|| {
+            past_ledgers(home)
+                .into_iter()
+                .find(|ledger| is_scripted(ledger) == scripted)
+        })
+}
+
+/// The ledger of a run without a terminal.
+pub(super) fn scripted_ledger(home: &Path, from: Resume) -> std::io::Result<LedgerSelection> {
+    match from {
+        Resume::Fresh => {
+            let stamp = jiff::Timestamp::now().strftime("%Y%m%d-%H%M%S").to_string();
+            let directory = lattice::ledgers::dir(home);
+            std::fs::create_dir_all(&directory)?;
+            // Several may start in the same second
+            let name = lattice::ledgers::name_for(&stamp, SCRIPTED, Some(&suffix()));
+            Ok(LedgerSelection::Fresh(directory.join(name)))
+        }
+        Resume::Latest => latest(home, true)
+            .map(LedgerSelection::Resume)
+            .ok_or_else(|| {
+                std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    "no earlier run of -p in this directory to continue",
+                )
+            }),
+        named => ledger_for(home, named).map(|(path, _)| LedgerSelection::Resume(path)),
+    }
+}
+
+/// Eight hexadecimal digits that no other run is likely to have.
+fn suffix() -> String {
+    use std::hash::{BuildHasher, Hasher};
+    let random = std::collections::hash_map::RandomState::new();
+    format!("{:08x}", random.build_hasher().finish() as u32)
+}
+
 /// Choose a ledger without opening it. A fresh launch creates only its parent.
 pub(super) fn ledger_for(home: &Path, resume: Resume) -> std::io::Result<(PathBuf, bool)> {
     match resume {
@@ -135,16 +204,13 @@ pub(super) fn ledger_for(home: &Path, resume: Resume) -> std::io::Result<(PathBu
                 false,
             ))
         }
-        Resume::Latest => match std::env::current_dir()
-            .map(|cwd| lattice::ledgers::latest_here(home, &cwd))
-            .unwrap_or_else(|_| lattice::ledgers::all(home).into_iter().next())
-        {
+        Resume::Latest => match latest(home, false) {
             Some(path) => Ok((path, true)),
             None => Err(std::io::Error::new(
                 std::io::ErrorKind::NotFound,
                 format!(
-                    "no conversation to continue — nothing yet under {}",
-                    home.join(".lattice").display()
+                    "no conversation of this directory to continue in {}",
+                    lattice::ledgers::dir(home).display()
                 ),
             )),
         },

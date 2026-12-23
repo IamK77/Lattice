@@ -6,9 +6,15 @@ use std::path::{Path, PathBuf};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
+/// Where this conversation's tools save what is too long for a result, which
+/// need not exist yet.
+pub(super) fn saved(ledger: Option<&Path>) -> Option<PathBuf> {
+    ledger.map(crate::contracts::document::documents_dir)
+}
+
 pub(super) fn directory(ledger: Option<&Path>) -> Result<PathBuf, String> {
-    let dir = match ledger {
-        Some(path) => crate::contracts::document::documents_dir(path),
+    let dir = match saved(ledger) {
+        Some(dir) => dir,
         None => tempfile::Builder::new()
             .prefix("lattice-artifacts-")
             .tempdir()

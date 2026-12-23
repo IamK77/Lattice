@@ -10,6 +10,8 @@ release. Published artifacts and their publication dates are recorded in
 ### Added
 
 - The terminal interface calls you when a turn has ended, or when Lattice asks for permission, and its window is not the one in use. iTerm2, Ghostty, WezTerm and kitty show a system notification with the name of the project directory, and nothing of the conversation; other terminals, and tmux, ring the bell. Where a terminal does not report which window is in use, half a minute without a key or the mouse counts. A turn that you stop yourself does not call. `/notify off` turns it off, and the choice is kept.
+- An assembly of your own can keep commands to one directory (`root` for the shell component), prepare the shell for a run that nobody watches (`unattended`), keep names such as `.git` from being written (`readOnly` for `fs-write`), and let only its own rules allow commands (`rulesOnly` for `operations`).
+- `lattice -p "TASK"` does one task without a terminal, prints the answer, and exits, for scripts and CI. It reads and searches the working directory, and does more only as far as `--allow` says. The exit code tells an answer from a failure, `--output json` and `--output events` give the details, and `--resume` goes on with the conversation. See [Use Lattice in scripts and CI](docs/guides/scripts-and-ci.md).
 
 ### Changed
 
@@ -20,6 +22,8 @@ release. Published artifacts and their publication dates are recorded in
 - The card that asks for permission starts with the question, for example `Run this command?`, and with the whole command; the choices come after it. It takes up to half of the window instead of ten rows, and pages when that is not enough. `Allow for this conversation` says next to it what it would allow, such as `git push origin …, with any further arguments`. A component that the model wrote shows its code. Characters that a terminal acts on or does not show are written out. What the choices do has not changed.
 - The bottom line of the terminal explains the keys of the model, component, expert and permission panels, which no longer repeat them. A model without a key says `no key` in its row instead of being marked with a symbol.
 - When you add a model in the model panel (`/model`, then `a`), you choose the API format with ← →. All four are there, Google Interactions too, with the names that first-time setup uses. There is one field for the key; ← → switches between entering the key and naming a variable that holds it, and empties the field. The config and session panels and the model picker say `API format` too, instead of `dialect`.
+- A skill in the project is read only if its `SKILL.md` lies in the project, as is already so for project rules. One that links elsewhere is listed as unavailable, with the reason. If you link to skills that you keep outside, copy them into the project, or name their folder in an assembly of your own.
+- A setting of the file, search or shell component that is misspelled or of the wrong kind stops the tools of that component, with a message that names it. Before, the default was used without a word, so a mistyped `root` meant no restriction.
 
 ### Changed in the Rust API
 
@@ -43,6 +47,7 @@ release. Published artifacts and their publication dates are recorded in
 - `Esc` closes the list of commands and keeps what you typed. Before, the bottom line offered it and nothing happened.
 - First-time setup no longer cuts words in two at the end of a line, and shows the extra page `Page details` only when the text does not fit. Before, the page came up in a window of 60 columns and 24 rows although everything fit.
 - Ctrl+U clears an address, a key or any other text you enter in first-time setup. Before, it typed the letter `u`.
+- Where the file and search tools are kept to a directory, with `LATTICE_WORKSPACE` and for experts of your own, they accept absolute paths in that directory, and can read the long output that `Run` saved for the conversation. They refuse a link that leads outside even when its target does not exist yet; before, writing to one created the file there.
 
 ## [0.3.0]
 

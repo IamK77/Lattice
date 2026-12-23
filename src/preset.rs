@@ -20,6 +20,9 @@ use crate::components::{
 };
 use crate::{AssemblyManifest, ComponentInstance, ComponentManifest, Factory, RuntimeKind, Wire};
 
+mod unattended;
+pub use unattended::{unattended_assembly, Commands, Unattended};
+
 /// The instance name of the main model — the one whose live stream a frontend
 /// surfaces. The condense model ("cmodel") is a separate background instance.
 pub const MAIN_MODEL: &str = "model";
@@ -89,7 +92,8 @@ impl PresetConfig {
     /// example uses (LATTICE_ADAPTER / LATTICE_MODEL / LATTICE_BASE_URL /
     /// LATTICE_API_KEY_ENV), plus LATTICE_SCRIPTED for a keyless run.
     pub fn from_env() -> Self {
-        if std::env::var("LATTICE_SCRIPTED").is_ok() {
+        if let Ok(script) = std::env::var("LATTICE_SCRIPTED") {
+            let (scripted, problem) = script_named(&script);
             return Self {
                 adapter: "scripted".to_string(),
                 model: "scripted".to_string(),
@@ -97,16 +101,12 @@ impl PresetConfig {
                 base_url: String::new(),
                 key_env: String::new(),
                 profile: None,
-                catalog_problems: Vec::new(),
+                catalog_problems: Vec::from_iter(problem),
                 workspace: workspace_dir(),
                 context_window: 64000,
                 usage_input_field: "input_tokens".to_string(),
                 system: default_system(),
-                scripted: Some(json!({"script": [
-                    {"status": "ok", "text": "scripted reply 1"},
-                    {"status": "ok", "text": "scripted reply 2"},
-                    {"status": "ok", "text": "scripted reply 3"},
-                ]})),
+                scripted: Some(scripted),
                 thinking: None,
                 overlay: overlay_from_env(),
                 assembly: std::env::var_os("LATTICE_ASSEMBLY")
@@ -387,6 +387,27 @@ fn search_config() -> Option<Value> {
         config["apiKeyEnv"] = json!(key_env);
     }
     Some(config)
+}
+
+/// The replies of a keyless run: those in a file, if `LATTICE_SCRIPTED` names
+/// one, in the form that `debug-tui --brain` reads.
+fn script_named(value: &str) -> (Value, Option<String>) {
+    if !value.ends_with(".json") {
+        let script = json!({"script": [
+            {"status": "ok", "stopReason": "stop", "text": "scripted reply 1"},
+            {"status": "ok", "stopReason": "stop", "text": "scripted reply 2"},
+            {"status": "ok", "stopReason": "stop", "text": "scripted reply 3"},
+        ]});
+        return (script, None);
+    }
+    let read = std::fs::read_to_string(value).map_err(|error| error.to_string());
+    match read.and_then(|text| serde_json::from_str(&text).map_err(|error| error.to_string())) {
+        Ok(script) => (script, None),
+        Err(problem) => {
+            let problem = format!("LATTICE_SCRIPTED {value}: {problem}");
+            (json!({"script": []}), Some(problem))
+        }
+    }
 }
 
 fn workspace_dir() -> Option<String> {
@@ -1438,6 +1459,23 @@ pub fn expert_host(cfg: &PresetConfig) -> crate::StreamHost {
         .redacting(crate::models::key_values(&cfg.key_env))
 }
 
+/// Take every other instance out of an assembly.
+fn keep_only(assembly: &mut AssemblyManifest, keep: &std::collections::HashSet<&str>) {
+    assembly
+        .instances
+        .retain(|name, _| keep.contains(name.as_str()));
+    // A wire naming an instance that is gone would fail inspection, which is
+    // the assembler's contradiction to resolve, not the kernel's to tolerate.
+    assembly.wires.retain(|w| {
+        let ends = [&w.from, &w.to];
+        ends.iter().all(|end| {
+            end.split('.')
+                .next()
+                .is_some_and(|instance| keep.contains(instance))
+        })
+    });
+}
+
 /// One expert's assembly: the standard one at depth 1, with every tool it does
 /// not get removed — and `subagent` removed always, because an expert that
 /// cannot hand work on had better not be offered the tool for it.
@@ -1455,19 +1493,7 @@ pub fn expert_assembly(
         .chain(expert.tools.iter())
         .copied()
         .collect();
-    assembly
-        .instances
-        .retain(|name, _| keep.contains(name.as_str()));
-    // A wire naming an instance that is gone would fail inspection, which is
-    // the assembler's contradiction to resolve, not the kernel's to tolerate.
-    assembly.wires.retain(|w| {
-        let ends = [&w.from, &w.to];
-        ends.iter().all(|end| {
-            end.split('.')
-                .next()
-                .is_some_and(|instance| keep.contains(instance))
-        })
-    });
+    keep_only(&mut assembly, &keep);
     // Only advertise deferred tools owned by the final expert assembly, not
     // unused implementations in the registry or the main stream's tool list.
     let available: std::collections::HashSet<&str> = assembly

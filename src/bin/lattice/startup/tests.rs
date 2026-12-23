@@ -146,3 +146,44 @@ fn ensure_workspace_creates_a_missing_directory() {
         "no workspace is made when none is configured"
     );
 }
+
+/// A script that runs a hundred times does not hide the conversation a person
+/// wants to go on with, and the other way round.
+#[test]
+fn conversations_of_scripts_and_of_people_are_continued_apart() {
+    let home = tempfile::tempdir().unwrap();
+    let directory = home.path().join(".lattice/ledgers");
+    std::fs::create_dir_all(&directory).unwrap();
+    let cwd = std::env::current_dir().unwrap();
+    let conversation = |name: &str, cwd: &Path| {
+        let opened = serde_json::json!({"type": "core.stream.opened", "payload": {"cwd": cwd}});
+        let path = directory.join(name);
+        std::fs::write(&path, format!("{opened}\n")).unwrap();
+        path
+    };
+    let latest = |scripted: bool| match scripted {
+        true => scripted_ledger(home.path(), Resume::Latest).map(|found| found.path().to_owned()),
+        false => ledger_for(home.path(), Resume::Latest).map(|(path, _)| path),
+    };
+    let person = conversation("20260101-000000-tui.jsonl", &cwd);
+    assert!(latest(true).is_err());
+    let script = conversation("20260102-000000-print-0a1b2c3d.jsonl", &cwd);
+    assert_eq!(latest(false).unwrap(), person);
+    assert_eq!(latest(true).unwrap(), script);
+    // Somewhere else, and newer
+    conversation("20260103-000000-tui.jsonl", Path::new("/elsewhere"));
+    conversation(
+        "20260103-000000-print-0a1b2c3d.jsonl",
+        Path::new("/elsewhere"),
+    );
+    // Not a script's, whatever comes after
+    let newer = conversation("20260102-000001-tui-print.jsonl", &cwd);
+    assert_eq!(latest(false).unwrap(), newer);
+    assert_eq!(latest(true).unwrap(), script);
+    // By name, either can be continued from either side
+    for name in ["20260101-000000-tui", "20260102-000000-print-0a1b2c3d"] {
+        let named = || Resume::Named(name.into());
+        assert!(ledger_for(home.path(), named()).is_ok());
+        assert!(scripted_ledger(home.path(), named()).unwrap().reopened());
+    }
+}
