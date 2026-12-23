@@ -7,6 +7,19 @@ release. Published artifacts and their publication dates are recorded in
 
 ## [Unreleased]
 
+### Added
+
+- An assembly of your own can keep commands to one directory (`root` for the shell component), prepare the shell for a run that nobody watches (`unattended`), keep names such as `.git` from being written (`readOnly` for `fs-write`), and let only its own rules allow commands (`rulesOnly` for `operations`).
+
+### Changed
+
+- A skill in the project is read only if its `SKILL.md` lies in the project, as is already so for project rules. One that links elsewhere is listed as unavailable, with the reason. If you link to skills that you keep outside, copy them into the project, or name their folder in an assembly of your own.
+- A setting of the file, search or shell component that is misspelled or of the wrong kind stops the tools of that component, with a message that names it. Before, the default was used without a word, so a mistyped `root` meant no restriction.
+
+### Fixed
+
+- Where the file and search tools are kept to a directory, with `LATTICE_WORKSPACE` and for experts of your own, they accept absolute paths in that directory, and can read the long output that `Run` saved for the conversation. They refuse a link that leads outside even when its target does not exist yet; before, writing to one created the file there.
+
 ## [0.3.0]
 
 ### Added
