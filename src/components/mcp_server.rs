@@ -23,7 +23,7 @@ use crate::contracts::component::{ComponentManifest, EffectSurface, PortDecl, Ru
 use crate::contracts::core_events as ce;
 use crate::contracts::event::{EventDraft, EventEnvelope};
 use crate::kernel::host::{Component, Ctx};
-use crate::mcp::config::{Confirmed, Files, Launch, Server};
+use crate::mcp::config::{Confirmed, Files, Reach, Server};
 use crate::mcp::{secrets::Secrets, tools, CallFailure, Connection, Limits};
 
 /// For an ending: the notice to the server, and its own end.
@@ -41,7 +41,7 @@ pub fn name(server: &str) -> String {
 struct Settings {
     server: String,
     files: Files,
-    launch: Launch,
+    reach: Reach,
     timeout_seconds: u64,
     confirmed: Confirmed,
 }
@@ -51,7 +51,7 @@ pub fn config(server: &str, files: &Files, set_up: &Server, confirmed: &Confirme
     json!(Settings {
         server: server.to_string(),
         files: files.clone(),
-        launch: set_up.launch.clone(),
+        reach: set_up.reach.clone(),
         timeout_seconds: set_up.timeout.as_secs(),
         confirmed: confirmed.clone(),
     })
@@ -60,7 +60,7 @@ pub fn config(server: &str, files: &Files, set_up: &Server, confirmed: &Confirme
 pub fn manifest(server: &str, set_up: &Server, confirmed: &Confirmed) -> ComponentManifest {
     let name = name(server);
     // The limit for the start holds once more for the list of its tools
-    let whole = Limits::local_server(set_up.timeout).start * 2 + set_up.timeout + END;
+    let whole = Limits::own_server(set_up.timeout).start * 2 + set_up.timeout + END;
     ComponentManifest {
         version: env!("CARGO_PKG_VERSION").to_string(),
         runtime: RuntimeKind::Inproc,
@@ -110,7 +110,8 @@ trait Talk: Send {
 impl Talk for Connection {
     fn list(&mut self, server: &str, cancel: &CancellationToken) -> Result<Offered, CallFailure> {
         // As when they were confirmed: of two with one name there is neither
-        let offered = tools::offer_all(server, &self.list_tools(cancel)?).tools;
+        let listed = self.list_tools(cancel)?;
+        let offered = tools::offer_all(server, &listed, self.marks()).tools;
         let offered = offered.into_iter();
         Ok(offered.map(|tool| (tool.name, tool.fingerprint)).collect())
     }
@@ -277,16 +278,26 @@ impl Session {
 }
 
 fn start(settings: &Settings, cancel: &CancellationToken) -> Result<Opened, NoAnswer> {
-    let filled = settings
-        .launch
+    let (server, secrets) = settings
+        .reach
         .fill(&settings.files, &settings.server)
         .map_err(|problem| NoAnswer::of(&CallFailure::before(problem), &Secrets::default()))?;
-    let limits = Limits::local_server(Duration::from_secs(settings.timeout_seconds));
-    let secrets = Secrets::new(filled.secrets);
+    let limits = Limits::own_server(Duration::from_secs(settings.timeout_seconds));
+
     let era = settings.confirmed.era;
-    match Connection::open(filled.command, filled.environment, era, limits, cancel) {
+    match Connection::to(server, era, limits, cancel) {
         Ok(connection) => Ok((Box::new(connection), secrets)),
-        Err(failure) => Err(NoAnswer::of(&failure, &secrets)),
+        Err(failure) => {
+            let failure = NoAnswer::of(&failure, &secrets);
+            let problem = match failure.interrupted {
+                true => failure.problem,
+                false => format!(
+                    "{}. The user can look into it with `lattice mcp check {}`",
+                    failure.problem, settings.server
+                ),
+            };
+            Err(NoAnswer { problem, ..failure })
+        }
     }
 }
 

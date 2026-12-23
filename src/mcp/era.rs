@@ -10,13 +10,12 @@
 //! its package. So silence counts only from a server that has just shown how
 //! long it takes to start.
 
-use std::ffi::OsString;
-use std::process::Command;
 use std::time::{Duration, Instant};
 
+use rmcp::model::ProtocolVersion;
 use tokio_util::sync::CancellationToken;
 
-use super::{CallFailure, Connection, Era, Limits, Sign};
+use super::{CallFailure, Connection, Endpoint, Era, Limits, Sign};
 
 /// For the first question. It is what the SDK gives a server too, and no loss if
 /// it is too short: the question is then asked again.
@@ -29,17 +28,20 @@ pub(super) fn is_later_error(code: i32) -> bool {
     (-32099..=-32020).contains(&code) && code != URL_ELICITATION_REQUIRED
 }
 
-/// Starts the server up to three times, each time with what `launch` gives. An
+pub(super) fn has_a_greeting(version: &ProtocolVersion) -> bool {
+    version.as_str() < ProtocolVersion::V_2026_07_28.as_str()
+}
+
+/// Starts the server up to three times, each time as `server` says. An
 /// error means that it cannot be used at all.
 pub(crate) fn find_era(
-    launch: impl Fn() -> (Command, Vec<(String, OsString)>),
+    server: impl Fn() -> Endpoint,
     limits: Limits,
     cancel: &CancellationToken,
 ) -> Result<Era, CallFailure> {
     let attempt = |era, start: Duration| {
-        let (command, environment) = launch();
         let limits = Limits { start, ..limits };
-        Connection::attempt(command, environment, era, limits, cancel).map(drop)
+        Connection::attempt(server(), era, limits, cancel).map(drop)
     };
     let discover = |time| attempt(Era::Stateless, time);
     let greet = || attempt(Era::Greeting, limits.start);
@@ -49,7 +51,13 @@ pub(crate) fn find_era(
     };
     match first.sign {
         Sign::Refused => {
-            return greet().map(|()| Era::Greeting).map_err(|not| not.failure);
+            return greet()
+                .map(|()| Era::Greeting)
+                .map_err(|not| match not.sign {
+                    // It is a later one after all, and had a reason of its own
+                    Sign::Stateless => first.failure,
+                    _ => not.failure,
+                });
         }
         Sign::Silent => {}
         Sign::Stateless | Sign::Unasked => return Err(first.failure),

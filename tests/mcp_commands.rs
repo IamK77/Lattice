@@ -399,6 +399,47 @@ fn a_pipe_cannot_say_yes() {
     assert!(!home.written());
 }
 
+/// Over HTTP: what is sent where is shown before, and a variable that is not
+/// set or a server that is not there leaves nothing behind.
+#[test]
+fn a_server_somewhere_else_is_shown_with_its_address_and_headers() {
+    let home = Home::new(json!([]));
+    let nobody = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/mcp?team=7", nobody.local_addr().unwrap());
+    drop(nobody);
+    let header = "Authorization: Bearer ${MINE}";
+    let mut command = home.command(&["add", "far", "--url", &url, "--header", header]);
+    command.env("MINE", "s3cret-value");
+    let mut person = Person::at(command);
+    let question = "Connect to it now and ask it for its tools? [y/N] ";
+    person.sees(question);
+    let shown = person.text();
+    for text in [
+        &format!("  '{url}'\n"),
+        "with the header Authorization: 'Bearer ${MINE}'",
+    ] {
+        assert!(shown.contains(text), "no {text:?} in {shown}");
+    }
+    assert!(
+        shown.contains("everything that the model sends it"),
+        "{shown}"
+    );
+    assert!(!shown.contains("Warning"), "{shown}");
+    person.types("y\n");
+    assert_eq!(person.end().code(), Some(1));
+    assert!(person.seen.contains("cannot be reached"), "{}", person.seen);
+    assert!(!person.seen.contains("s3cret-value"), "{}", person.seen);
+    assert!(!home.written());
+
+    let header = "Authorization: Bearer abcdef";
+    let mut person = Person::at(home.command(&["add", "far", "--url", &url, "--header", header]));
+    person.sees(question);
+    let warning = "Warning: the header Authorization looks like a key";
+    assert!(person.text().contains(warning), "{}", person.seen);
+    person.types("n\n");
+    person.end();
+}
+
 /// A server that does not start can say what it likes, too.
 #[test]
 fn an_error_of_the_server_s_is_not_ours() {
@@ -519,7 +560,7 @@ fn check_asks_before_it_starts_a_server_in_another_way() {
     let mut person = Person::at(home.command(&["check", "db"]));
     person.sees("API_KEY=written-out");
     person.sees("Warning: the variable API_KEY looks like a key written out");
-    person.sees("not the way to start it that you confirmed before");
+    person.sees("not the way to it that you confirmed before");
     person.answer(START, "n");
     assert_eq!(person.end().code(), Some(1));
     assert_eq!(home.starts(), starts);

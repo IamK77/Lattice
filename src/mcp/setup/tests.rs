@@ -5,6 +5,7 @@ use std::time::Instant;
 use serde_json::{json, Value};
 
 use super::*;
+use crate::mcp::config::{Launch, Remote};
 use crate::own_home::ran_in_own_home;
 
 /// `tools` is the list, `about` what the greeting says besides the protocol.
@@ -35,7 +36,12 @@ fn launch(script: &str) -> Launch {
 fn look_at(script: &str) -> Result<Look, String> {
     let home = tempfile::tempdir().unwrap();
     let files = Files(home.path().into());
-    look(&files, "s", &launch(script), &CancellationToken::new())
+    look(
+        &files,
+        "s",
+        &launch(script).into(),
+        &CancellationToken::new(),
+    )
 }
 
 fn tool(name: &str, description: &str) -> Value {
@@ -105,12 +111,24 @@ fn an_error_is_safe_to_print_and_does_not_repeat_a_secret() {
     let files = Files(home.path().into());
     let mut launch = launch("run([], refuse='bad \\x1b[2J token ' + os.environ['TOKEN'])");
     launch.env.insert("TOKEN".into(), "${MINE}".into());
-    let error = look(&files, "s", &launch, &CancellationToken::new()).unwrap_err();
+    let error = look(
+        &files,
+        "s",
+        &launch.clone().into(),
+        &CancellationToken::new(),
+    )
+    .unwrap_err();
     assert!(error.contains("bad \\u{1b}[2J token [redacted]"), "{error}");
     assert!(!error.contains("hunter2"));
 
     launch.env.insert("TOKEN".into(), "${NOT_THERE}".into());
-    let error = look(&files, "s", &launch, &CancellationToken::new()).unwrap_err();
+    let error = look(
+        &files,
+        "s",
+        &launch.clone().into(),
+        &CancellationToken::new(),
+    )
+    .unwrap_err();
     assert!(error.contains("NOT_THERE is not set"), "{error}");
 }
 
@@ -141,7 +159,7 @@ fn a_tool_that_repeats_a_value_is_left_out() {
         ..Default::default()
     };
     let secrets = Secrets::new(vec!["hunter22".into()]);
-    let look = Look::of("s", Era::Greeting, about, listed, &secrets);
+    let look = Look::of("s", Era::Greeting, about, listed, true, &secrets);
     assert_eq!(look.said.len(), 1);
     assert_eq!(look.confirmed.tools[0].name, "a");
     let left: Vec<_> = look.left_out.iter().map(|left| &left.name[..]).collect();
@@ -157,7 +175,14 @@ fn a_server_that_never_answers_ends_the_look() {
     let cancel = CancellationToken::new();
     let since = Instant::now();
     let soon = Some(Duration::from_millis(300));
-    let error = look_within(&files, "s", &launch("time.sleep(600)"), soon, &cancel).unwrap_err();
+    let error = look_within(
+        &files,
+        "s",
+        &launch("time.sleep(600)").into(),
+        soon,
+        &cancel,
+    )
+    .unwrap_err();
     assert!(error.contains("300ms"), "{error}");
     assert!(since.elapsed() < Duration::from_secs(20));
 }
@@ -173,7 +198,7 @@ fn changes_are_new_changed_and_gone() {
             .map(ListedTool)
             .collect();
         let secrets = Secrets::default();
-        Look::of("s", Era::Greeting, About::default(), tools, &secrets).confirmed
+        Look::of("s", Era::Greeting, About::default(), tools, true, &secrets).confirmed
     };
     let before = of(json!([
         tool("same", "x"),
@@ -233,7 +258,7 @@ fn a_key_written_out_is_noticed_and_its_value_not_repeated() {
                 .collect(),
             cwd: None,
         };
-        keys_written_out(&launch)
+        keys_written_out(&launch.into())
     };
     let key = "sk-abcdefghijklmnop1234";
     for args in [
@@ -264,4 +289,22 @@ fn a_key_written_out_is_noticed_and_its_value_not_repeated() {
         &[("API_KEY", "${MINE}"), ("REGION", "eu"), ("TOKEN", "")]
     )
     .is_empty());
+
+    let places = |url: &str, name: &str, value: &str| {
+        let headers = [(name.to_owned(), value.to_owned())].into();
+        let url = url.to_owned();
+        keys_written_out(&Reach::Remote(Remote { url, headers }))
+    };
+    let plain = "https://example.com/mcp?team=7";
+    assert_eq!(
+        places(plain, "Authorization", "Bearer abc"),
+        ["the header Authorization"]
+    );
+    assert_eq!(places(plain, "X-Team", key), ["the header X-Team"]);
+    assert_eq!(
+        places(&format!("{plain}&key={key}"), "X-Team", "7"),
+        ["the address"]
+    );
+    assert!(places(plain, "Authorization", "Bearer ${MINE}").is_empty());
+    assert!(places(plain, "X-Team", "7").is_empty());
 }

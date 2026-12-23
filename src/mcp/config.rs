@@ -11,10 +11,16 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::time::Duration;
 
+use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
+use reqwest::Url;
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use super::Era;
+use super::http::{is_here, Address};
+use super::secrets::Secrets;
+use super::setup::tells_a_key;
+use super::{Endpoint, Era};
 
 mod files;
 #[cfg(test)]
@@ -58,7 +64,7 @@ impl Files {
 /// One entry of `mcp.json`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Server {
-    pub launch: Launch,
+    pub reach: Reach,
     /// Tools that do not ask, by the server's own names. `*` may end a name.
     pub allow: Vec<String>,
     /// For one call
@@ -69,28 +75,44 @@ impl Server {
     /// Reads one entry. The error is for the person who wrote it.
     pub fn read(entry: &Value) -> Result<Self, String> {
         let kind = entry.get("type").and_then(Value::as_str);
-        match kind {
-            Some("http" | "streamable-http") => return Err(OVER_HTTP.into()),
-            None if entry.get("command").is_none() && entry.get("url").is_some() => {
-                return Err(OVER_HTTP.into())
-            }
+        let remote = match kind {
+            Some("http" | "streamable-http") => true,
+            None => entry.get("command").is_none() && entry.get("url").is_some(),
+            Some("stdio") => false,
             Some("sse") => {
                 return Err(
                     "the transport `sse` is deprecated, and Lattice does not have it".into(),
                 )
             }
-            Some("stdio") | None => {}
             Some(other) => return Err(format!("its type {other:?} is not known")),
-        }
-        let written = Written::read(entry)?;
-        let launch = Launch {
-            command: written.command,
-            args: written.args,
-            env: written.env,
-            cwd: written.cwd,
         };
-        launch.check()?;
-        for name in &written.allow {
+        let (reach, allow, timeout) = match remote {
+            true => {
+                let written: WrittenRemote = read(entry, "url")?;
+                let remote = Remote {
+                    url: written.url,
+                    headers: written.headers,
+                };
+                remote.check()?;
+                (
+                    Reach::Remote(remote),
+                    written.allow,
+                    written.timeout_seconds,
+                )
+            }
+            false => {
+                let written: Written = read(entry, "command")?;
+                let launch = Launch {
+                    command: written.command,
+                    args: written.args,
+                    env: written.env,
+                    cwd: written.cwd,
+                };
+                launch.check()?;
+                (Reach::Local(launch), written.allow, written.timeout_seconds)
+            }
+        };
+        for name in &allow {
             let rest = name.strip_suffix('*').unwrap_or(name);
             if name.is_empty() || rest.contains('*') {
                 return Err(format!(
@@ -98,7 +120,7 @@ impl Server {
                 ));
             }
         }
-        let timeout = written.timeout_seconds.map_or(TIMEOUT, Duration::from_secs);
+        let timeout = timeout.map_or(TIMEOUT, Duration::from_secs);
         if timeout.is_zero() || timeout > LONGEST_TIMEOUT {
             let most = LONGEST_TIMEOUT.as_secs();
             return Err(format!(
@@ -106,8 +128,8 @@ impl Server {
             ));
         }
         Ok(Self {
-            launch,
-            allow: written.allow,
+            reach,
+            allow,
             timeout,
         })
     }
@@ -120,8 +142,6 @@ impl Server {
         })
     }
 }
-
-const OVER_HTTP: &str = "Lattice cannot connect to servers over HTTP yet";
 
 /// An entry as it is in the file.
 #[derive(Deserialize)]
@@ -142,21 +162,212 @@ struct Written {
     timeout_seconds: Option<u64>,
 }
 
-impl Written {
-    fn read(entry: &Value) -> Result<Self, String> {
-        Self::deserialize(entry).map_err(|error| {
-            // Serde names only a field it does not know. So look for the one
-            // without which the rest is right.
-            let command = entry.get("command").filter(|command| command.is_string());
-            let fields = entry.as_object().into_iter().flatten();
-            let wrong = fields.into_iter().find(|(name, value)| {
-                let alone = json!({"command": command.unwrap_or(&json!("x")), *name: value});
-                Self::deserialize(&alone).is_err()
-            });
-            match wrong {
-                Some((name, _)) => format!("`{name}`: {error}"),
-                None => error.to_string(),
+/// The same for a server over HTTP.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct WrittenRemote {
+    #[serde(rename = "type")]
+    _type: Option<String>,
+    url: String,
+    #[serde(default)]
+    headers: BTreeMap<String, String>,
+    #[serde(default)]
+    allow: Vec<String>,
+    #[serde(default, rename = "disabled")]
+    _disabled: bool,
+    timeout_seconds: Option<u64>,
+}
+
+/// `needed` is the one field that has to be there.
+fn read<T: DeserializeOwned>(entry: &Value, needed: &str) -> Result<T, String> {
+    T::deserialize(entry).map_err(|error| {
+        // Serde names only a field it does not know. So look for the one
+        // without which the rest is right.
+        let there = entry.get(needed).filter(|field| field.is_string());
+        let fields = entry.as_object().into_iter().flatten();
+        let wrong = fields.into_iter().find(|(name, value)| {
+            let alone = json!({needed: there.unwrap_or(&json!("x")), *name: value});
+            T::deserialize(&alone).is_err()
+        });
+        match wrong {
+            Some((name, _)) => format!("`{name}`: {error}"),
+            None => error.to_string(),
+        }
+    })
+}
+
+/// Where a server is, as it was written: `${NAME}` is not filled in. What was
+/// confirmed is this, so that another program or address is another server.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Reach {
+    /// A program on this machine
+    Local(Launch),
+    /// Somewhere else, over HTTP
+    Remote(Remote),
+}
+
+impl Reach {
+    pub fn fingerprint(&self) -> String {
+        super::tools::fingerprint_of(&json!(self))
+    }
+
+    /// Ready to connect, with what the variables held. That must not get into a
+    /// record. The error names a variable that is not set, or one that holds a
+    /// key of Lattice's own.
+    pub(crate) fn fill(&self, files: &Files, server: &str) -> Result<(Endpoint, Secrets), String> {
+        let mut secrets = BTreeSet::new();
+        let endpoint = match self {
+            Self::Local(launch) => launch.fill(files, server, &mut secrets)?,
+            Self::Remote(remote) => Endpoint::Remote(remote.fill(&mut secrets)?),
+        };
+        Ok((endpoint, Secrets::new(secrets.into_iter().collect())))
+    }
+
+    /// Whether the variables it names are there and may be used, without
+    /// touching the disk.
+    fn variables(&self) -> Result<(), String> {
+        let texts: Vec<&String> = match self {
+            Self::Local(launch) => {
+                let texts = launch.args.iter().chain(launch.env.values());
+                texts.chain([&launch.command]).chain(&launch.cwd).collect()
             }
+            Self::Remote(remote) => remote.headers.values().collect(),
+        };
+        for text in texts {
+            variables::fill(text, &mut BTreeSet::new())?;
+        }
+        Ok(())
+    }
+}
+
+impl From<Launch> for Reach {
+    fn from(launch: Launch) -> Self {
+        Self::Local(launch)
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Remote {
+    pub url: String,
+    #[serde(default)]
+    pub headers: BTreeMap<String, String>,
+}
+
+/// What the connection itself has to say in these, and nobody else.
+const TAKEN: [&str; 9] = [
+    "accept",
+    "connection",
+    "content-length",
+    "content-type",
+    "expect",
+    "host",
+    "te",
+    "transfer-encoding",
+    "upgrade",
+];
+
+impl Remote {
+    fn address(&self) -> Result<Url, String> {
+        if self.url.contains("${") {
+            return Err(
+                "`url`: a variable has no place in it. Put a key into `headers`, and write the \
+                 rest out"
+                    .into(),
+            );
+        }
+        // A browser forgives much, and then goes somewhere else than it seems
+        let odd = |c: char| !matches!(c, '!'..='~') || c == '\\';
+        if self.url.contains(odd) {
+            return Err(
+                "`url`: only the letters, digits and signs of ASCII have a place in it, without \
+                 spaces and `\\`. A name in other letters begins with xn-- there"
+                    .into(),
+            );
+        }
+        let url = Url::parse(&self.url).map_err(|error| format!("`url`: {error}"))?;
+        let after = self.url.split_once("://").map_or("", |(_, after)| after);
+        let written = after.split(['/', '?', '#']).next().unwrap_or_default();
+        let meant = url.host_str().unwrap_or_default();
+        match url.scheme() {
+            "https" => {}
+            "http" if is_here(&url) => {}
+            _ => {
+                return Err(
+                    "`url`: it has to begin with https://. Only a server on this machine can do \
+                     with http://"
+                        .into(),
+                )
+            }
+        }
+        if written.contains('@') || url.fragment().is_some() {
+            return Err("`url`: a name, a password or a `#` has no place in it".into());
+        }
+        let (host, port) = written.split_at_checked(meant.len()).unwrap_or(("", ""));
+        let known = |c: char| c.is_ascii_alphanumeric() || "-._:[]".contains(c);
+        let whole = port.is_empty() || port.starts_with(':');
+        if !written.chars().all(known) {
+            return Err(format!(
+                "`url`: {written:?} is not how the name of a host is written"
+            ));
+        }
+        if !host.eq_ignore_ascii_case(meant) || !whole {
+            return Err(format!("`url`: write {meant:?} for the host {written:?}"));
+        }
+        Ok(url)
+    }
+
+    /// Everything that does not depend on the variables.
+    fn check(&self) -> Result<(), String> {
+        self.address()?;
+        let mut seen = BTreeSet::new();
+        for (name, value) in &self.headers {
+            let wrong = |why: &str| Err(format!("`headers`: {name:?} {why}"));
+            let Ok(header) = name.parse::<HeaderName>() else {
+                return wrong("is not the name of a header");
+            };
+            if TAKEN.contains(&header.as_str()) || header.as_str().starts_with("mcp-") {
+                return wrong("is for Lattice to set");
+            }
+            if !seen.insert(header.as_str().to_owned()) {
+                return wrong("is there twice");
+            }
+            variables::names(value).map_err(|error| format!("`headers`: {name}: {error}"))?;
+            // Every variable stands for something, which is looked at when it
+            // is filled in
+            if HeaderValue::from_str(value).is_err() {
+                return wrong("has a value that no header can have");
+            }
+        }
+        Ok(())
+    }
+
+    fn fill(&self, secrets: &mut BTreeSet<String>) -> Result<Address, String> {
+        let mut headers = HeaderMap::new();
+        let mut token = false;
+        for (name, written) in &self.headers {
+            let value = variables::fill(written, secrets)?;
+            let filled = !variables::names(written)?.is_empty();
+            if let Some((_, key)) = value.trim().split_once(' ').filter(|_| filled) {
+                // `Bearer` can be in the variable, and what comes back need not
+                // have it
+                secrets.insert(key.into());
+            }
+            token |= filled || tells_a_key(name);
+            let value = HeaderValue::from_str(value.trim()).map_err(|_| {
+                format!("the header {name} would get a value that no header can have")
+            })?;
+            headers.insert(
+                name.parse::<HeaderName>().map_err(|e| e.to_string())?,
+                value,
+            );
+        }
+        let url = self.address()?;
+        Ok(Address {
+            url,
+            headers,
+            token,
         })
     }
 }
@@ -174,21 +385,14 @@ pub struct Launch {
     pub cwd: Option<String>,
 }
 
-/// The same with every `${NAME}` filled in, ready to start.
-pub struct Filled {
-    pub command: Command,
-    /// All of the server's environment
-    pub environment: Vec<(String, OsString)>,
-    /// What the variables held. It must not get into a record.
-    pub secrets: Vec<String>,
-}
-
 impl Launch {
-    /// The error names a variable that is not set, or one that holds a key of
-    /// Lattice's own.
-    pub fn fill(&self, files: &Files, server: &str) -> Result<Filled, String> {
-        let mut secrets = BTreeSet::new();
-        let mut fill = |text: &str| variables::fill(text, &mut secrets);
+    fn fill(
+        &self,
+        files: &Files,
+        server: &str,
+        secrets: &mut BTreeSet<String>,
+    ) -> Result<Endpoint, String> {
+        let mut fill = |text: &str| variables::fill(text, secrets);
 
         let directory = match &self.cwd {
             // From where Lattice was started
@@ -219,17 +423,10 @@ impl Launch {
         for (name, value) in &self.env {
             environment.insert(name.clone(), fill(value)?.into());
         }
-        Ok(Filled {
+        Ok(Endpoint::Process {
             command,
             environment: environment.into_iter().collect(),
-            secrets: secrets.into_iter().collect(),
         })
-    }
-
-    /// What was confirmed is this way to start it. Another command, argument,
-    /// variable or directory can make another program of it.
-    pub fn fingerprint(&self) -> String {
-        super::tools::fingerprint_of(&json!(self))
     }
 
     /// Everything that does not depend on the variables.
@@ -258,16 +455,6 @@ impl Launch {
         let texts = texts.chain([&self.command]).chain(&self.cwd);
         if texts.into_iter().any(|text| text.contains('\0')) {
             return Err("a text in it has a character that no program can be given".into());
-        }
-        Ok(())
-    }
-
-    /// Whether the variables it names are there and may be used, without
-    /// touching the disk.
-    fn variables(&self) -> Result<(), String> {
-        let texts = self.args.iter().chain(self.env.values());
-        for text in texts.chain([&self.command]).chain(&self.cwd) {
-            variables::fill(text, &mut BTreeSet::new())?;
         }
         Ok(())
     }
@@ -336,9 +523,9 @@ pub fn load(files: &Files) -> Result<Vec<Entry>, String> {
         let Some(record) = records.get(name) else {
             return Err(format!("you have not confirmed its tools yet. {ask}"));
         };
-        if record.launch != server.launch.fingerprint() {
+        if record.launch != server.reach.fingerprint() {
             return Err(format!(
-                "it is started in another way than the one you confirmed. {ask}"
+                "it is reached in another way than the one you confirmed. {ask}"
             ));
         }
         if !record.is_about(name) {
@@ -378,7 +565,7 @@ fn usable(written: &BTreeMap<String, Value>, name: &str) -> Result<Server, Strin
         return Err("another server has the same name but for its letter case".into());
     }
     let server = Server::read(&written[name])?;
-    server.launch.variables()?;
+    server.reach.variables()?;
     Ok(server)
 }
 
