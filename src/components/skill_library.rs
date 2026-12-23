@@ -615,7 +615,7 @@ impl SkillInstaller {
             let _ = std::fs::remove_dir_all(&staging);
             let payload = match fetch_error {
                 crate::fetch::FetchError::Cancelled => {
-                    error("skill.cancelled", "installation cancelled", "request")
+                    json!({"status": "cancelled", "result": "Nothing was installed."})
                 }
                 crate::fetch::FetchError::Failed(why) => {
                     error("skill.fetch_failed", &why, "environment")

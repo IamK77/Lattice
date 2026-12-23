@@ -208,6 +208,39 @@ fn interruption_status_ignores_tool_and_auxiliary_interruptions() {
     assert!(frame(&mut ui).contains("Done"));
 }
 
+/// The adapter was told to stop and said how far it got. That is the ending,
+/// and why it had to stop is on the ledger before it.
+#[test]
+fn a_model_call_that_answers_after_its_deadline_is_timed_out() {
+    let model = "test";
+    for (cause, components, status, expected) in [
+        (2, &[model] as &[_], "cancelled", "Timed out"),
+        (2, &["observer", model], "cancelled", "Timed out"),
+        (2, &[model, "observer"], "cancelled", "Timed out"),
+        // It was done by then.
+        (2, &[model], "ok", "Done"),
+        // Somebody else was slow, or with another call.
+        (2, &["observer"], "cancelled", "Interrupted"),
+        (1, &[model], "cancelled", "Interrupted"),
+    ] {
+        let mut events = interrupted("unused")[..2].to_vec();
+        for component in components {
+            let late = json!({"component":component,"timeoutMs":1});
+            events.push(event(3, core_events::DEADLINE_EXCEEDED, Some(cause), late));
+        }
+        let answer = json!({"status":status,"text":"half of it"});
+        events.push(event(4, core_events::MODEL_CALL_COMPLETED, Some(2), answer));
+        let reply = json!({"text":"half of it","cancelled":status == "cancelled"});
+        events.push(event(5, core_events::OUTPUT_REPLY, Some(4), reply));
+        events.push(event(6, core_events::TURN_COMPLETED, Some(4), json!({})));
+        let mut ui = Ui::replayed(&events);
+        let screen = frame(&mut ui);
+        assert_eq!(ui.turn_status(), expected);
+        assert!(screen.contains(expected), "{screen}");
+        assert!(screen.contains("half of it"), "{screen}");
+    }
+}
+
 #[test]
 fn interruption_status_rejects_old_endings_and_quiet_after_new_activity() {
     let mut ui = Ui::replayed(&interrupted("deadline"));

@@ -405,6 +405,21 @@ struct Outstanding {
     deadline: Option<Instant>,
     /// Set once cancelled: when the wind-down grace expires
     grace_deadline: Option<Instant>,
+    /// It was cancelled because its deadline passed
+    overdue: bool,
+}
+
+/// How a call ends whose component ran past its deadline and did not answer.
+const OVERDUE: (&str, &str) = (
+    "deadline",
+    "this call ran past its deadline and was cancelled",
+);
+
+/// What a component leaves behind when it is given up on.
+struct Retired {
+    held: Vec<String>,
+    /// Those of them that had run past their deadline
+    overdue: Vec<String>,
 }
 
 /// Handle for feeding events into the kernel from outside the component world
@@ -1279,6 +1294,7 @@ impl Kernel {
                 let manifest = self.manifests.get(&instance);
                 let timeout = manifest.and_then(|m| m.handle_timeout_ms);
                 let workers = manifest.and_then(|m| m.concurrency).unwrap_or(1).max(1);
+                self.settle_overdue(&instance, &event);
                 if let Some(queue) = self.outstanding.get_mut(&instance) {
                     // Remove the one that finished, by name. With one worker
                     // that is always the front; with several it is whichever
@@ -1382,8 +1398,8 @@ impl Kernel {
         earliest
     }
 
-    /// Whichever delivery's clock ran out: first the deadline (auto-cancel,
-    /// recorded as a deadline interrupt), then the grace (declared crashed).
+    /// Whichever delivery's clock ran out: first the deadline (recorded, and the
+    /// delivery cancelled), then the grace (declared crashed).
     ///
     /// Looked up by id, never by taking the queue's front: with several
     /// workers two deliveries can come due together, and reading the front
@@ -1408,24 +1424,39 @@ impl Kernel {
         }
         if active.deadline.is_some_and(|due| due <= now) {
             // The watchman: nobody at the keyboard, the deadline cancels.
-            active.token.cancel();
+            let token = active.token.clone();
             active.deadline = None;
             active.grace_deadline = Some(now + grace);
-            // DELIVERED, not merely recorded — the same as every other way a
-            // call can end. The requester is waiting for this result, and the
-            // component's own death will not supply it: by then the call HAS
-            // an ending (this one) and is not settled twice.
-            self.settle_chain(
-                event_id,
-                "deadline",
-                "this call ran past its deadline and was cancelled",
-                json!({"component": instance}),
+            active.overdue = true;
+            // Not an ending. A component that winds down says itself how far
+            // it got, and two endings would be two answers to one call. If it
+            // says nothing, the call is settled when it returns or is given up
+            // on, whichever comes first.
+            let manifest = self.manifests.get(instance);
+            let timeout = manifest.and_then(|m| m.handle_timeout_ms);
+            self.record_kernel_event(
+                ce::DEADLINE_EXCEEDED,
+                &[event_id],
+                json!({"component": instance, "timeoutMs": timeout}),
             );
+            token.cancel();
+        }
+    }
+
+    /// A component returned from a delivery. If it had run past its deadline
+    /// and still owes the answer, it was told to stop and will not send one.
+    fn settle_overdue(&mut self, instance: &str, event_id: &str) {
+        let queue = self.outstanding.get(instance);
+        let overdue = |it: &Outstanding| it.overdue && it.event_id == event_id;
+        if queue.is_some_and(|queue| queue.iter().any(overdue)) {
+            let mut held = self.held_by(instance);
+            held.retain(|id| id == event_id);
+            self.settle_held(instance, &held, OVERDUE.0, OVERDUE.1);
         }
     }
 
     /// Stop admission and cancel every delivery, including queued work.
-    fn retire(&mut self, instance: &str) -> Option<Vec<String>> {
+    fn retire(&mut self, instance: &str) -> Option<Retired> {
         if !self.outstanding.contains_key(instance) {
             return None;
         }
@@ -1440,7 +1471,9 @@ impl Kernel {
         self.witnessed.remove(instance);
         self.threads.remove(instance);
         self.in_flight -= queue.len();
-        Some(held)
+        let mut overdue = held.clone();
+        overdue.retain(|id| queue.iter().any(|it| it.overdue && it.event_id == *id));
+        Some(Retired { held, overdue })
     }
 
     fn component_failed(
@@ -1460,8 +1493,10 @@ impl Kernel {
                 affected.push(id.clone());
             }
         }
-        if let Some(held) = self.retire(instance) {
-            affected.extend(held);
+        let mut overdue = Vec::new();
+        if let Some(retired) = self.retire(instance) {
+            affected.extend(retired.held);
+            overdue = retired.overdue;
         }
         affected.sort();
         affected.dedup();
@@ -1482,6 +1517,7 @@ impl Kernel {
                 "phase": if processing.is_some() { "handle" } else { "restore" },
                 "affected": affected, "ledger": self.ledger_path}),
         );
+        self.settle_held(instance, &overdue, OVERDUE.0, OVERDUE.1);
         self.settle_held(
             instance,
             &affected,
@@ -1495,7 +1531,7 @@ impl Kernel {
     /// thread is orphaned if stuck), reconcile in-flight accounting. The
     /// kernel and every other component keep running.
     fn declare_dead(&mut self, instance: &str, processing: Option<&str>, why: &str) {
-        let Some(held) = self.retire(instance) else {
+        let Some(Retired { held, overdue }) = self.retire(instance) else {
             return;
         };
         let causes = self
@@ -1509,6 +1545,7 @@ impl Kernel {
             &causes,
             json!({"component": instance, "processing": processing, "detail": why}),
         );
+        self.settle_held(instance, &overdue, OVERDUE.0, OVERDUE.1);
         self.settle_held(
             instance,
             &held,
@@ -2108,6 +2145,7 @@ impl Kernel {
                         token,
                         deadline,
                         grace_deadline: None,
+                        overdue: false,
                     });
                 self.in_flight += 1;
             }
@@ -2324,6 +2362,7 @@ impl Kernel {
                         token,
                         deadline,
                         grace_deadline: None,
+                        overdue: false,
                     });
                 self.in_flight += 1;
                 let manifest = self.manifests.get(&dest);

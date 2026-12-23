@@ -21,6 +21,8 @@ struct State {
     closed: usize,
     fail_second: bool,
     cancel_first: bool,
+    /// The first action goes on until it is told to stop
+    never_done: bool,
 }
 struct FakeDesktop {
     state: Arc<Mutex<State>>,
@@ -71,6 +73,9 @@ impl DesktopDriver for FakeDesktop {
         if state.cancel_first && state.actions.len() == 1 {
             cancel.cancel();
         }
+        while state.never_done && !cancel.is_cancelled() {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
         if state.fail_second && state.actions.len() == 2 {
             return Err(Failure {
                 message: "connection lost after mouse down".into(),
@@ -89,6 +94,10 @@ impl Component for Client {
     fn handle(&mut self, _: &str, _: &EventEnvelope, _: &mut Ctx) {}
 }
 fn kernel(path: Option<&std::path::Path>, state: Arc<Mutex<State>>, name: &str) -> Kernel {
+    let mut desktop = desktop_tools::manifest();
+    if state.lock().unwrap().never_done {
+        desktop.handle_timeout_ms = Some(1);
+    }
     let mut client = desktop_tools::manifest();
     client.name = "client".into();
     client.entry = "builtin:client".into();
@@ -101,7 +110,7 @@ fn kernel(path: Option<&std::path::Path>, state: Arc<Mutex<State>>, name: &str) 
     client.outputs = vec![PortDecl::new("run", &[ce::TOOL_EXEC_STARTED])];
     let registry = [
         ("client".into(), client),
-        (desktop_tools::NAME.into(), desktop_tools::manifest()),
+        (desktop_tools::NAME.into(), desktop),
     ]
     .into();
     let mut factories: HashMap<String, Factory> = HashMap::new();
@@ -280,8 +289,29 @@ fn cancellation_keeps_partial_details_without_fabricating_a_completed_result() {
         .find(|e| e.event_type == ce::INTERRUPTED && e.payload.get("details").is_some())
         .unwrap();
     assert_eq!(interrupted.payload["details"]["completedActions"], 1);
+    assert_eq!(interrupted.payload["by"], "user");
     assert_eq!(state.lock().unwrap().actions.len(), 1);
     assert_eq!(state.lock().unwrap().observations, 0);
+}
+#[test]
+fn desktop_work_that_runs_out_of_time_is_not_blamed_on_the_person() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = Arc::new(Mutex::new(State {
+        never_done: true,
+        ..Default::default()
+    }));
+    let mut kernel = kernel(Some(&dir.path().join("ledger.jsonl")), state, "Fake");
+    call(
+        &mut kernel,
+        "slow",
+        json!({"operation":"act","target":"chosen","actions":[{"type":"type","text":"first"},{"type":"type","text":"must not run"}]}),
+    );
+    let events = kernel.log().replay(1).unwrap();
+    let ended = |e: &&EventEnvelope| lattice::core_events::is_outcome(&e.event_type);
+    let endings: Vec<_> = events.iter().filter(ended).collect();
+    assert_eq!(endings.len(), 1, "{endings:#?}");
+    assert_eq!(endings[0].payload["by"], "deadline");
+    assert!(endings[0].payload["details"].is_object());
 }
 #[test]
 fn a_nonpersistent_host_cannot_start_desktop_actions() {

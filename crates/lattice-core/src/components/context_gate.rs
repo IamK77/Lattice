@@ -1423,9 +1423,15 @@ impl ContextGate {
             return self.compact_without_summary(event, false, LATE, ctx);
         }
         if event.payload["status"] != "ok" {
+            let overdue = ctx
+                .log()
+                .ran_out_of_time(event)
+                .map_err(|e| e.to_string())?;
             return self.compact_without_summary(event, event.payload["status"] == "error",
                 if event.payload["status"] == "error" {
                     "Background compaction failed; automatic attempts are paused. Use /compact to request one retry, or change the model"
+                } else if overdue {
+                    "Compaction ran out of time"
                 } else {
                     "Compaction cancelled"
                 }, ctx);

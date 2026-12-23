@@ -145,6 +145,16 @@ fn kernel_with(
     options: KernelOptions,
     loop_config: Option<Value>,
 ) -> Kernel {
+    kernel_timed(meet, options, loop_config, None)
+}
+
+/// With a deadline for the model.
+fn kernel_timed(
+    meet: Option<Arc<Barrier>>,
+    options: KernelOptions,
+    loop_config: Option<Value>,
+    model_timeout_ms: Option<u64>,
+) -> Kernel {
     let part = |name: &str, inputs, outputs| ComponentManifest {
         name: name.into(),
         version: "0".into(),
@@ -194,6 +204,7 @@ fn kernel_with(
     registry.get_mut("tool").unwrap().tools = ["work", "act"]
         .map(|name| json!({"name": name, "description": "", "parameters": {"type": "object"}}))
         .to_vec();
+    registry.get_mut("model").unwrap().handle_timeout_ms = model_timeout_ms;
     registry.get_mut("model").unwrap().events = vec![EventTypeDecl::new(
         "model.chatter",
         "Something nobody listens to",
@@ -425,6 +436,21 @@ fn a_turn_says_how_it_ended() {
         assert_eq!(end.event.causes, end.reply.unwrap().causes);
         after = end.event.seq;
     }
+}
+
+/// The model winds down and says how far it got. Nobody interrupted it.
+#[test]
+fn a_model_that_runs_out_of_time_leaves_the_turn_unanswered() {
+    let kernel = kernel_timed(None, KernelOptions::default(), None, Some(1));
+    let driver = StreamDriver::spawn(kernel);
+    say(&driver, "hold").unwrap();
+    let end = driver.wait_turn(0, LONG).unwrap();
+    assert_eq!(end.outcome, TurnOutcome::Unanswered);
+    assert_eq!(text(&end), "hold");
+    let log = driver.stop().unwrap();
+    assert!(!log
+        .any(|e| e.event_type == ce::INTERRUPTED && e.payload["by"] == "deadline")
+        .unwrap());
 }
 
 #[test]

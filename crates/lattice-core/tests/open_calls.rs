@@ -3,6 +3,8 @@
 //! A component that is still inside `handle` holds a delivery, which the kernel
 //! sees. One that has returned and means to answer later holds nothing but the
 //! call, which is merely open on the ledger. Both owe an answer.
+//!
+//! And of one whose component runs past its deadline: it gets one ending.
 #![cfg(unix)]
 
 use std::collections::HashMap;
@@ -28,6 +30,9 @@ fn component(name: &str, inputs: Vec<PortDecl>, outputs: Vec<PortDecl>) -> Compo
         ..Default::default()
     }
 }
+
+const CALLS: [&str; 2] = [ce::TOOL_EXEC_STARTED, ce::MODEL_CALL_STARTED];
+const ANSWERS: [&str; 2] = [ce::TOOL_EXEC_COMPLETED, ce::MODEL_CALL_COMPLETED];
 
 /// A driver that asks for tools, and up to three components on its wire.
 struct Setup {
@@ -62,7 +67,7 @@ impl Component for Takes {
 }
 
 fn input() -> Vec<PortDecl> {
-    vec![PortDecl::new("in", &[ce::TOOL_EXEC_STARTED])]
+    vec![PortDecl::new("in", &CALLS)]
 }
 
 impl Seat {
@@ -115,7 +120,11 @@ impl Seat {
 impl Setup {
     /// All of them hear the driver; `wires` adds more.
     fn start(self, wires: &[(&str, &str)]) -> Running {
-        let out = PortDecl::new("out", &[ce::TOOL_EXEC_STARTED]);
+        self.start_with(wires, KernelOptions::default())
+    }
+
+    fn start_with(self, wires: &[(&str, &str)], options: KernelOptions) -> Running {
+        let out = PortDecl::new("out", &CALLS);
         let driver = component(
             "driver",
             vec![PortDecl::new("faults", &[ce::INTERRUPTED])],
@@ -141,7 +150,6 @@ impl Setup {
             }
             registry.insert(name, seat.manifest);
         }
-        let options = KernelOptions::default();
         let mut kernel = Kernel::start(&assembly, &registry, &mut factories, options).unwrap();
         let wakes = kernel.take_wake_receiver().unwrap();
         Running { kernel, wakes }
@@ -160,8 +168,16 @@ struct Running {
 
 impl Running {
     fn ask(&mut self, tool: &str) {
-        let call = json!({"call": tool, "tool": tool, "arguments": {}});
-        let call = EventDraft::new(ce::TOOL_EXEC_STARTED, &[], call);
+        self.ask_for(ce::TOOL_EXEC_STARTED, tool);
+    }
+
+    fn ask_for(&mut self, kind: &str, tool: &str) {
+        let call = if kind == ce::TOOL_EXEC_STARTED {
+            json!({"call": tool, "tool": tool, "arguments": {}})
+        } else {
+            json!({"model": "m", "input": {"parts": [], "fingerprint": "sha256:x"}})
+        };
+        let call = EventDraft::new(kind, &[], call);
         self.kernel.injector("driver").emit("out", call);
         self.run();
     }
@@ -545,4 +561,167 @@ fn a_process_that_stops_when_told_is_no_crash() {
     let log = stream.kernel.shutdown();
     let events = log.replay(1).unwrap();
     assert!(events.iter().all(|e| e.event_type != ce::COMPONENT_CRASHED));
+}
+
+// ── The component runs past its deadline ────────────────
+
+/// What it does once it is told to stop.
+#[derive(Clone, Copy)]
+enum Stopped {
+    Answers(&'static str),
+    Returns,
+    Breaks,
+    /// Stays, until the test is over
+    Stays,
+}
+
+/// Does nothing until it is told to stop. The deadline is the only one to do
+/// that here, so the order of events does not depend on the clock.
+struct Slow(
+    Stopped,
+    std::sync::Arc<std::sync::Mutex<mpsc::Receiver<()>>>,
+);
+
+impl Component for Slow {
+    fn handle(&mut self, _: &str, event: &EventEnvelope, ctx: &mut Ctx) {
+        while !ctx.cancelled() {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        match self.0 {
+            Stopped::Answers(status) => {
+                let kind = match event.event_type.as_str() {
+                    ce::MODEL_CALL_STARTED => ce::MODEL_CALL_COMPLETED,
+                    _ => ce::TOOL_EXEC_COMPLETED,
+                };
+                let call = &event.payload["call"];
+                let answer = json!({"call": call, "status": status, "result": "half of it"});
+                ctx.emit("outcome", EventDraft::new(kind, &[&event.id], answer));
+            }
+            Stopped::Returns => {}
+            Stopped::Breaks => panic!("broken on purpose"),
+            Stopped::Stays => drop(self.1.lock().unwrap().recv()),
+        }
+    }
+}
+
+/// The sender is what `Stays` waits for.
+fn slow(name: &str, stopped: Stopped) -> (Seat, mpsc::Sender<()>) {
+    let (over, wait) = mpsc::channel();
+    let wait = std::sync::Arc::new(std::sync::Mutex::new(wait));
+    let mut seat = Seat::provider(name);
+    seat.manifest.outputs = vec![PortDecl::new("outcome", &ANSWERS)];
+    seat.manifest.handle_timeout_ms = Some(1);
+    seat.factory = Some(Box::new(move |_| Box::new(Slow(stopped, wait.clone()))));
+    (seat, over)
+}
+
+fn types(stream: &Running) -> Vec<String> {
+    let events = stream.kernel.log().replay(1).unwrap().into_iter();
+    let events = events.filter(|e| e.event_type != ce::STREAM_OPENED);
+    events.map(|e| e.event_type).collect()
+}
+
+#[test]
+fn what_a_component_answers_after_its_deadline_is_the_only_ending() {
+    for (call, answer) in CALLS.into_iter().zip(ANSWERS) {
+        for status in ["cancelled", "ok"] {
+            let (seat, _over) = slow("provider", Stopped::Answers(status));
+            let mut stream = start([seat]);
+            stream.ask_for(call, "slow");
+            assert_eq!(types(&stream), [call, ce::DEADLINE_EXCEEDED, answer]);
+            let events = stream.kernel.log().replay(2).unwrap();
+            assert_eq!(events[1].causes, [events[0].id.clone()]);
+            let deadline = json!({"component": "provider", "timeoutMs": 1});
+            assert_eq!(events[1].payload, deadline);
+            // The answer is as the component wrote it.
+            assert_eq!(events[2].causes, [events[0].id.clone()]);
+            assert_eq!(events[2].payload["status"], status);
+            let reader = stream.kernel.log().reader();
+            assert!(reader.ran_out_of_time(&events[2]).unwrap());
+            stream.kernel.shutdown();
+        }
+    }
+}
+
+#[test]
+fn a_process_that_answers_after_its_deadline_gives_the_only_ending() {
+    let directory = tempfile::tempdir().unwrap();
+    let answers = r#"
+for message in lines():
+    if "deliver" in message:
+        event = message["deliver"]["event"]
+    elif "cancel" in message:
+        say({"emit": {"port": "outcome", "type": "core.tool.exec_completed", "causes": [event["id"]],
+            "payload": {"call": event["payload"]["call"], "status": "cancelled", "result": "half"}}})
+        processed()
+    elif "stop" in message:
+        break
+"#;
+    let mut seat = Seat::process(directory.path(), answers);
+    seat.manifest.handle_timeout_ms = Some(1);
+    let mut stream = start([seat]);
+    stream.ask("slow");
+    let ending = ce::TOOL_EXEC_COMPLETED;
+    assert_eq!(types(&stream), [CALLS[0], ce::DEADLINE_EXCEEDED, ending]);
+    stream.kernel.shutdown();
+}
+
+#[test]
+fn a_component_that_stops_without_an_answer_leaves_a_deadline_interruption() {
+    for call in CALLS {
+        let (seat, _over) = slow("provider", Stopped::Returns);
+        let mut stream = start([seat]);
+        stream.ask_for(call, "slow");
+        assert_eq!(
+            types(&stream),
+            [call, ce::DEADLINE_EXCEEDED, ce::INTERRUPTED]
+        );
+        let ending = &stream.all(ce::INTERRUPTED)[0];
+        assert_eq!(ending.payload["by"], "deadline");
+        assert!(stream.kernel.witnessed_by("driver", &ending.id).unwrap());
+        // It is still there, and is asked again.
+        assert!(stream.all(ce::COMPONENT_CRASHED).is_empty());
+        stream.kernel.shutdown();
+    }
+}
+
+#[test]
+fn a_component_that_does_not_stop_is_given_up_on_after_the_grace_period() {
+    for stopped in [Stopped::Breaks, Stopped::Stays] {
+        let (seat, over) = slow("provider", stopped);
+        let grace_period = Duration::from_millis(50);
+        let options = KernelOptions {
+            grace_period,
+            ..Default::default()
+        };
+        let mut stream = Setup { seats: vec![seat] }.start_with(&[], options);
+        stream.ask("slow");
+        assert_eq!(stream.endings("slow"), ["deadline"]);
+        assert_eq!(stream.all(ce::COMPONENT_CRASHED).len(), 1);
+        drop(over);
+        stream.kernel.shutdown();
+    }
+}
+
+/// Slow to look at a call is not slow to answer it.
+#[test]
+fn the_deadline_of_an_observer_does_not_end_the_call() {
+    let (mut observer, _over) = slow("observer", Stopped::Returns);
+    observer.manifest.outputs.clear();
+    let mut stream = start([Seat::owner("provider", &["slow"]), observer]);
+    stream.ask("slow");
+    let deadlines = stream.all(ce::DEADLINE_EXCEEDED);
+    assert_eq!(deadlines[0].payload["component"], "observer");
+    assert!(stream.endings("slow").is_empty());
+    // Nor does it make the provider's own answer a late one.
+    let asked = &deadlines[0].causes[0];
+    let answer = json!({"call": "slow", "status": "cancelled", "result": "stopped"});
+    let answer = EventDraft::new(ce::TOOL_EXEC_COMPLETED, &[asked], answer);
+    stream.kernel.injector("provider").emit("outcome", answer);
+    stream.run();
+    assert_eq!(stream.endings("slow"), ["cancelled"]);
+    let answer = &stream.all(ce::TOOL_EXEC_COMPLETED)[0];
+    let reader = stream.kernel.log().reader();
+    assert!(!reader.ran_out_of_time(answer).unwrap());
+    stream.kernel.shutdown();
 }

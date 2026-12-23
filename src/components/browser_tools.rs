@@ -78,12 +78,24 @@ impl BrowserTools {
                 Ok(value) => value,
                 Err(error) => json!({"problem":error}),
             };
+            let by = match super::interruption::stopped_by(ctx, &causes) {
+                Ok(by) => by,
+                Err(error) => {
+                    let affected = [request.id.clone()];
+                    ctx.fail(
+                        "read why a browser batch was stopped",
+                        error.to_string(),
+                        &affected,
+                    );
+                    return;
+                }
+            };
             ctx.emit(
                 "interrupted",
                 EventDraft::new(
                     ce::INTERRUPTED,
                     &causes,
-                    json!({"by":"user","call":request.payload["call"],"details":details}),
+                    json!({"by":by,"call":request.payload["call"],"details":details}),
                 ),
             );
             return;
