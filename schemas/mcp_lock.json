@@ -1,0 +1,56 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "What a person has confirmed about their MCP servers, in ~/.lattice/mcp.lock.json. Lattice writes it.",
+  "type": "object",
+  "required": ["v", "servers"],
+  "properties": {
+    "v": {"const": 1, "description": "raised when a field changes its meaning or goes away"},
+    "servers": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "required": ["launch", "era", "tools"],
+        "properties": {
+          "launch": {
+            "$ref": "#/$defs/fingerprint",
+            "description": "of the command, arguments, variables and directory as they are written in mcp.json; another one has to be confirmed again"
+          },
+          "era": {
+            "enum": ["greeting", "stateless"],
+            "description": "which protocol the server speaks: the one with a greeting, up to 2025-11-25, or the one without, from 2026-07-28 on"
+          },
+          "tools": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["name", "offered_as", "declaration", "fingerprint"],
+              "properties": {
+                "name": {"type": "string", "minLength": 1, "description": "the server's own name for it"},
+                "offered_as": {"type": "string", "pattern": "^mcp__[A-Za-z0-9_-]+$", "maxLength": 128},
+                "declaration": {
+                  "type": "object",
+                  "description": "what the model gets to read",
+                  "required": ["name", "description", "parameters", "effects"],
+                  "properties": {
+                    "name": {"type": "string"},
+                    "description": {"type": "string"},
+                    "parameters": {"type": "object"},
+                    "effects": {"type": "object"}
+                  }
+                },
+                "said_to_be_read_only": {"type": "boolean", "description": "the server's word, which decides nothing"},
+                "fingerprint": {
+                  "$ref": "#/$defs/fingerprint",
+                  "description": "of the name, title, description, both schemas and annotations as the server gives them"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "fingerprint": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}
+  }
+}

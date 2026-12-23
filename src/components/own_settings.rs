@@ -22,6 +22,8 @@ const ENTRIES: &[&str] = &[
     "drivers",
     "expert-definitions",
     "expert-activations",
+    "mcp.json",
+    "mcp.lock.json",
 ];
 
 /// Whether writing to `path` would change one of Lattice's own settings.
@@ -161,6 +163,8 @@ mod tests {
             ("models.json", "../../dotfiles/models.json"),
             ("prompts", "../../dotfiles/prompts"),
             ("assembly.json", "../../dotfiles/not-yet.json"),
+            ("mcp.json", "../../dotfiles/servers.json"),
+            ("mcp.lock.json", "../../dotfiles/confirmed.json"),
         ] {
             let link = place.at("home/.lattice").join(name);
             std::os::unix::fs::symlink(target, link).unwrap();
@@ -172,6 +176,8 @@ mod tests {
             "dotfiles/models.json",
             "dotfiles/prompts/mine.md",
             "dotfiles/not-yet.json",
+            "dotfiles/servers.json",
+            "dotfiles/confirmed.json",
         ] {
             assert!(place.holds(path), "{path}");
         }

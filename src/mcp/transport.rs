@@ -12,8 +12,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use rmcp::model::{
-    ClientJsonRpcMessage, ClientResult, ErrorCode, ErrorData, JsonRpcMessage, RequestId,
-    ServerJsonRpcMessage,
+    ClientJsonRpcMessage, ClientRequest, ClientResult, ErrorCode, ErrorData, JsonRpcMessage,
+    RequestId, ServerJsonRpcMessage,
 };
 use rmcp::RoleClient;
 use serde_json::Value;
@@ -21,8 +21,8 @@ use tokio::io::AsyncWriteExt;
 use tokio::process::{ChildStdin, ChildStdout};
 use tokio::sync::{mpsc, oneshot};
 
-use super::incoming::{understand, Line, Lines};
-use super::Limits;
+use super::incoming::{understand, Asked, Line, Lines};
+use super::{Era, Limits};
 
 /// How many replies may wait to be written. A server can ask faster than it
 /// reads, and what it asks beyond that gets none.
@@ -43,7 +43,7 @@ pub(super) struct Transport {
 #[derive(Default)]
 pub(super) struct State {
     /// The request that has no answer yet
-    asked: Mutex<Option<RequestId>>,
+    asked: Mutex<Option<Asked>>,
     /// Some of the latest request has reached the server
     begun: AtomicBool,
     /// Replies to the server that are not written yet
@@ -112,6 +112,7 @@ impl Transport {
     pub fn new(
         output: std::process::ChildStdout,
         input: std::process::ChildStdin,
+        era: Era,
         limits: &Limits,
     ) -> io::Result<(Self, Arc<State>)> {
         let output = Lines::new(ChildStdout::from_std(output)?, limits.answer_bytes);
@@ -126,16 +127,15 @@ impl Transport {
             request_bytes: limits.request_bytes,
             state: state.clone(),
         };
-        tokio::spawn(read(output, found, transport.replies()));
+        let replies = Replies {
+            queue: transport.queue.clone(),
+            request_bytes: transport.request_bytes,
+            state: state.clone(),
+            // The later protocol has no questions, and forbids an answer to one
+            wanted: era == Era::Greeting,
+        };
+        tokio::spawn(read(output, limits.answer_values, found, replies));
         Ok((transport, state))
-    }
-
-    fn replies(&self) -> Replies {
-        Replies {
-            queue: self.queue.clone(),
-            request_bytes: self.request_bytes,
-            state: self.state.clone(),
-        }
     }
 }
 
@@ -150,7 +150,14 @@ impl rmcp::transport::Transport<RoleClient> for Transport {
     ) -> impl Future<Output = Result<(), SendError>> + Send + 'static {
         let kind = match &message {
             JsonRpcMessage::Request(request) => {
-                *self.state.asked.lock().expect("no panic while held") = Some(request.id.clone());
+                let asked = Asked {
+                    id: request.id.clone(),
+                    greeting: matches!(
+                        request.request,
+                        ClientRequest::InitializeRequest(_) | ClientRequest::DiscoverRequest(_)
+                    ),
+                };
+                *self.state.asked.lock().expect("no panic while held") = Some(asked);
                 Kind::Request
             }
             _ => Kind::Notification,
@@ -236,6 +243,7 @@ async fn write(mut input: ChildStdin, mut queued: mpsc::Receiver<Outgoing>, stat
 
 async fn read(
     mut output: Lines<ChildStdout>,
+    most_values: usize,
     found: mpsc::Sender<ServerJsonRpcMessage>,
     replies: Replies,
 ) {
@@ -247,7 +255,7 @@ async fn read(
             Err(reason) => break reason,
         };
         let asked = state.asked.lock().expect("no panic while held").clone();
-        match understand(line, asked.as_ref()) {
+        match understand(line, asked.as_ref(), most_values) {
             Ok(Line::Answer(answer)) => {
                 *state.asked.lock().expect("no panic while held") = None;
                 if found.send(*answer).await.is_err() {
@@ -266,6 +274,7 @@ struct Replies {
     queue: mpsc::Sender<Outgoing>,
     request_bytes: usize,
     state: Arc<State>,
+    wanted: bool,
 }
 
 impl Replies {
@@ -273,7 +282,7 @@ impl Replies {
     fn reply(&self, id: RequestId, method: &str) {
         let replying = &self.state.replying;
         // Only the reader adds to it, one line after the other
-        if replying.load(Ordering::SeqCst) >= REPLIES {
+        if !self.wanted || replying.load(Ordering::SeqCst) >= REPLIES {
             return;
         }
         replying.fetch_add(1, Ordering::SeqCst);

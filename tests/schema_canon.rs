@@ -71,6 +71,7 @@ fn scripted_cfg() -> PresetConfig {
         thinking: None,
         overlay: None,
         assembly: None,
+        mcp: None,
     }
 }
 

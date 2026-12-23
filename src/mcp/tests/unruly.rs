@@ -231,7 +231,8 @@ fn messages_go_out_in_the_order_they_were_made() {
     let (server, output, input) = ServerProcess::start(command, PATIENCE).unwrap();
     let runtime = Runtime::new().unwrap();
     runtime.block_on(async {
-        let (mut transport, _state) = Transport::new(output, input, &limits()).unwrap();
+        let (mut transport, _state) =
+            Transport::new(output, input, Era::Greeting, &limits()).unwrap();
         for id in 0..50 {
             let request = ClientRequest::PingRequest(PingRequest::default());
             let id = RequestId::Number(id);
@@ -298,7 +299,8 @@ for line in sys.stdin:
         ServerProcess::start(fixture.command_here(script), PATIENCE).unwrap();
     let runtime = Runtime::new().unwrap();
     runtime.block_on(async {
-        let (mut transport, _state) = Transport::new(output, input, &limits()).unwrap();
+        let (mut transport, _state) =
+            Transport::new(output, input, Era::Greeting, &limits()).unwrap();
         for id in 0..5 {
             let request = ClientRequest::PingRequest(PingRequest::default());
             let id = RequestId::Number(id);

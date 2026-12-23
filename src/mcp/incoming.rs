@@ -5,13 +5,18 @@
 //! for us: log lines, notifications, questions. So a line is looked at without
 //! building anything from it, and only the answer to our own request is ever
 //! kept. No more than one line is held, whatever the server does.
+//!
+//! A short line can still stand for a great many values, and each of them takes
+//! far more memory than its text. So the values are counted before any is made.
 
 use std::borrow::Cow;
 use std::fmt;
 
-use rmcp::model::{ErrorData, RequestId, ServerJsonRpcMessage, ServerResult};
-use serde::de::{Deserializer, IgnoredAny, Visitor};
+use rmcp::model::{CustomResult, ErrorData, RequestId, ServerJsonRpcMessage, ServerResult};
+use serde::de::{DeserializeOwned, DeserializeSeed, Deserializer, IgnoredAny, MapAccess};
+use serde::de::{SeqAccess, Visitor};
 use serde::Deserialize;
+use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
 
 /// Read at once, and kept for the next line after a long one
@@ -73,8 +78,22 @@ pub(super) enum Line {
     Other,
 }
 
+/// A request that has no answer yet.
+#[derive(Clone, Debug)]
+pub(super) struct Asked {
+    pub id: RequestId,
+    /// The SDK reads the answers of the greeting itself. All others are passed
+    /// on as they are: it would first build every one a second time, to find
+    /// out which of its types fits.
+    pub greeting: bool,
+}
+
 /// An error is an answer that cannot be read. No other will come.
-pub(super) fn understand(line: &[u8], asked: Option<&RequestId>) -> Result<Line, String> {
+pub(super) fn understand(
+    line: &[u8],
+    asked: Option<&Asked>,
+    most_values: usize,
+) -> Result<Line, String> {
     let Ok(outline) = serde_json::from_slice::<Outline>(line) else {
         return Ok(Line::Other);
     };
@@ -86,24 +105,117 @@ pub(super) fn understand(line: &[u8], asked: Option<&RequestId>) -> Result<Line,
         return Ok(Line::Question { id, method });
     }
     // Some servers write the number they were given as a string
-    let asked = asked.filter(|asked| asked.to_string() == id.to_string());
+    let asked = asked.filter(|asked| asked.id.to_string() == id.to_string());
     let Some(asked) = asked.filter(|_| outline.result || outline.error) else {
         return Ok(Line::Other);
     };
-    let answer = serde_json::from_slice::<Answer>(line).map_err(|error| error.to_string());
-    let asked = asked.clone();
-    let answer = match answer? {
+    Count::check(line, most_values)?;
+    let id = asked.id.clone();
+    let answer = match asked.greeting {
+        true => read::<ServerResult>(line, id)?,
+        false => read::<Value>(line, id)?,
+    };
+    Ok(Line::Answer(Box::new(answer)))
+}
+
+fn read<T: DeserializeOwned + Into<AnyResult>>(
+    line: &[u8],
+    id: RequestId,
+) -> Result<ServerJsonRpcMessage, String> {
+    let answer = serde_json::from_slice::<Answer<T>>(line).map_err(|error| error.to_string());
+    match answer? {
         Answer {
             result: Some(result),
             error: None,
-        } => ServerJsonRpcMessage::response(result, asked),
+        } => Ok(ServerJsonRpcMessage::response(result.into().0, id)),
         Answer {
             result: None,
             error: Some(error),
-        } => ServerJsonRpcMessage::error(error, Some(asked)),
-        _ => return Err("it has to be either a result or an error".into()),
-    };
-    Ok(Line::Answer(Box::new(answer)))
+        } => Ok(ServerJsonRpcMessage::error(error, Some(id))),
+        _ => Err("it has to be either a result or an error".into()),
+    }
+}
+
+struct AnyResult(ServerResult);
+
+impl From<ServerResult> for AnyResult {
+    fn from(result: ServerResult) -> Self {
+        Self(result)
+    }
+}
+
+impl From<Value> for AnyResult {
+    fn from(result: Value) -> Self {
+        Self(ServerResult::CustomResult(CustomResult(result)))
+    }
+}
+
+/// How many values there may still be, or none when there were too many. Every
+/// string, number, list, object and so on is one, and the names in an object
+/// are not.
+struct Count<'a>(&'a mut Option<usize>);
+
+impl Count<'_> {
+    fn check(line: &[u8], most: usize) -> Result<(), String> {
+        let mut left = Some(most);
+        let mut line = serde_json::Deserializer::from_slice(line);
+        let counted = Count(&mut left).deserialize(&mut line);
+        counted.map_err(|error| match left {
+            None => format!("it has more than {most} values"),
+            Some(_) => error.to_string(),
+        })
+    }
+}
+
+impl<'de> DeserializeSeed<'de> for Count<'_> {
+    type Value = ();
+
+    fn deserialize<D: Deserializer<'de>>(self, value: D) -> Result<(), D::Error> {
+        *self.0 = self.0.and_then(|left| left.checked_sub(1));
+        if self.0.is_none() {
+            return Err(serde::de::Error::custom("too many values"));
+        }
+        value.deserialize_any(self)
+    }
+}
+
+impl<'de> Visitor<'de> for Count<'_> {
+    type Value = ();
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("any value")
+    }
+
+    fn visit_unit<E>(self) -> Result<(), E> {
+        Ok(())
+    }
+    fn visit_bool<E>(self, _: bool) -> Result<(), E> {
+        Ok(())
+    }
+    fn visit_i64<E>(self, _: i64) -> Result<(), E> {
+        Ok(())
+    }
+    fn visit_u64<E>(self, _: u64) -> Result<(), E> {
+        Ok(())
+    }
+    fn visit_f64<E>(self, _: f64) -> Result<(), E> {
+        Ok(())
+    }
+    fn visit_str<E>(self, _: &str) -> Result<(), E> {
+        Ok(())
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut list: A) -> Result<(), A::Error> {
+        while list.next_element_seed(Count(self.0))?.is_some() {}
+        Ok(())
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut object: A) -> Result<(), A::Error> {
+        while object.next_key::<IgnoredAny>()?.is_some() {
+            object.next_value_seed(Count(self.0))?;
+        }
+        Ok(())
+    }
 }
 
 /// Enough to see what a line is. The rest is checked to be JSON and not kept.
@@ -121,8 +233,8 @@ struct Outline<'a> {
 }
 
 #[derive(Deserialize)]
-struct Answer {
-    result: Option<ServerResult>,
+struct Answer<T> {
+    result: Option<T>,
     error: Option<ErrorData>,
 }
 
@@ -167,7 +279,11 @@ mod tests {
     use super::*;
 
     fn see(line: &str) -> Result<Line, String> {
-        understand(line.as_bytes(), Some(&RequestId::Number(7)))
+        let asked = Asked {
+            id: RequestId::Number(7),
+            greeting: false,
+        };
+        understand(line.as_bytes(), Some(&asked), 100)
     }
 
     #[test]
@@ -179,7 +295,7 @@ mod tests {
             "{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"content\":[]}}\r\n",
         ] {
             assert!(matches!(see(answer), Ok(Line::Answer(_))), "{answer}");
-            let nobody_asked = understand(answer.as_bytes(), None);
+            let nobody_asked = understand(answer.as_bytes(), None, 100);
             assert!(matches!(nobody_asked, Ok(Line::Other)), "{answer}");
         }
         for other in [
@@ -210,6 +326,28 @@ mod tests {
         ] {
             assert!(see(broken).is_err(), "{broken}");
         }
+    }
+
+    #[test]
+    fn an_answer_may_have_as_many_values_as_the_limit_and_no_more() {
+        // The message, its version and number, the result, and the list in it
+        // are five. The list has as many again, of every kind.
+        let line = |more: usize| {
+            let rest = ",{\"a\":0}".repeat(more / 2);
+            let rest = rest + &",\"[,{\"".repeat(more % 2);
+            format!(r#"{{"jsonrpc":"2.0","id":7,"result":{{"x":[[],null,true,-1.5,{{}}{rest}]}}}}"#)
+        };
+        for more in [89, 90] {
+            assert!(matches!(see(&line(more)), Ok(Line::Answer(_))), "{more}");
+        }
+        let error = see(&line(91)).unwrap_err();
+        assert!(error.contains("more than 100 values"), "{error}");
+        // A long text is one value
+        let text = line(0).replace("true", &format!("\"{}\"", ",[".repeat(1000)));
+        assert!(matches!(see(&text), Ok(Line::Answer(_))));
+        // What nobody waits for is not built, so it is not counted either
+        let other = line(91).replace(":7,", ":8,");
+        assert!(matches!(see(&other), Ok(Line::Other)));
     }
 
     #[test]
