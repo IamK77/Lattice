@@ -10,6 +10,29 @@ use std::path::{Component as Part, Path, PathBuf};
 /// Links followed before a path counts as a loop, as in the kernel's own limit.
 const MAX_LINKS: usize = 40;
 
+/// Where `asked` leads, if that is in `root` or in one of `also`. A relative
+/// path starts at the root.
+///
+/// The answer has no links left, so it is what to open. Something that changes
+/// the directories in between can still get past this: it is a check on what
+/// the model asks for, not a sandbox.
+pub(super) fn resolve(root: &Path, also: &[PathBuf], asked: &str) -> Result<PathBuf, String> {
+    if !root.is_dir() {
+        return Err(format!(
+            "the tool root {} is not a directory",
+            root.display()
+        ));
+    }
+    let place = Walk::along(&root.join(asked))?.end;
+    let holds = |directory: &Path| {
+        Walk::along(directory).is_ok_and(|directory| within(&place, &directory.end))
+    };
+    if holds(root) || also.iter().any(|directory| holds(directory)) {
+        return Ok(place);
+    }
+    Err(format!("the path leads outside {}", root.display()))
+}
+
 /// The files that came with the work at hand: those of a repository, or of one
 /// directory outside any.
 pub(super) struct Project(PathBuf);
@@ -61,6 +84,43 @@ pub(super) fn within(path: &Path, directory: &Path) -> bool {
     path.ancestors().any(|above| same(above, directory))
 }
 
+/// Whether the last part of a step on a [`Walk`] is this name to the volume,
+/// which may ignore letter case and more. A link is judged by its own name, not
+/// by that of the place it leads to.
+pub(super) fn is_named(step: &Path, name: &str) -> bool {
+    let Some(own) = step.file_name() else {
+        return false;
+    };
+    if folded(own) == folded(name.as_ref()) {
+        return true;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let entry = |path: &Path| {
+            let entry = std::fs::symlink_metadata(path).ok()?;
+            Some((entry.dev(), entry.ino()))
+        };
+        entry(step).is_some_and(|step_s| Some(step_s) == entry(&step.with_file_name(name)))
+    }
+    #[cfg(not(unix))]
+    false
+}
+
+/// A name without what some volume leaves out of account: letter case, and on
+/// HFS+ a number of characters that are not visible.
+fn folded(name: &std::ffi::OsStr) -> String {
+    let seen = name.to_string_lossy().replace(
+        |c: char| {
+            matches!(c, '\u{200c}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
+                | '\u{206a}'..='\u{206f}' | '\u{feff}')
+        },
+        "",
+    );
+    // Both ways, because some letters have only one of the two
+    seen.to_uppercase().to_lowercase()
+}
+
 /// One place on disk under two spellings. What exists is compared by identity:
 /// a volume may ignore letter case, or offer the same directory under several
 /// paths. What does not exist yet has only its name, in a place that may.
@@ -74,11 +134,7 @@ fn same(a: &Path, b: &Path) -> bool {
             _ => return false,
         }
     }
-    let folded = |path: &Path| {
-        let name = path.file_name()?.to_string_lossy().into_owned();
-        // Both ways, because some letters have only one of the two
-        Some(name.to_uppercase().to_lowercase())
-    };
+    let folded = |path: &Path| path.file_name().map(folded);
     match (a.parent(), b.parent()) {
         (Some(above_a), Some(above_b)) => folded(a) == folded(b) && same(above_a, above_b),
         _ => a == b,

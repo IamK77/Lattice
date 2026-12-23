@@ -2,7 +2,7 @@
 //! directory metadata generation; they are not a transactional filesystem snapshot.
 use grep_matcher::Matcher;
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -45,7 +45,7 @@ impl Page {
     }
 }
 
-pub(super) fn validate_path(path: &std::path::Path) -> Result<(), Value> {
+pub(super) fn validate_path(path: &Path) -> Result<(), Value> {
     if path.to_str().is_none() {
         return Err(err(
             "tool.non_utf8_path",
@@ -58,10 +58,11 @@ pub(super) fn validate_path(path: &std::path::Path) -> Result<(), Value> {
 fn snapshot(
     tools: &SearchTools,
     args: &Value,
+    saved: Option<&Path>,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<(Vec<PathBuf>, String), Value> {
     let start = tools
-        .start_dir(args["path"].as_str())
+        .start_dir(args["path"].as_str(), saved)
         .map_err(|e| err("tool.path_refused", &e))?;
     let hidden = args["hidden"].as_bool().unwrap_or(false);
     let ignored = args["ignored"].as_bool().unwrap_or(false);
@@ -78,8 +79,8 @@ fn snapshot(
         if cancelled() {
             return Err(cut_short(0));
         }
-        if visited >= tools.max_visited {
-            return Err(too_wide(paths.len(), ignored, tools.max_visited));
+        if visited >= tools.settings.max_visited {
+            return Err(too_wide(paths.len(), ignored, tools.settings.max_visited));
         }
         let entry = entry.map_err(|e| err("tool.search_io", &e.to_string()))?;
         if entry.file_type().is_some_and(|t| t.is_file())
@@ -123,6 +124,7 @@ pub(super) fn search(
     tools: &SearchTools,
     args: &Value,
     grep: bool,
+    saved: Option<&Path>,
     cancelled: &dyn Fn() -> bool,
 ) -> Value {
     let required = if grep { "pattern" } else { "glob" };
@@ -148,7 +150,7 @@ pub(super) fn search(
         .as_u64()
         .unwrap_or(DEFAULT_BYTES as u64)
         .clamp(4096, DEFAULT_BYTES as u64) as usize;
-    let (paths, generation) = match snapshot(tools, args, cancelled) {
+    let (paths, generation) = match snapshot(tools, args, saved, cancelled) {
         Ok(s) => s,
         Err(e) => return e,
     };
@@ -310,7 +312,7 @@ pub(super) fn search(
         }
     }
     // A change during the operation must not produce a cursor for mixed generations.
-    match snapshot(tools, args, cancelled) {
+    match snapshot(tools, args, saved, cancelled) {
         Ok((_, after)) if after == generation => {}
         Ok(_) => {
             return err(

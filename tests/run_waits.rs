@@ -892,3 +892,105 @@ fn a_session_without_the_wire_refuses_to_move_a_command() {
     let asked = |e: &EventEnvelope| e.event_type == ce::EXTERNAL_INPUT;
     assert!(!log.replay(1).unwrap().iter().any(asked));
 }
+
+// ── Nobody there ────────────────────────────────────────
+
+fn unattended() -> Stream {
+    Stream::of(assembled(
+        shell_tools::manifest(),
+        json!({"unattended": true}),
+        KernelOptions::default(),
+    ))
+}
+
+/// The run ends with its answer, so there is no later turn to wake.
+#[test]
+fn an_unattended_run_has_no_background() {
+    let directory = tempfile::tempdir().unwrap();
+    let made = directory.path().join("made");
+    let mut stream = unattended();
+    let command = format!("touch '{}'", made.display());
+    let arguments = json!({"command": command, "background": true});
+    stream.ask("run", "server", &[], arguments);
+    let refused = stream.outcome("server").payload;
+    assert_eq!(refused["status"], "error");
+    assert_eq!(refused["error"]["code"], "tool.bad_arguments");
+
+    // Nor can anybody move a command there
+    let mut work = Work::new(directory.path(), "work");
+    let started = stream.run("work", &work);
+    stream.move_command(&started.causes[0]);
+    work.release();
+    let outcome = stream.outcome("work").payload;
+    assert_eq!(outcome["result"]["exit_code"], 0, "{outcome}");
+
+    let events = stream.close();
+    assert_eq!(of_type(&events, COMMAND_STARTED).len(), 1);
+    assert!(of_type(&events, ce::WAKE).is_empty());
+    assert!(!made.exists());
+}
+
+/// The input of a script may be a pipe that nobody closes, and it is not meant
+/// for the commands.
+#[test]
+fn an_unattended_command_reads_an_empty_input() {
+    const CHILD: &str = "LATTICE_OPEN_INPUT_TEST";
+    let name = "an_unattended_command_reads_an_empty_input";
+    if std::env::var_os(CHILD).is_none() {
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name])
+            .env(CHILD, "1")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut input = child.stdin.take().unwrap();
+        input.write_all(b"meant for the task\n").unwrap();
+        // Kept open until the child has finished
+        let mut said = String::new();
+        std::io::Read::read_to_string(&mut child.stdout.take().unwrap(), &mut said).unwrap();
+        assert!(child.wait().unwrap().success(), "{said}");
+        assert!(said.contains("1 passed"), "{said}");
+        drop(input);
+        return;
+    }
+    let mut stream = unattended();
+    stream.ask("run", "cat", &[], json!({"command": "cat; echo end"}));
+    let outcome = stream.outcome("cat").payload;
+    assert_eq!(outcome["result"]["stdout"], "end\n");
+    stream.close();
+}
+
+/// A server started with `&` is there for the commands after it, and gone with
+/// the run.
+#[test]
+fn what_an_unattended_command_leaves_running_ends_with_the_run() {
+    let directory = tempfile::tempdir().unwrap();
+    let work = Work::new(directory.path(), "server");
+    let mut stream = unattended();
+    // The braces give all of it to the background, in the command's own group
+    let command = format!("{{ {}; }} & echo started", work.command);
+    stream.ask("run", "server", &[], json!({"command": command}));
+    assert_eq!(stream.outcome("server").payload["result"]["exit_code"], 0);
+    work.up();
+    stream.ask("run", "next", &[], json!({"command": "true"}));
+    stream.outcome("next");
+    // Not gone, which would close the pipe
+    assert_eq!(work.said.try_recv(), Err(mpsc::TryRecvError::Empty));
+    stream.close();
+    assert!(!work.survived());
+}
+
+/// With a person there, such a process has always been theirs to stop.
+#[test]
+fn what_a_command_leaves_running_otherwise_stays() {
+    let directory = tempfile::tempdir().unwrap();
+    let work = Work::new(directory.path(), "server");
+    let mut stream = Stream::new(1);
+    let command = format!("{{ {}; }} & echo started", work.command);
+    stream.ask("run", "server", &[], json!({"command": command}));
+    stream.outcome("server");
+    work.up();
+    stream.close();
+    assert!(work.survived());
+}

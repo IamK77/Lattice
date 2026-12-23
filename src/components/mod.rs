@@ -30,6 +30,7 @@ mod own_settings;
 mod place;
 pub mod project_rules;
 pub mod search_tools;
+mod settings;
 pub mod shell_tools;
 pub mod silent_ui;
 pub mod skill_library;
