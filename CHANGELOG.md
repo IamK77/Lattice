@@ -11,6 +11,7 @@ release. Published artifacts and their publication dates are recorded in
 
 - The terminal interface calls you when a turn has ended, or when Lattice asks for permission, and its window is not the one in use. iTerm2, Ghostty, WezTerm and kitty show a system notification with the name of the project directory, and nothing of the conversation; other terminals, and tmux, ring the bell. Where a terminal does not report which window is in use, half a minute without a key or the mouse counts. A turn that you stop yourself does not call. `/notify off` turns it off, and the choice is kept.
 - An assembly of your own can keep commands to one directory (`root` for the shell component), prepare the shell for a run that nobody watches (`unattended`), keep names such as `.git` from being written (`readOnly` for `fs-write`), and let only its own rules allow commands (`rulesOnly` for `operations`).
+- `lattice -p "TASK"` does one task without a terminal, prints the answer, and exits, for scripts and CI. It reads and searches the working directory, and does more only as far as `--allow` says. The exit code tells an answer from a failure, `--output json` and `--output events` give the details, and `--resume` goes on with the conversation. See [Use Lattice in scripts and CI](docs/guides/scripts-and-ci.md).
 
 ### Changed
 

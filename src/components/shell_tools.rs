@@ -126,6 +126,29 @@ pub fn tool_decls() -> Vec<Value> {
     })]
 }
 
+/// `Run` as an `unattended` instance that is kept to `root` offers it.
+pub fn unattended_decls(root: &str) -> Vec<Value> {
+    let mut tools = tool_decls();
+    let run = &mut tools[0];
+    run["description"] = json!(format!(
+        "Run a bash command and return its stdout, stderr and exit code. A non-zero exit is \
+         reported as data, not a tool error. Long output keeps its HEAD and its TAIL; the full \
+         output is in the returned log paths, which Read and Grep can open. This waits until the \
+         command exits, however long that takes. There is no background: start a server with `&` \
+         if later commands need it, and it is stopped when this run ends. The input of a command \
+         is empty. Every call starts fresh in {root}, or in `cwd` below it, and the result says \
+         where it ran. The API keys Lattice itself uses are not in the environment."
+    ));
+    run["parameters"]["properties"]
+        .as_object_mut()
+        .expect("the parameters of Run are an object")
+        .remove("background");
+    if let Some(run) = run.as_object_mut() {
+        run.remove("async");
+    }
+    tools
+}
+
 pub fn manifest() -> ComponentManifest {
     ComponentManifest {
         name: NAME.to_string(),
