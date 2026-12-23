@@ -21,6 +21,8 @@ pub(super) enum Command {
     Tui(Resume),
     /// One task without a terminal; its options are its own to read
     Print(Vec<OsString>),
+    /// Servers of the person's own; its arguments are its own to read
+    Mcp(Vec<OsString>),
     Recover(Vec<String>),
     Migrate(PathBuf),
     Verify(PathBuf),
@@ -69,6 +71,7 @@ pub(super) fn parse(
             tail,
             "usage: lattice --verify-ledger SEGMENTED_LEDGER_DIRECTORY",
         )?),
+        Some("mcp") => Command::Mcp(tail.collect()),
         Some("serve") => Command::Serve,
         Some("component") => Command::Component(tail.next().map(text)),
         Some("prompt") => Command::Prompt,
@@ -113,12 +116,17 @@ pub(super) fn print_help() {
            --allow network          fetch public pages and search the web\n    \
            --allow 'run:cargo test' run commands that begin with these words (repeatable)\n    \
            --allow run              run any command: everything your account can do\n    \
+           --allow tool:NAME        call this tool of an MCP server\n    \
            --output text|json|events  the answer, one JSON object, or JSON lines as it runs\n    \
            --resume NAME, -c        go on with a conversation, or with the last one of -p here\n    \
            --max-tool-rounds N      answer after N rounds of tool calls\n    \
            --ignore-project         leave out the project's rules and skills\n                   \
          Without TASK, -p comes last. Write -p=\"$TEXT\" for a text from somewhere else.\n                   \
          Exit code: 0 answered, 1 no complete answer, 2 not started, 130/143 stopped.\n  \
+         lattice mcp add NAME -- COMMAND [ARGUMENT]...\n                   \
+         use the tools of an MCP server; you confirm them first\n  \
+         lattice mcp check [NAME] | list | remove NAME\n                   \
+         look at the servers' tools again, list the servers, or take one out\n  \
          lattice --recover PATH [--offset BYTES] [--bytes COUNT]\n                   \
          inspect a bounded raw window without credentials, assembly, or writes\n  \
          lattice --migrate-ledger OFFLINE_LEGACY.jsonl\n                   copy to a segmented ledger, retaining original files (requires lsof)\n  \
