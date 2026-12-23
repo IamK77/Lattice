@@ -22,6 +22,7 @@ release. Published artifacts and their publication dates are recorded in
 - A tool call could stay open for good, and the turn with it, when the component that had taken it to answer later crashed or was removed. The call now ends as interrupted, and the agent goes on. This also goes for calls that a permission check was still holding, and for requests that nobody but an observer receives. A component that takes requests has to declare an output for the result, or for passing the request on, as the built-in ones do; otherwise it counts as an observer.
 - Lattice notices at once when a component in its own process ends while it is idle. Before, it noticed only at the next request to that component.
 - A tool or model call that runs out of time gets one ending instead of two. Lattice tells it to stop and waits up to five seconds for what it managed to do; before, it recorded an interruption at once, and the answer came on top. The agent is told that the time limit was the reason, also by `Browser` and `Desktop`, and the terminal still says `Timed out`.
+- On a terminal with a light background, the text can be read. Before, it was nearly white on white. At startup Lattice asks the terminal for its background color, and on a light one it draws its own dark background. A dark terminal, or one that does not answer, looks as before.
 
 ## [0.3.0]
 

@@ -1,0 +1,236 @@
+//! The question for the background color, asked by the real program in a private
+//! terminal that answers it, or does not.
+#![cfg(unix)]
+
+use std::{
+    fs::File,
+    io::{Read, Write},
+    num::NonZeroU16,
+    os::fd::FromRawFd,
+    os::unix::process::CommandExt,
+    process::{Child, Command, Stdio},
+    sync::mpsc,
+    time::{Duration, Instant},
+};
+
+const QUESTION: &[u8] = b"\x1b]11;?\x07";
+const WHITE: &str = "\x1b]11;rgb:ffff/ffff/ffff\x07";
+const BLACK: &str = "\x1b]11;rgb:0000/0000/0000\x1b\\";
+const BACKDROP: vt100::Color = vt100::Color::Rgb(11, 13, 19);
+const ROWS: u16 = 24;
+const COLS: u16 = 80;
+
+struct Terminal {
+    child: Child,
+    keyboard: File,
+    output: mpsc::Receiver<Vec<u8>>,
+    bytes: Vec<u8>,
+    parser: vt100::Parser,
+}
+
+impl Drop for Terminal {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+impl Terminal {
+    /// Start Lattice and wait for its question.
+    fn asked(home: &std::path::Path) -> Self {
+        let mut terminal = Self::started(home, &[]);
+        terminal.wait("the question", |t| t.wrote(QUESTION));
+        terminal
+    }
+
+    fn started(home: &std::path::Path, variables: &[(&str, &str)]) -> Self {
+        let (mut master, mut slave) = (-1, -1);
+        let mut size = libc::winsize {
+            ws_row: ROWS,
+            ws_col: COLS,
+            ws_xpixel: 0,
+            ws_ypixel: 0,
+        };
+        assert_eq!(
+            unsafe {
+                libc::openpty(
+                    &mut master,
+                    &mut slave,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::addr_of_mut!(size),
+                )
+            },
+            0
+        );
+        let keyboard = unsafe { File::from_raw_fd(master) };
+        let slave = unsafe { File::from_raw_fd(slave) };
+        let mut command = Command::new(env!("CARGO_BIN_EXE_lattice"));
+        command
+            .env_clear()
+            .env("HOME", home)
+            .env("PATH", "/usr/bin:/bin")
+            .env("TERM", "xterm-256color")
+            .env("LATTICE_ADAPTER", "scripted")
+            .env("LATTICE_OVERLAY", "")
+            .envs(variables.iter().copied())
+            .current_dir(home)
+            .stdin(Stdio::from(slave.try_clone().unwrap()))
+            .stdout(Stdio::from(slave.try_clone().unwrap()))
+            .stderr(Stdio::from(slave));
+        unsafe {
+            command.pre_exec(|| {
+                // The ioctl request type differs between Unix targets.
+                #[allow(clippy::unnecessary_cast)]
+                let request = libc::TIOCSCTTY as _;
+                if libc::setsid() < 0 || libc::ioctl(0, request, 0) < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let child = command.spawn().unwrap();
+        drop(command);
+        let mut reader = keyboard.try_clone().unwrap();
+        let (tx, output) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut bytes = [0; 8192];
+            while let Ok(n) = reader.read(&mut bytes) {
+                if n == 0 || tx.send(bytes[..n].to_vec()).is_err() {
+                    break;
+                }
+            }
+        });
+        let nonzero = |n| NonZeroU16::new(n).unwrap();
+        Self {
+            child,
+            keyboard,
+            output,
+            bytes: vec![],
+            parser: vt100::Parser::new(nonzero(ROWS), nonzero(COLS), 0),
+        }
+    }
+
+    fn wait(&mut self, what: &str, done: impl Fn(&Self) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !done(self) {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let Ok(next) = self.output.recv_timeout(left) else {
+                panic!("no {what} on the screen:\n{}", self.text());
+            };
+            self.bytes.extend_from_slice(&next);
+            self.parser.process(&next);
+        }
+    }
+
+    fn wrote(&self, bytes: &[u8]) -> bool {
+        self.bytes.windows(bytes.len()).any(|w| w == bytes)
+    }
+
+    fn text(&self) -> String {
+        self.parser.screen().contents()
+    }
+
+    fn send(&mut self, keys: &str) {
+        self.keyboard.write_all(keys.as_bytes()).unwrap();
+    }
+
+    /// How many cells have the terminal's own background. The second half of a
+    /// wide character is covered by the first.
+    fn bare_cells(&self) -> usize {
+        let screen = self.parser.screen();
+        (0..ROWS)
+            .flat_map(|row| (0..COLS).map(move |col| screen.cell(row, col).unwrap()))
+            .filter(|cell| !cell.is_wide_continuation() && cell.bgcolor() == vt100::Color::Default)
+            .count()
+    }
+
+    fn quit(mut self) -> Vec<u8> {
+        self.send("\x04");
+        self.wait("end of the interface", |t| t.wrote(b"\x1b[?1049l"));
+        assert!(self.child.wait().unwrap().success());
+        while let Ok(next) = self.output.recv() {
+            self.bytes.extend_from_slice(&next);
+        }
+        std::mem::take(&mut self.bytes)
+    }
+}
+
+fn holds(bytes: &[u8], text: &str) -> bool {
+    String::from_utf8_lossy(bytes).contains(text)
+}
+
+/// The input line, where a stray answer would show.
+fn typed(terminal: &Terminal) -> String {
+    let text = terminal.text();
+    let line = text.lines().find(|line| line.starts_with(" ❯ "));
+    line.unwrap_or_default().trim_end().to_string()
+}
+
+fn startup_recorded(home: &std::path::Path) -> bool {
+    let files = |dir: &std::path::Path| std::fs::read_dir(dir).into_iter().flatten().flatten();
+    files(&home.join(".lattice/ledgers"))
+        .flat_map(|ledger| files(&ledger.path()).chain([ledger]))
+        .filter_map(|file| std::fs::read_to_string(file.path()).ok())
+        .any(|text| text.contains(lattice::components::silent_ui::STARTUP_COST))
+}
+
+#[test]
+fn a_light_terminal_gets_the_backdrop_and_its_cursor_color_back() {
+    let home = tempfile::tempdir().unwrap();
+    let mut terminal = Terminal::asked(home.path());
+    // Both sides of the answer belong to the person.
+    terminal.send(&format!("be{WHITE}fore"));
+    terminal.wait("typed text", |t| typed(t) == " ❯ before");
+    assert_eq!(terminal.bare_cells(), 0, "{}", terminal.text());
+    assert!(terminal.wrote(b"\x1b]12;#cbcfd8\x1b\\"));
+    let bytes = terminal.quit();
+    assert!(holds(&bytes, "\x1b]112\x1b\\"), "the cursor stayed light");
+}
+
+#[test]
+fn a_dark_terminal_keeps_its_own_background() {
+    let home = tempfile::tempdir().unwrap();
+    let mut terminal = Terminal::asked(home.path());
+    terminal.send(&format!("be{BLACK}fore"));
+    terminal.wait("typed text", |t| typed(t) == " ❯ before");
+    assert!(terminal.bare_cells() > 0);
+    let bytes = terminal.quit();
+    for sent in ["48;2;11;13;19", "\x1b]12;", "\x1b]112"] {
+        assert!(!holds(&bytes, sent), "{sent:?}");
+    }
+}
+
+/// The text has the terminal's own color then, which suits its background.
+#[test]
+fn without_colors_nothing_is_asked() {
+    let home = tempfile::tempdir().unwrap();
+    let mut terminal = Terminal::started(home.path(), &[("NO_COLOR", "1")]);
+    terminal.wait("the input line", |t| typed(t) == " ❯");
+    terminal.send("before");
+    terminal.wait("typed text", |t| typed(t) == " ❯ before");
+    let bytes = terminal.quit();
+    assert!(!bytes.windows(QUESTION.len()).any(|sent| sent == QUESTION));
+}
+
+#[test]
+fn an_answer_that_comes_late_is_used_and_never_typed() {
+    let home = tempfile::tempdir().unwrap();
+    let mut terminal = Terminal::asked(home.path());
+    // Once the start is on record, nothing but the answer makes it draw.
+    let mut line = String::from(" ❯ ");
+    while !startup_recorded(home.path()) || line.len() < 10 {
+        terminal.send("x");
+        line.push('x');
+        terminal.wait("typed text", |t| typed(t) == line);
+    }
+    assert!(terminal.bare_cells() > 0, "there was no answer yet");
+    terminal.send(WHITE);
+    terminal.wait("backdrop", |t| t.bare_cells() == 0);
+    terminal.send("yz");
+    line.push_str("yz");
+    terminal.wait("typed text", |t| typed(t) == line);
+    let at = terminal.parser.screen().cell(0, 0).unwrap().bgcolor();
+    assert_eq!(at, BACKDROP);
+    terminal.quit();
+}

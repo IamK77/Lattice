@@ -91,10 +91,12 @@ pub(crate) fn run_tui(resume: Resume, mut startup: StartupTrace) -> std::io::Res
             EnableBracketedPaste,
             EnableMouseCapture
         )?;
-        let term = Terminal::new(ratatui::backend::CrosstermBackend::new(stdout))?;
-        Ok((diagnostics, term))
+        let mut term = Terminal::new(ratatui::backend::CrosstermBackend::new(stdout))?;
+        // Last: nothing after it can fail and leave the answer to the shell.
+        let input = backdrop::Input::ask(term.backend_mut())?;
+        Ok((diagnostics, term, input))
     })();
-    let (mut diagnostics, mut term) = match acquire {
+    let (mut diagnostics, mut term, mut input) = match acquire {
         Ok(resources) => resources,
         Err(error) => {
             session.request_shutdown();
@@ -129,6 +131,7 @@ pub(crate) fn run_tui(resume: Resume, mut startup: StartupTrace) -> std::io::Res
     startup.history_snapshot(history_end);
     let (result, children, mut closing) = tui_loop(
         &mut term,
+        &mut input,
         &session,
         Some(startup),
         initialization::Main {
@@ -150,6 +153,8 @@ pub(crate) fn run_tui(resume: Resume, mut startup: StartupTrace) -> std::io::Res
 
     session.request_shutdown();
     closing.timer.checkpoint("request_stop");
+    // While raw mode still keeps an answer off the screen.
+    let cursor_color = input.part(term.backend_mut());
     // Attempt every restoration before joining any session, even on failure.
     let [raw_result, screen_result, cursor_result] = restore_all(|step| match step {
         Restore::Raw => terminal::disable_raw_mode(),
@@ -161,6 +166,7 @@ pub(crate) fn run_tui(resume: Resume, mut startup: StartupTrace) -> std::io::Res
         ),
         Restore::Cursor => term.show_cursor(),
     });
+    let cursor_result = cursor_result.and(cursor_color);
     closing.timer.checkpoint("terminal_restore");
     let children = children.finish();
     closing.timer.checkpoint("children_finish");

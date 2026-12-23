@@ -3,6 +3,8 @@
 //! lifecycle and debug drivers share this host without owning its rules.
 //! Only the three launch functions are exposed to the process entry.
 
+#[path = "backdrop.rs"]
+mod backdrop;
 #[path = "backend_error.rs"]
 mod backend_error;
 #[path = "brand.rs"]
@@ -138,7 +140,7 @@ use transcript::{entry_lines, folded_work, transcript_body};
 use std::io::Stdout;
 use std::time::Duration;
 
-use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
+use ratatui::crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers};
 #[cfg(test)]
 use ratatui::crossterm::event::{MouseButton, MouseEventKind};
 use ratatui::layout::{Constraint, Layout};
@@ -1127,6 +1129,7 @@ fn run_slash(ui: &mut Ui, line: &str, session: Option<&Session>) -> bool {
 
 fn tui_loop(
     term: &mut Terminal<ratatui::backend::CrosstermBackend<Stdout>>,
+    input: &mut backdrop::Input,
     session: &Session,
     mut startup: Option<StartupTrace>,
     initial: initialization::Main,
@@ -1149,12 +1152,14 @@ fn tui_loop(
     // screen it described is still the screen.
     let mut hit = Hit::default();
     let mut redraw = true;
+    let mut light = false;
     let mut cost = RenderCost::default();
     let mut settled_at = ui.domain.turns.done_at();
     let mut shown_second = activity::clock_second(&ui);
     let mut tabs = tabs::Tabs::interactive(session, tab_config, &main_ledger, &mut ui, true);
 
     let result = (|| {
+        input.settle()?;
         loop {
             ui.tick = ui.tick.wrapping_add(1);
 
@@ -1187,10 +1192,19 @@ fn tui_loop(
             let second = activity::clock_second(&ui);
             redraw |= second != shown_second;
             shown_second = second;
+            // The terminal may say only now that it is light.
+            let was_light = std::mem::replace(&mut light, input.backdrop(term.backend_mut())?);
+            redraw |= light != was_light;
             if folded || redraw || animating(&ui) {
                 redraw = false;
-                hit =
-                    initialization::draw_observed(term, &mut ui, session, &mut startup, &mut cost)?;
+                hit = initialization::draw_observed(
+                    term,
+                    &mut ui,
+                    light,
+                    session,
+                    &mut startup,
+                    &mut cost,
+                )?;
             } else {
                 cost.skipped += 1;
             }
@@ -1203,14 +1217,14 @@ fn tui_loop(
                 session.note_render_cost(cost.take(ui.entry_count()));
             }
 
-            if !event::poll(Duration::from_millis(50))? {
+            let Some(event) = input.next(Duration::from_millis(50))? else {
                 continue;
-            }
+            };
             // Anything the person did can change what is on screen. Rather than
             // work out which keys cannot, draw on all of them: a missed frame is a
             // frozen terminal, a spare one costs a few milliseconds.
             redraw = true;
-            match event::read()? {
+            match event {
                 // Bracketed paste arrives whole — insert it verbatim (may be multi-line).
                 Event::Paste(text) => {
                     ui.flash = None;
@@ -1896,10 +1910,23 @@ fn draw_ui<B: ratatui::backend::Backend>(
 where
     B::Error: backend_error::IntoIoError,
 {
+    draw_ui_on(term, ui, false)
+}
+
+/// Draw for a terminal whose own background is `light`, or is not.
+fn draw_ui_on<B: ratatui::backend::Backend>(
+    term: &mut Terminal<B>,
+    ui: &mut Ui,
+    light: bool,
+) -> std::io::Result<Hit>
+where
+    B::Error: backend_error::IntoIoError,
+{
     let hit = draw_cached(
         term,
         ui,
         Some((&ui.transcript_cache, ui.browsing.folds_revision())),
+        light,
     )?;
     if ui.panel.active().is_none() {
         if let Some(top) = hit.top {
@@ -1916,13 +1943,14 @@ fn draw<B: ratatui::backend::Backend>(
 where
     B::Error: backend_error::IntoIoError,
 {
-    draw_cached(term, view, None)
+    draw_cached(term, view, None, false)
 }
 
 fn draw_cached<B: ratatui::backend::Backend>(
     term: &mut Terminal<B>,
     view: &dyn View,
     cache: Option<(&std::cell::RefCell<transcript::Cache>, u64)>,
+    light: bool,
 ) -> std::io::Result<Hit>
 where
     B::Error: backend_error::IntoIoError,
@@ -2479,6 +2507,11 @@ where
             spans.push(Span::styled(seg.text.clone(), seg.style));
         }
         frame.render_widget(Paragraph::new(Line::from(spans)), bar);
+
+        // Last, so that no widget has to know what it is drawn on.
+        if light {
+            backdrop::paint(frame.buffer_mut());
+        }
     })
     .map_err(backend_error::IntoIoError::into_io_error)?;
     if let Some(error) = transcript_error {
