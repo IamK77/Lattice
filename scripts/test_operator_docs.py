@@ -140,6 +140,30 @@ class OperatorDocumentationTests(unittest.TestCase):
                     self.assertEqual(result.returncode, 0 if accepted else 1, result.stderr)
                     self.assertEqual(result.stdout, "help-called\n" if accepted else "")
 
+    def test_first_link_is_made_once_and_only_by_the_installing_shell(self):
+        for name in ["guides/installation.md", "guides/installation.zh-CN.md"]:
+            candidates = [block for block in blocks(name) if "ln -s" in block]
+            self.assertEqual(len(candidates), 1, "exercise exactly one link example")
+            for before, installed, status, after in [(None, "/new", 0, "/new/lattice"),
+                                                     ("/old/lattice", "/new", 0, "/old/lattice"),
+                                                     # Another shell must not link to "/lattice".
+                                                     (None, None, 1, None)]:
+                with self.subTest(document=name, before=before, installed=installed), tempfile.TemporaryDirectory() as directory:
+                    link = Path(directory) / ".local/bin/lattice"
+                    link.parent.mkdir(parents=True)
+                    if before:
+                        link.symlink_to(before)
+                    environment = {"HOME": directory, "PATH": "/usr/bin:/bin", "LC_ALL": "C"}
+                    script = candidates[0]
+                    if installed:
+                        # Still set in the shell that installed the package.
+                        script = "set -euo pipefail\n" + script
+                        environment["destination"] = installed
+                    result = subprocess.run(["/bin/bash"], input=script, text=True, capture_output=True,
+                                            check=False, cwd=directory, env=environment)
+                    self.assertEqual(result.returncode != 0, status != 0, result.stderr)
+                    self.assertEqual(str(link.readlink()) if link.is_symlink() else None, after)
+
     def test_standalone_installation_conditionals_explicitly_abort(self):
         for name in ["guides/installation.md", "guides/installation.zh-CN.md"]:
             checks = [line.strip() for block in blocks(name) for line in block.splitlines()

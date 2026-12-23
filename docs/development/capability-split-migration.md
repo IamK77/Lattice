@@ -1,6 +1,6 @@
 # File and skill capability split
 
-This is an unreleased breaking change. The old combined providers are removed,
+This breaking change shipped in v0.1.0. The old combined providers are removed,
 not retained as compatibility aliases. Existing ledgers are not rewritten.
 
 ## What changes

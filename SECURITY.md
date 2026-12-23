@@ -17,8 +17,8 @@ the reporting channel, without the vulnerability details.
 
 ## Support and disclosure
 
-Before the first stable release, report the exact commit. For published versions,
-security fixes are provided for the latest stable release; older releases have no
+Report the released version, or the exact commit for a development build.
+Security fixes are provided for the latest stable release; older releases have no
 promised backport support. Development builds are not a separate supported release
 line.
 
