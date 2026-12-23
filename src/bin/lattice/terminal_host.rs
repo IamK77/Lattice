@@ -101,6 +101,8 @@ mod key_help;
 mod modal_keys;
 #[path = "model_controls.rs"]
 mod model_controls;
+#[path = "notify.rs"]
+mod notify;
 use model_controls::ModelControls;
 #[path = "background_state.rs"]
 mod background_state;
@@ -1106,6 +1108,11 @@ fn run_slash(ui: &mut Ui, line: &str, session: Option<&Session>) -> bool {
         }
         Intent::Model(rest) => run_model_action(ui, session, model_actions::Action::Model(rest)),
         Intent::Permission(rest) => ack(ui, permission_actions::permission(session, rest)),
+        Intent::Notify(rest) => {
+            let preferences = ui.files.as_ref().and_then(|f| f.preferences.as_deref());
+            let answer = notify::command(rest, preferences);
+            ack(ui, answer);
+        }
         Intent::Grants => {
             ui.grants.refresh(session);
             ui.panel.show(panels::AT_GRANTS);
@@ -1162,6 +1169,8 @@ fn tui_loop(
     let mut settled_at = ui.domain.turns.done_at();
     let mut shown_second = activity::clock_second(&ui);
     let mut tabs = tabs::Tabs::interactive(session, tab_config, &main_ledger, &mut ui, true);
+    let way = notify::Way::of(|name| std::env::var(name).ok());
+    let mut watch = notify::Watch::new(way, std::time::Instant::now());
 
     let result = (|| {
         input.settle()?;
@@ -1185,6 +1194,14 @@ fn tui_loop(
 
             redraw |= drain_link_open_results(&mut ui);
             let folded = tabs.drain(&mut ui)?;
+            notify::call(
+                &mut watch,
+                tabs.standings(&ui),
+                std::time::Instant::now(),
+                ui.files.as_ref().and_then(|f| f.preferences.as_deref()),
+                &ui.workspace,
+                term.backend_mut(),
+            )?;
             if let Some(notice) = diagnostics.notice()? {
                 ui.flash = Some(notice);
                 redraw = true;
@@ -1229,6 +1246,7 @@ fn tui_loop(
             // work out which keys cannot, draw on all of them: a missed frame is a
             // frozen terminal, a spare one costs a few milliseconds.
             redraw = true;
+            watch.event(&event, std::time::Instant::now());
             match event {
                 // Bracketed paste arrives whole — insert it verbatim (may be multi-line).
                 Event::Paste(text) => {

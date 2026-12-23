@@ -182,6 +182,23 @@ impl<'a> Tabs<'a> {
         }
     }
 
+    /// How each conversation stands, by its stream.
+    pub fn standings<'b>(
+        &'b self,
+        active: &'b Ui,
+    ) -> impl Iterator<Item = (&'b str, notify::Standing)> {
+        self.seats.iter().map(move |seat| {
+            // The one on screen is with the event loop.
+            let domain = &seat.ui.as_ref().unwrap_or(active).domain;
+            let standing = notify::Standing {
+                asks: domain.authorizations.next().map(str::to_string),
+                ended: domain.turns.outcome(),
+                by_hand: domain.turns.by_hand(),
+            };
+            (domain.stream_id.as_str(), standing)
+        })
+    }
+
     pub fn drain(&mut self, active: &mut Ui) -> std::io::Result<bool> {
         let changed = self.poll_launch(active) | drain_render(active, self.session())?;
         for seat in &mut self.seats {

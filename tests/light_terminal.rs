@@ -1,5 +1,6 @@
-//! The question for the background color, asked by the real program in a private
-//! terminal that answers it, or does not.
+//! What the real program asks of its terminal, and how it leaves it: the color
+//! of the background, and which window is in use. The terminal is a private one
+//! that answers, or does not.
 #![cfg(unix)]
 
 use std::{
@@ -233,4 +234,83 @@ fn an_answer_that_comes_late_is_used_and_never_typed() {
     let at = terminal.parser.screen().cell(0, 0).unwrap().bgcolor();
     assert_eq!(at, BACKDROP);
     terminal.quit();
+}
+
+/// A model service that refuses every request, each when the test says so.
+struct Refusing(std::net::TcpListener);
+
+impl Refusing {
+    fn asked(&self) -> impl FnOnce() {
+        let (mut stream, _) = self.0.accept().unwrap();
+        let mut head = Vec::new();
+        let mut byte = [0];
+        while !head.ends_with(b"\r\n\r\n") {
+            stream.read_exact(&mut byte).unwrap();
+            head.push(byte[0]);
+        }
+        let head = String::from_utf8_lossy(&head).to_lowercase();
+        let length = head.split("content-length:").nth(1).unwrap();
+        let length = length.lines().next().unwrap().trim().parse().unwrap();
+        stream.read_exact(&mut vec![0; length]).unwrap();
+        move || {
+            let body = r#"{"error":{"message":"no such key"}}"#;
+            let length = body.len();
+            write!(
+                stream,
+                "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\n\
+                 Content-Length: {length}\r\nConnection: close\r\n\r\n{body}"
+            )
+            .unwrap();
+        }
+    }
+}
+
+#[test]
+fn a_turn_that_ends_while_another_window_is_in_use_calls_once() {
+    const CALL: &str = "\x1b]9;Lattice stopped with an error";
+    let home = tempfile::tempdir().unwrap();
+    let service = Refusing(std::net::TcpListener::bind("127.0.0.1:0").unwrap());
+    let address = format!("http://{}", service.0.local_addr().unwrap());
+    let mut terminal = Terminal::started(
+        home.path(),
+        &[
+            ("TERM_PROGRAM", "ghostty"),
+            ("LATTICE_ADAPTER", "openai"),
+            ("LATTICE_MODEL", "example-model"),
+            ("LATTICE_BASE_URL", &address),
+            ("LATTICE_API_KEY_ENV", "EXAMPLE_KEY"),
+            ("EXAMPLE_KEY", "synthetic"),
+        ],
+    );
+    terminal.wait("the question", |t| t.wrote(QUESTION));
+
+    // In front of the person.
+    terminal.send("one\r");
+    service.asked()();
+    terminal.wait("the end of the turn", |t| t.text().contains("Failed ("));
+    assert!(!holds(&terminal.bytes, CALL));
+
+    terminal.send("two\r");
+    let refuse = service.asked();
+    // What comes after the report shows that the report has been read.
+    terminal.send(&format!("\x1b[O{WHITE}"));
+    terminal.wait("backdrop", |t| t.bare_cells() == 0);
+    refuse();
+    terminal.wait("call", |t| t.wrote(CALL.as_bytes()));
+    let bytes = terminal.quit();
+    assert_eq!(String::from_utf8_lossy(&bytes).matches(CALL).count(), 1);
+}
+
+/// Which window is in use decides whether a turn that ends calls anybody.
+#[test]
+fn the_terminal_reports_its_focus_only_while_lattice_runs() {
+    let home = tempfile::tempdir().unwrap();
+    let mut terminal = Terminal::asked(home.path());
+    assert!(terminal.wrote(b"\x1b[?1004h"));
+    terminal.send("be\x1b[O\x1b[Ifore");
+    terminal.wait("typed text", |t| typed(t) == " ❯ before");
+    let bytes = String::from_utf8_lossy(&terminal.quit()).into_owned();
+    let last = |sent: &str| bytes.rfind(sent).unwrap();
+    assert!(last("\x1b[?1004l") > last("\x1b[?1004h"));
+    assert!(last("\x1b[?1004l") < last("\x1b[?1049l"));
 }

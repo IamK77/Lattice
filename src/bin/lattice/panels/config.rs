@@ -35,6 +35,15 @@ pub(crate) fn rows(view: &dyn View, sources: &ConfigSources) -> Vec<(String, Str
     if let Some(now) = view.effort().now.clone() {
         say("thinking", now, from_prefs("thinking"));
     }
+    let notify = sources.preferences["notify"] != false;
+    say(
+        "notifications",
+        if notify { "on" } else { "off" }.to_string(),
+        match sources.preferences.get("notify") {
+            Some(_) => "preferences.json",
+            None => "default",
+        },
+    );
     say(
         "prompt sections",
         format!("{} in force", sources.prompt_sections),

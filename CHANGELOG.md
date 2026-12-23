@@ -7,6 +7,10 @@ release. Published artifacts and their publication dates are recorded in
 
 ## [Unreleased]
 
+### Added
+
+- The terminal interface calls you when a turn has ended, or when Lattice asks for permission, and its window is not the one in use. iTerm2, Ghostty, WezTerm and kitty show a system notification with the name of the project directory, and nothing of the conversation; other terminals, and tmux, ring the bell. Where a terminal does not report which window is in use, half a minute without a key or the mouse counts. A turn that you stop yourself does not call. `/notify off` turns it off, and the choice is kept.
+
 ### Changed
 
 - Long conversations through the Anthropic format cost less. The whole conversation goes into the prompt cache now, not only the system prompt and the tools. By Anthropic's published prices, 170K tokens of earlier conversation cost about $0.03 in a request to Claude Sonnet 5 instead of $0.34. What is new in a request costs a quarter more than before. So does the whole conversation when more than 5 minutes have passed since the last request began, because the cache has expired by then. Services that cache by themselves, such as DeepSeek, charge as before.

@@ -60,6 +60,8 @@ Enter `/model` and press Enter to view the selected model. Press Esc to close th
 
 After reading the answer, choose a small task, such as adding a test or explaining an error. Ask Lattice to show the changes and test results so you can review them.
 
+A task can take a few minutes, and you can do something else meanwhile. When a turn ends or Lattice needs your answer while its window is not the one in use, it calls you: iTerm2, Ghostty, WezTerm and kitty show a system notification, other terminals and tmux ring the bell. `/notify off` turns this off, `/notify on` turns it on again.
+
 When you are finished for now, enter `/exit` and press Enter. You can return to this conversation later.
 
 ## 4. Return to a conversation

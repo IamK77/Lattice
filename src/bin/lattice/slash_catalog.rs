@@ -60,6 +60,10 @@ pub(super) const SLASH: &[Slash] = &[
         summary: "which model does the thinking (/model, or /model <name>)",
     },
     Slash {
+        name: "/notify",
+        summary: "call you when a turn ends or waits for you (/notify on|off)",
+    },
+    Slash {
         name: "/uninstall",
         summary: "take out a component that was installed (/uninstall <instance>)",
     },

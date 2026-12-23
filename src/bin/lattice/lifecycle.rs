@@ -2,7 +2,10 @@
 //! not acquire them, join sessions, restore terminal modes, or write the index.
 use super::*;
 use ratatui::crossterm::{
-    event::{DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture},
+    event::{
+        DisableBracketedPaste, DisableFocusChange, DisableMouseCapture, EnableBracketedPaste,
+        EnableFocusChange, EnableMouseCapture,
+    },
     execute, terminal,
 };
 
@@ -89,7 +92,8 @@ pub(crate) fn run_tui(resume: Resume, mut startup: StartupTrace) -> std::io::Res
             stdout,
             terminal::EnterAlternateScreen,
             EnableBracketedPaste,
-            EnableMouseCapture
+            EnableMouseCapture,
+            EnableFocusChange
         )?;
         let mut term = Terminal::new(ratatui::backend::CrosstermBackend::new(stdout))?;
         // Last: nothing after it can fail and leave the answer to the shell.
@@ -104,6 +108,7 @@ pub(crate) fn run_tui(resume: Resume, mut startup: StartupTrace) -> std::io::Res
                 Restore::Raw => terminal::disable_raw_mode(),
                 Restore::Screen => execute!(
                     std::io::stdout(),
+                    DisableFocusChange,
                     DisableMouseCapture,
                     DisableBracketedPaste,
                     terminal::LeaveAlternateScreen
@@ -160,6 +165,7 @@ pub(crate) fn run_tui(resume: Resume, mut startup: StartupTrace) -> std::io::Res
         Restore::Raw => terminal::disable_raw_mode(),
         Restore::Screen => execute!(
             term.backend_mut(),
+            DisableFocusChange,
             DisableMouseCapture,
             DisableBracketedPaste,
             terminal::LeaveAlternateScreen

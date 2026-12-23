@@ -24,6 +24,8 @@ pub(super) struct Turns {
     ended: bool,
     /// The conversation is over: see [`Turns::abandon`].
     abandoned: bool,
+    /// A person interrupted something in this turn.
+    by_hand: bool,
 }
 
 impl Turns {
@@ -44,6 +46,14 @@ impl Turns {
     }
     pub fn status(&self) -> &'static str {
         self.history.completion.outcome.label()
+    }
+    /// The last turn, once it has ended and nothing else has begun.
+    pub fn outcome(&self) -> Option<(usize, completion::Outcome)> {
+        let ended = self.history.done && !self.busy;
+        ended.then_some((self.history.number, self.history.completion.outcome))
+    }
+    pub fn by_hand(&self) -> bool {
+        self.by_hand
     }
     pub fn ended(&self) -> bool {
         self.ended
@@ -103,9 +113,15 @@ impl Turns {
     /// Only an accepted turn boundary retires live text, not each interruption.
     pub fn observe(&mut self, event: &EventEnvelope, tick: usize) -> bool {
         self.ended = false;
+        // The word of a person has no cause; what it stops is recorded as well,
+        // with one.
+        self.by_hand |= event.event_type == ce::INTERRUPTED
+            && event.causes.is_empty()
+            && event.payload["by"] == "user";
         let Some(new_turn) = self.history.observe(event) else {
             return false;
         };
+        self.by_hand &= !new_turn;
         self.ended = event.event_type == ce::TURN_COMPLETED;
         let input_echo = event.event_type == ce::USER_MESSAGE && event.causes.is_empty();
         if self.optimistic && !input_echo {
