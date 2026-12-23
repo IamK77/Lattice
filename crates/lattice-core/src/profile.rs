@@ -182,7 +182,7 @@ mod tests {
                 "{name} does not say what its provider calls the input count"
             );
         }
-        assert_eq!(context_window("claude-sonnet-5"), Some(200_000));
+        assert_eq!(context_window("claude-sonnet-5"), Some(1_000_000));
         assert_eq!(
             usage_fields("deepseek-v4-flash")["input"],
             "prompt_tokens",
