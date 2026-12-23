@@ -724,6 +724,30 @@ fn lattice_s_own_settings_can_be_read_but_not_written() {
         .map(|entry| entry.unwrap().file_name())
         .collect();
     assert_eq!(left, ["models.json"], "nothing was created");
+
+    // A file in there that leads somewhere else is a setting all the same, and
+    // so it is for tools that are kept to a directory which holds all of this
+    std::fs::create_dir(settings.join("prompts")).unwrap();
+    let kept = home.join("dotfiles-main.md");
+    std::fs::write(&kept, "original").unwrap();
+    let prompt = settings.join("prompts/main.md");
+    std::os::unix::fs::symlink(&kept, &prompt).unwrap();
+    let mut confined = fs_kernel(&home);
+    for (at, path) in [&prompt, &settings.join("trust.json")]
+        .into_iter()
+        .enumerate()
+    {
+        let write = json!({"path": path, "content": "x"});
+        for (id, kernel) in [("open", &mut kernel), ("confined", &mut confined)] {
+            let refused = call(kernel, &format!("{id}{at}"), "Write", write.clone());
+            assert_eq!(
+                refused["error"]["code"], "tool.path_refused",
+                "{id}: {refused}"
+            );
+        }
+    }
+    assert_eq!(std::fs::read_to_string(&kept).unwrap(), "original");
+    confined.shutdown();
     assert!(selected.iter().all(|path| !path.exists()));
     let read = call(&mut kernel, "r1", "Read", json!({"path": models}));
     assert_eq!(read["result"]["content"], r#"{"models":{}}"#);

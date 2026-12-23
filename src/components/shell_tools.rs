@@ -12,20 +12,31 @@
 //! long as that lasts. A command in the background runs independently;
 //! interrupting the conversation does not kill it. Its pid/process group
 //! remains available for explicit stopping.
+//!
+//! An `unattended` instance belongs to a run that ends with its answer, with
+//! nobody at a terminal. It has no background, because no later turn could be
+//! woken; its commands have an empty input and no terminal to ask on; and what
+//! they leave running stops when the instance does.
 
 mod capture;
+mod leftovers;
 mod recovery;
 mod requests;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
+use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::contracts::component::{ComponentManifest, EffectSurface, PortDecl, RuntimeKind};
 use crate::contracts::core_events as ce;
 use crate::contracts::event::{EventDraft, EventEnvelope, EventTypeDecl};
 use crate::kernel::host::{Component, Ctx};
+use leftovers::Leftovers;
 use requests::{Asked, Requests};
+
+use super::{place, settings};
 
 pub const NAME: &str = "shell-tools";
 
@@ -54,6 +65,16 @@ const RUN_GUIDANCE: &str =
      a persistent service, which would otherwise never return. The user may move a \
      waiting command to the background; its result then says so. \
      Completion arrives as a wake; do not poll for completion.";
+
+/// The same for a run that nobody watches.
+const UNATTENDED_GUIDANCE: &str =
+    "A non-zero exit from `Run` comes back as data for you to read, not as an \
+     error: the command ran, and what it said is the answer. Do not rerun a \
+     command merely to recover omitted output; read its saved logs instead. \
+     Run saves complete output itself; do not redirect it merely to preserve a log. \
+     Run waits for the result, however long the command takes. There is no \
+     background here: start a server with `&` if later commands need it, and it \
+     is stopped when this run ends.";
 
 pub fn tool_decls() -> Vec<Value> {
     vec![json!({
@@ -103,6 +124,29 @@ pub fn tool_decls() -> Vec<Value> {
         // in the background — the fifth tool dimension. optional = caller chooses.
         "async": "optional",
     })]
+}
+
+/// `Run` as an `unattended` instance that is kept to `root` offers it.
+pub fn unattended_decls(root: &str) -> Vec<Value> {
+    let mut tools = tool_decls();
+    let run = &mut tools[0];
+    run["description"] = json!(format!(
+        "Run a bash command and return its stdout, stderr and exit code. A non-zero exit is \
+         reported as data, not a tool error. Long output keeps its HEAD and its TAIL; the full \
+         output is in the returned log paths, which Read and Grep can open. This waits until the \
+         command exits, however long that takes. There is no background: start a server with `&` \
+         if later commands need it, and it is stopped when this run ends. The input of a command \
+         is empty. Every call starts fresh in {root}, or in `cwd` below it, and the result says \
+         where it ran. The API keys Lattice itself uses are not in the environment."
+    ));
+    run["parameters"]["properties"]
+        .as_object_mut()
+        .expect("the parameters of Run are an object")
+        .remove("background");
+    if let Some(run) = run.as_object_mut() {
+        run.remove("async");
+    }
+    tools
 }
 
 pub fn manifest() -> ComponentManifest {
@@ -163,7 +207,7 @@ pub fn manifest() -> ComponentManifest {
         // Several at once. A model that asks for three commands in one turn
         // means them to run together; with one worker the second waits for the
         // first, and a real session spent 90 seconds on three 30-second
-        // commands. Safe here because nothing is kept between deliveries.
+        // commands. Safe here because one delivery needs nothing of another.
         concurrency: Some(8),
         ..Default::default()
     }
@@ -182,8 +226,26 @@ pub fn prompt_for(cwd: &str) -> String {
 }
 
 pub struct ShellTools {
+    settings: Settings,
+    /// Why the settings could not be read. Nothing runs until they can be.
+    problem: Option<String>,
+    /// The assembly says what the prompt has about this instance, if only that
+    /// it has nothing
+    prompted: bool,
+    leftovers: Leftovers,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", default, deny_unknown_fields)]
+struct Settings {
     /// Working directory commands start in (not a boundary — bash can leave)
     cwd: String,
+    /// The directory a command has to start in or below. Still no boundary for
+    /// the command itself: it keeps `./script` from meaning a script elsewhere
+    /// where permission is given by a command's first words.
+    root: Option<PathBuf>,
+    /// Nobody is there, and the run ends with its answer (see the module note)
+    unattended: bool,
     /// Largest stdout/stderr returned; extra is truncated with a marker.
     ///
     /// This is a context budget, not a safety limit. It was 1 MiB, which is
@@ -198,10 +260,34 @@ pub struct ShellTools {
     exclusive: bool,
     /// Whose requests to move a command count: the frontend instances
     controllers: Vec<String>,
+    /// The time after which a command used to move to the background by itself.
+    /// Older configurations still have it.
+    #[serde(rename = "yieldAfterMs")]
+    _yield_after_ms: settings::NotOurs,
+    /// The kernel's
+    #[serde(rename = "prompt")]
+    _prompt: settings::NotOurs,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            cwd: ".".to_string(),
+            root: None,
+            unattended: false,
+            max_bytes: 16_384,
+            exclusive: false,
+            controllers: vec!["ui".to_string()],
+            _yield_after_ms: None,
+            _prompt: None,
+        }
+    }
 }
 
 struct RunRequest<'a> {
     command: &'a str,
+    directory: &'a Path,
+    /// The same, for the result
     cwd: &'a str,
     call: Value,
     started_id: &'a str,
@@ -217,33 +303,60 @@ struct RunningCommand {
 }
 
 impl ShellTools {
-    /// `yieldAfterMs`, the time after which a command used to move to the
-    /// background by itself, is accepted from older configurations and ignored.
     pub fn from_config(config: Option<&Value>) -> Self {
-        let get = |key: &str| config.and_then(|c| c.get(key));
+        let (settings, problem) = match settings::read(config) {
+            Ok(settings) => (settings, None),
+            Err(problem) => (Settings::default(), Some(problem)),
+        };
         Self {
-            cwd: get("cwd")
-                .and_then(Value::as_str)
-                .unwrap_or(".")
-                .to_string(),
-            max_bytes: get("maxBytes").and_then(Value::as_u64).unwrap_or(16_384) as usize,
-            exclusive: get("exclusive").and_then(Value::as_bool).unwrap_or(false),
-            controllers: get("controllers")
-                .and_then(|names| serde_json::from_value(names.clone()).ok())
-                .unwrap_or_else(|| vec!["ui".to_string()]),
+            settings,
+            problem,
+            prompted: config.is_some_and(|config| config.get("prompt").is_some()),
+            leftovers: Leftovers::default(),
         }
     }
 
-    fn run(&self, request: &RunRequest<'_>, ctx: &mut Ctx) -> Option<Value> {
+    /// Where a command that asks for `asked` starts.
+    fn start_dir(&self, asked: Option<&str>) -> Result<PathBuf, String> {
+        let asked = asked.unwrap_or(&self.settings.cwd);
+        match &self.settings.root {
+            Some(root) => place::resolve(root, &[], asked),
+            None => Ok(PathBuf::from(asked)),
+        }
+    }
+
+    /// The directory to start in, or why this request is not carried out.
+    fn ready(&self, event: &EventEnvelope, background: bool) -> Result<PathBuf, Value> {
+        if let Some(problem) = &self.problem {
+            return Err(settings::refusal(NAME, problem));
+        }
+        let refuse = |code: &str, message: &str| {
+            Err(json!({"status": "error", "error": {
+                "code": code, "message": message,
+                "blame": "request", "retryable": false, "transient": false,
+            }}))
+        };
+        if background && self.settings.unattended {
+            return refuse(
+                "tool.bad_arguments",
+                "there is no background here: this run ends with your answer, and the command \
+                 would be stopped with it. Call Run without `background` and wait for the result",
+            );
+        }
+        self.start_dir(event.payload["arguments"]["cwd"].as_str())
+            .or_else(|why| refuse("tool.path_refused", &format!("cannot start there: {why}")))
+    }
+
+    fn run(&mut self, request: &RunRequest<'_>, ctx: &mut Ctx) -> Option<Value> {
         let command = request.command;
         let cwd = request.cwd;
-        let (out_log, err_log) = match captures(ctx, self.max_bytes) {
+        let (out_log, err_log) = match captures(ctx, self.settings.max_bytes) {
             Ok(logs) => logs,
             Err(error) => return Some(error),
         };
         let live_logs =
             json!({"stdout": out_log.live_reference(), "stderr": err_log.live_reference()});
-        let mut child = match spawn(command, cwd) {
+        let mut child = match spawn(command, request.directory, self.settings.unattended) {
             Ok(child) => child,
             Err(e) => {
                 return Some(json!({"status": "error", "error": {
@@ -304,10 +417,20 @@ impl ShellTools {
         }
         // One thread decides how this call ends, in this order: a command that
         // has exited gives its result, whatever else was asked meanwhile.
-        let mut requests = Requests::new(request.started_id, request.seq, &self.controllers);
+        let controllers = match self.settings.unattended {
+            true => &[][..],
+            false => &self.settings.controllers,
+        };
+        let mut requests = Requests::new(request.started_id, request.seq, controllers);
         let cancelled = loop {
-            match child.try_wait() {
-                Ok(Some(status)) => break Err(status),
+            let ended = match self.settings.unattended {
+                true => leftovers::ended(&mut child),
+                false => child
+                    .try_wait()
+                    .map(|status| status.map(|status| status.code().unwrap_or(-1))),
+            };
+            match ended {
+                Ok(Some(code)) => break Err(code),
                 Ok(None) => {
                     let asked = match ctx.cancelled() {
                         true => Some(Asked::Stop),
@@ -351,6 +474,9 @@ impl ShellTools {
         // to finish the tail, then take whatever has arrived and say so —
         // waiting on a background process is what must not happen here.
         let (stdout, stderr, logs, still_open) = capture::finish(&out, &errp);
+        if self.settings.unattended && cancelled.is_err() {
+            self.leftovers.keep(child);
+        }
         // Said plainly, because the alternative is a model concluding from an
         // empty result that its command printed nothing.
         let left_running = still_open.then_some(
@@ -371,8 +497,8 @@ impl ShellTools {
             // something it is told into something it has seen. It is also the
             // audit answer: the ledger could not previously say WHERE a
             // command executed.
-            Err(status) => json!({"status": "ok", "result": {
-                "exit_code": status.code().unwrap_or(-1),
+            Err(code) => json!({"status": "ok", "result": {
+                "exit_code": code,
                 "cwd": cwd,
                 "stdout": stdout,
                 "stderr": stderr,
@@ -499,20 +625,37 @@ fn withdrawn(event: &EventEnvelope, ctx: &Ctx) -> Option<Value> {
 /// Spawn `bash -c <command>` in its OWN process group, so a kill (foreground
 /// cancel, or a later `kill -<pid>` from the agent) reaches the whole tree,
 /// not just the bash parent. The child's pid is then also its group id.
-fn spawn(command: &str, cwd: &str) -> std::io::Result<Child> {
+fn spawn(command: &str, cwd: &Path, unattended: bool) -> std::io::Result<Child> {
     let mut cmd = Command::new("bash");
     cmd.arg("-c")
         .arg(command)
         .current_dir(cwd)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    if unattended {
+        cmd.stdin(Stdio::null());
+    }
     for name in super::child_env::withheld() {
         cmd.env_remove(name);
     }
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
-        cmd.process_group(0);
+        if unattended {
+            // A session of its own is a group of its own as well, and has no
+            // terminal. A program that opens `/dev/tty` to ask for a password
+            // fails; from the background of this one it would be stopped there,
+            // and waited for without end.
+            // SAFETY: `setsid` is a system call that allocates nothing
+            unsafe {
+                cmd.pre_exec(|| match libc::setsid() {
+                    -1 => Err(std::io::Error::last_os_error()),
+                    _ => Ok(()),
+                });
+            }
+        } else {
+            cmd.process_group(0);
+        }
     }
     cmd.spawn()
 }
@@ -558,6 +701,9 @@ impl Component for ShellTools {
     /// any wake already caused by the start (a real finish OR a prior settle)
     /// means the job is resolved and is left alone.
     fn restore(&mut self, ctx: &mut Ctx) {
+        if self.settings.unattended && !self.prompted {
+            ctx.set_prompt(Some(UNATTENDED_GUIDANCE.to_string()));
+        }
         let restored = match recovery::recover(ctx.log()) {
             Ok(restored) => restored,
             Err(error) => {
@@ -604,7 +750,7 @@ impl Component for ShellTools {
         }
         let tool = event.payload["tool"].as_str().unwrap_or("");
         if tool != "Run" {
-            if self.exclusive {
+            if self.settings.exclusive {
                 let mut payload = json!({"status": "error", "error": {
                     "code": "tool.unknown",
                     "message": format!("unknown tool: {tool}"),
@@ -624,16 +770,24 @@ impl Component for ShellTools {
         // A directory is a parameter, not something to splice into the command
         // string: `cd x && ...` hides the destination inside an opaque blob,
         // while this lands on the ledger as its own field.
-        let cwd = event.payload["arguments"]["cwd"]
-            .as_str()
-            .unwrap_or(&self.cwd)
-            .to_string();
         let background = event.payload["arguments"]["background"]
             .as_bool()
             .unwrap_or(false);
+        let directory = match self.ready(event, background) {
+            Ok(directory) => directory,
+            Err(mut refusal) => {
+                refusal["call"] = event.payload["call"].clone();
+                ctx.emit(
+                    "outcome",
+                    EventDraft::new(ce::TOOL_EXEC_COMPLETED, &[&event.id], refusal),
+                );
+                return;
+            }
+        };
         let request = RunRequest {
             command,
-            cwd: &cwd,
+            directory: &directory,
+            cwd: &directory.to_string_lossy(),
             call: event.payload["call"].clone(),
             started_id: &event.id,
             seq: event.seq,

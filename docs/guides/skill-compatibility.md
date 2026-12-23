@@ -20,6 +20,7 @@ The open specification still uses YAML plus Markdown, not a replacement format. 
 ## What the current implementation actually does
 
 - Scans configured project roots; defaults are `.lattice/skills`, `.agents/skills`, `.claude/skills`, in that order. It does not automatically discover home/ancestor directories. Files somewhere on the machine are not evidence of installation in the active library.
+- Reads a skill of the project only if its `SKILL.md` really lies in the project: the repository, or the working directory outside a repository. A link within it is followed. A skill that links elsewhere stays in the model's list as unavailable, with the reason, and is not read. A library outside the project that a custom assembly names in `dirs` may link anywhere.
 - Validates names and descriptions, permits a missing name by taking the directory name, and requires a present name to match the directory. Names remain ASCII lowercase letters/digits/single hyphens. The specification's Unicode wording is ambiguous; this delivery does not silently broaden path/name rules.
 - Accepts string and string-list `allowed-tools`. This is syntax compatibility only: neither form changes tool grants or the authorization path.
 - Loads body/resources on demand with existing size and resource-path limits. Every successful explicit body load returns content, even if identical content appeared earlier in the ledger. Historical presence does not prove that compaction retained that content.

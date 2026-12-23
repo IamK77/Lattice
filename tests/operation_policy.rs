@@ -476,3 +476,120 @@ fn forbidden_rules_and_malformed_rules_fail_closed() {
             .any(|e| e.event_type == op::AUTH_REQUESTED));
     }
 }
+
+/// A run that nobody watches goes by what its command line said. What a person
+/// allowed in the same conversation was for the terminal, and is there again
+/// when they come back.
+#[test]
+fn only_the_rules_count_when_that_is_configured() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("flow.jsonl");
+    // A request from a terminal whose person allowed everything for now
+    let ask_from_the_interface = |kernel: &mut Kernel, id: &str, script: &str| {
+        for payload in [
+            json!({"channel":ip::CHANNEL,"interface":"terminal","action":"open"}),
+            json!({"channel":ip::CHANNEL,"interface":"terminal","action":"set","enabled":true}),
+            json!({"channel":"work","interface":"terminal","workInput":true}),
+        ] {
+            kernel
+                .injector("ui")
+                .emit("answer", EventDraft::new(ce::EXTERNAL_INPUT, &[], payload));
+            settle(kernel);
+        }
+        let work = latest(kernel, ce::EXTERNAL_INPUT).id;
+        kernel.injector("ui").emit(
+            "call",
+            EventDraft::new(
+                ce::TOOL_EXEC_STARTED,
+                &[&work],
+                json!({"call":id,"tool":"Run","arguments":{"command":script}}),
+            ),
+        );
+        settle(kernel);
+    };
+    {
+        let mut kernel = start(Some(&path), json!({"stance":"ask"}));
+        grant_push(&mut kernel);
+        ask_from_the_interface(&mut kernel, "live", "make anything");
+        assert_eq!(
+            executed(&kernel),
+            ["first", "live"],
+            "both permissions work"
+        );
+    }
+    let states = |kernel: &Kernel| {
+        let all = events(kernel);
+        all.iter().filter(|e| e.event_type == op::STATE).count()
+    };
+    {
+        let rules = json!([{"pattern":["cargo","test"],"decision":"allow"}]);
+        let config = json!({"stance":"deny","rulesOnly":true,"rules":rules});
+        let mut kernel = start(Some(&path), config);
+        let before = states(&kernel);
+        call(&mut kernel, "granted-before", "git push origin main");
+        ask_from_the_interface(&mut kernel, "live-before", "make anything");
+        for id in ["granted-before", "live-before"] {
+            let all = events(&kernel);
+            let refused = all
+                .iter()
+                .find(|e| e.event_type == ce::TOOL_EXEC_COMPLETED && e.payload["call"] == id)
+                .unwrap();
+            assert_eq!(refused.payload["error"]["code"], "operation.denied", "{id}");
+        }
+        call(&mut kernel, "ruled", "cargo test --lib");
+        assert_eq!(executed(&kernel), ["first", "live", "ruled"]);
+        assert_eq!(states(&kernel), before, "the grants are not touched");
+    }
+    let mut kernel = start(Some(&path), json!({"stance":"ask"}));
+    call(&mut kernel, "back", "git push origin dev");
+    assert_eq!(executed(&kernel), ["first", "live", "ruled", "back"]);
+}
+
+#[test]
+fn an_unclear_rules_only_allows_nothing() {
+    let rules = json!([{"pattern":["cargo"],"decision":"allow"}]);
+    for (stance, rules_only) in [
+        ("deny", json!("yes")),
+        ("deny", json!(1)),
+        ("ask", json!(true)),
+    ] {
+        let config = json!({"stance":stance,"rulesOnly":rules_only,"rules":rules});
+        let mut kernel = start(None, config);
+        call(&mut kernel, "ruled", "cargo test");
+        assert!(executed(&kernel).is_empty(), "{stance} {rules_only}");
+        let refused = latest(&kernel, ce::TOOL_EXEC_COMPLETED);
+        let message = refused.payload["error"]["message"].as_str().unwrap();
+        assert!(message.contains("rulesOnly"), "{message}");
+    }
+}
+
+/// The gate is also the way from the person to the gates behind it.
+#[test]
+fn only_the_rules_count_but_other_gates_still_get_their_answers() {
+    let temp = tempfile::tempdir().unwrap();
+    let grants = temp.path().join("trust.json");
+    let rules = json!([{"pattern":["echo"],"decision":"allow"}]);
+    let config = json!({"stance":"deny","rulesOnly":true,"rules":rules});
+    let mut kernel = start_with_trust(None, config, Some((&grants, "components")));
+    let states = |kernel: &Kernel| {
+        let all = events(kernel);
+        all.iter().filter(|e| e.event_type == op::STATE).count()
+    };
+    for (id, approve, scope) in [
+        ("yes", true, "once"),
+        ("flow", true, "flow"),
+        ("no", false, "once"),
+    ] {
+        call(&mut kernel, id, &format!("echo {id}"));
+        let question = latest(&kernel, trust_policy::AUTH_REQUESTED);
+        answer(&mut kernel, &question, approve, scope);
+        let all = events(&kernel);
+        let outcome = all
+            .iter()
+            .find(|e| e.event_type == ce::TOOL_EXEC_COMPLETED && e.payload["call"] == id);
+        let outcome = outcome.unwrap_or_else(|| panic!("{id} has no outcome"));
+        assert_eq!(outcome.payload["status"] == "ok", approve, "{id}");
+    }
+    assert_eq!(states(&kernel), 0, "and nothing is saved here");
+    assert!(!grants.exists());
+}

@@ -13,21 +13,25 @@
 //! bought no safety and cost the agent the ability to look at the project it
 //! was started in.
 //!
-//! CONFINED (a root is configured): every path is relative to that root;
-//! absolute paths and `..` escapes are refused outright, and a resolved path
-//! whose real location (following symlinks) leaves the root is refused too.
+//! CONFINED (a root is configured): a relative path starts at that root, and
+//! a path that leads outside it is refused, however it is spelled and whatever
+//! links it takes. What this conversation's own tools saved for it can be read
+//! as well: their results name those files.
 //! For assemblies that mean it — and those want `Run` off the wire as well,
 //! since no path check here constrains a shell.
 
 use std::io::BufRead;
-use std::path::{Component as PathComponent, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
+use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::contracts::component::{ComponentManifest, EffectSurface, PortDecl, RuntimeKind};
 use crate::contracts::core_events as ce;
 use crate::contracts::event::{EventDraft, EventEnvelope};
 use crate::kernel::host::{Component, Ctx};
+
+use super::{place, settings, tool_artifacts};
 
 pub const READER: &str = "fs-reader";
 pub const WRITER: &str = "fs-writer";
@@ -36,15 +40,21 @@ const OWN_SETTINGS: &str = "this is one of Lattice's own settings files, which `
     `Edit` leave alone. Tell the user what you want to change and why: they can edit the file, \
     or approve a command that does.";
 
+fn where_paths(root: Option<&str>) -> String {
+    match root {
+        Some(root) => {
+            format!("absolute, or relative to {root}; one that leads outside it is refused")
+        }
+        None => "absolute, or relative to the working directory".to_string(),
+    }
+}
+
 /// The tool declarations, effect surfaces included so a policy can judge
 /// them. `None` means unconfined, and then the surface says `*` — the
 /// declaration has to widen with the reach, or the gate is judging a fiction.
 pub fn read_decls(root: Option<&str>) -> Vec<Value> {
     let scope = root.unwrap_or("*");
-    let where_paths = match root {
-        Some(_) => "relative to the tool root (absolute paths and .. are refused)",
-        None => "absolute, or relative to the working directory",
-    };
+    let where_paths = where_paths(root);
     vec![
         json!({
             "name": "Read",
@@ -92,10 +102,7 @@ pub fn read_decls(root: Option<&str>) -> Vec<Value> {
 
 pub fn write_decls(root: Option<&str>) -> Vec<Value> {
     let scope = root.unwrap_or("*");
-    let where_paths = match root {
-        Some(_) => "relative to the tool root (absolute paths and .. are refused)",
-        None => "absolute, or relative to the working directory",
-    };
+    let where_paths = where_paths(root);
     vec![
         json!({
             "name": "Write",
@@ -201,19 +208,45 @@ pub struct FsWriter(FileAccess);
 
 impl FsReader {
     pub fn from_config(config: Option<&Value>) -> Self {
-        Self(FileAccess::from_config(config))
+        Self(FileAccess::from_config(config, |settings| {
+            match settings.read_only.is_empty() {
+                true => Ok(()),
+                false => Err(format!("`readOnly` is a setting of `{WRITER}`")),
+            }
+        }))
     }
 }
 impl FsWriter {
     pub fn from_config(config: Option<&Value>) -> Self {
-        Self(FileAccess::from_config(config))
+        Self(FileAccess::from_config(config, |settings| {
+            // A path here would match nothing, and so protect nothing
+            let no_name =
+                |name: &&String| Path::new(name.as_str()).file_name() != Some(name.as_ref());
+            match settings.read_only.iter().find(no_name) {
+                None => Ok(()),
+                Some(wrong) => Err(format!(
+                    "`readOnly` takes names such as `.git`, and {wrong:?} is not one"
+                )),
+            }
+        }))
     }
 }
 
 struct FileAccess {
+    settings: Settings,
+    /// Why the settings could not be read. Nothing works until they can be.
+    problem: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", default, deny_unknown_fields)]
+struct Settings {
     /// `None` = unconfined: paths are taken as given. `Some` = every path must
-    /// resolve inside this directory.
+    /// lead to a place inside this directory.
     root: Option<PathBuf>,
+    /// Names no write may pass through, at any depth: `.git`, whose hooks and
+    /// settings make a later `git` run commands.
+    read_only: Vec<String>,
     /// Largest file this tool will WRITE in one call. A guard against a
     /// runaway edit, so it is sized for real source files.
     max_bytes: usize,
@@ -229,6 +262,22 @@ struct FileAccess {
     /// Under fan-out wiring, answer only our own tools (false) or error on
     /// foreign ones (true)
     exclusive: bool,
+    /// The kernel's
+    #[serde(rename = "prompt")]
+    _prompt: settings::NotOurs,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            root: None,
+            read_only: Vec::new(),
+            max_bytes: 1_048_576,
+            max_read_bytes: 16_384,
+            exclusive: false,
+            _prompt: None,
+        }
+    }
 }
 
 /// The largest char boundary at or below `at` — a cut inside a multi-byte
@@ -242,65 +291,53 @@ fn clamped_boundary(text: &str, at: usize) -> usize {
 }
 
 impl FileAccess {
-    pub fn from_config(config: Option<&Value>) -> Self {
-        let get = |key: &str| config.and_then(|c| c.get(key));
-        Self {
-            root: get("root").and_then(Value::as_str).map(PathBuf::from),
-            max_bytes: get("maxBytes").and_then(Value::as_u64).unwrap_or(1_048_576) as usize,
-            max_read_bytes: get("maxReadBytes")
-                .and_then(Value::as_u64)
-                .unwrap_or(16_384) as usize,
-            exclusive: get("exclusive").and_then(Value::as_bool).unwrap_or(false),
-        }
-    }
-
-    /// Resolve a request path: unconfined, take it as given; confined,
-    /// resolve it against the root and refuse every escape.
-    fn resolve(&self, rel: &str) -> Result<PathBuf, String> {
-        let Some(root) = self.root.clone() else {
-            return Ok(PathBuf::from(rel));
+    fn from_config(
+        config: Option<&Value>,
+        check: impl FnOnce(&Settings) -> Result<(), String>,
+    ) -> Self {
+        let read = settings::read(config).and_then(|settings| {
+            check(&settings)?;
+            Ok(settings)
+        });
+        let (settings, problem) = match read {
+            Ok(settings) => (settings, None),
+            Err(problem) => (Settings::default(), Some(problem)),
         };
-        let rel = Path::new(rel);
-        let mut resolved = root.clone();
-        for component in rel.components() {
-            match component {
-                PathComponent::Normal(part) => resolved.push(part),
-                PathComponent::CurDir => {}
-                PathComponent::ParentDir => {
-                    return Err("path may not climb out of the root with ..".to_string())
-                }
-                PathComponent::RootDir | PathComponent::Prefix(_) => {
-                    return Err("path must be relative to the tool root".to_string())
-                }
-            }
-        }
-        // Symlink guard: the real location of the nearest existing ancestor
-        // must still sit inside the real root
-        let real_root = root
-            .canonicalize()
-            .map_err(|e| format!("tool root is unavailable: {e}"))?;
-        let mut probe = resolved.as_path();
-        loop {
-            if let Ok(real) = probe.canonicalize() {
-                if !real.starts_with(&real_root) {
-                    return Err("path resolves outside the tool root".to_string());
-                }
-                break;
-            }
-            match probe.parent() {
-                Some(parent) => probe = parent,
-                None => break,
-            }
-        }
-        Ok(resolved)
+        Self { settings, problem }
     }
 
-    fn read(&self, tool: &str, args: &Value) -> Value {
+    /// Where a requested path leads: unconfined, take it as given; confined,
+    /// it has to be in the root or in one of `also`.
+    fn resolve(&self, asked: &str, also: &[PathBuf]) -> Result<PathBuf, String> {
+        match &self.settings.root {
+            Some(root) => place::resolve(root, also, asked),
+            None => Ok(PathBuf::from(asked)),
+        }
+    }
+
+    /// The configured name that keeps this place from being written, if any.
+    /// What the root itself lies in has no say.
+    fn read_only(&self, path: &Path) -> Result<Option<&str>, String> {
+        if self.settings.read_only.is_empty() {
+            return Ok(None);
+        }
+        let mut way = place::Walk::along(path)?.steps;
+        if let Some(root) = &self.settings.root {
+            let root = place::Walk::along(root)?.end;
+            way.retain(|step| place::within(step, &root) && *step != root);
+        }
+        let passes = |kept: &&String| way.iter().any(|step| place::is_named(step, kept));
+        let kept = self.settings.read_only.iter().find(passes);
+        Ok(kept.map(String::as_str))
+    }
+
+    fn read(&self, tool: &str, args: &Value, ledger: Option<&Path>) -> Value {
         let path = match args["path"].as_str() {
             Some(path) => path,
             None => return err("tool.bad_arguments", "missing 'path' argument"),
         };
-        let resolved = match self.resolve(path) {
+        let saved = Vec::from_iter(tool_artifacts::saved(ledger));
+        let resolved = match self.resolve(path, &saved) {
             Ok(resolved) => resolved,
             Err(why) => return err("tool.path_refused", &why),
         };
@@ -329,11 +366,25 @@ impl FileAccess {
             Some(path) => path,
             None => return err("tool.bad_arguments", "missing 'path' argument"),
         };
-        let resolved = match self.resolve(path) {
+        let asked = match &self.settings.root {
+            Some(root) => root.join(path),
+            None => PathBuf::from(path),
+        };
+        match self.read_only(&asked) {
+            Ok(None) => {}
+            Ok(Some(kept)) => {
+                let why = format!("nothing in `{kept}` can be written here");
+                return err("tool.path_refused", &why);
+            }
+            Err(why) => return err("tool.path_refused", &why),
+        }
+        let resolved = match self.resolve(path, &[]) {
             Ok(resolved) => resolved,
             Err(why) => return err("tool.path_refused", &why),
         };
-        match super::own_settings::holds(&resolved) {
+        // As it was asked for: passing through the settings directory counts,
+        // also where a link leads out of it again
+        match super::own_settings::holds(&asked) {
             Ok(false) => {}
             Ok(true) => return err("tool.path_refused", OWN_SETTINGS),
             Err(why) => return err("tool.path_refused", &why),
@@ -341,13 +392,13 @@ impl FileAccess {
         match tool {
             "Write" => {
                 let content = args["content"].as_str().unwrap_or("");
-                if content.len() > self.max_bytes {
+                if content.len() > self.settings.max_bytes {
                     return err(
                         "tool.too_large",
                         &format!(
                             "content is {} bytes; limit is {}",
                             content.len(),
-                            self.max_bytes
+                            self.settings.max_bytes
                         ),
                     );
                 }
@@ -492,7 +543,9 @@ impl FileAccess {
             };
             // A page also stops at the byte ceiling: one enormous line must
             // not become an enormous event
-            if taken == limit || (taken > 0 && content.len() + piece.len() > self.max_read_bytes) {
+            if taken == limit
+                || (taken > 0 && content.len() + piece.len() > self.settings.max_read_bytes)
+            {
                 more = true;
                 break;
             }
@@ -501,8 +554,8 @@ impl FileAccess {
             // output, or a minified bundle, is a single line of any size at
             // all, and the ceiling above only ever looked at the SECOND line
             // onward. Cut it, say so, and say where to pick it up.
-            if piece.len() > self.max_read_bytes {
-                let cut = clamped_boundary(piece, self.max_read_bytes);
+            if piece.len() > self.settings.max_read_bytes {
+                let cut = clamped_boundary(piece, self.settings.max_read_bytes);
                 content.push_str(&piece[..cut]);
                 let start = if taken == 0 { from_byte } else { 0 };
                 return json!({"status": "ok", "result": {
@@ -572,13 +625,13 @@ impl FileAccess {
         } else {
             text.replacen(old, new, 1)
         };
-        if edited.len() > self.max_bytes {
+        if edited.len() > self.settings.max_bytes {
             return err(
                 "tool.too_large",
                 &format!(
                     "the edited file would be {} bytes; limit is {}",
                     edited.len(),
-                    self.max_bytes
+                    self.settings.max_bytes
                 ),
             );
         }
@@ -668,8 +721,15 @@ impl Component for FsReader {
     fn handle(&mut self, _port: &str, event: &EventEnvelope, ctx: &mut Ctx) {
         let tool = event.payload["tool"].as_str().unwrap_or("");
         let payload = match tool {
-            "Read" | "Ls" => self.0.read(tool, &event.payload["arguments"]),
-            _ if self.0.exclusive => err("tool.unknown", &format!("unknown read tool: {tool}")),
+            "Read" | "Ls" => match &self.0.problem {
+                Some(problem) => settings::refusal(READER, problem),
+                None => self
+                    .0
+                    .read(tool, &event.payload["arguments"], ctx.ledger_path()),
+            },
+            _ if self.0.settings.exclusive => {
+                err("tool.unknown", &format!("unknown read tool: {tool}"))
+            }
             _ => return,
         };
         complete(event, ctx, payload);
@@ -680,8 +740,13 @@ impl Component for FsWriter {
     fn handle(&mut self, _port: &str, event: &EventEnvelope, ctx: &mut Ctx) {
         let tool = event.payload["tool"].as_str().unwrap_or("");
         let payload = match tool {
-            "Write" | "Edit" => self.0.write(tool, &event.payload["arguments"]),
-            _ if self.0.exclusive => err("tool.unknown", &format!("unknown write tool: {tool}")),
+            "Write" | "Edit" => match &self.0.problem {
+                Some(problem) => settings::refusal(WRITER, problem),
+                None => self.0.write(tool, &event.payload["arguments"]),
+            },
+            _ if self.0.settings.exclusive => {
+                err("tool.unknown", &format!("unknown write tool: {tool}"))
+            }
             _ => return,
         };
         complete(event, ctx, payload);
@@ -712,7 +777,7 @@ mod version_tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("code.rs");
         std::fs::write(&path, "one\ntwo\n").unwrap();
-        let tools = FileAccess::from_config(None);
+        let tools = FileAccess::from_config(None, |_| Ok(()));
         let first = tools.read_page("code.rs", &path, &json!({"versioned": true, "limit": 1}));
         assert_eq!(first["result"]["content"], "one\n");
         let args = json!({"limit": 1, "knownRead": first["result"]["readKey"]});

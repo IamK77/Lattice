@@ -54,6 +54,11 @@ struct Pending {
 
 pub struct OperationPolicy {
     ask: bool,
+    /// Only the configured rules allow a command. What a person allowed in
+    /// this conversation, or for an interface, was said to somebody at a
+    /// terminal: it neither counts here nor changes. Answers to the questions of
+    /// other gates still pass through.
+    rules_only: bool,
     shell_tools: Vec<String>,
     rules: Vec<CommandRule>,
     sources: AuthorizationSources,
@@ -92,13 +97,26 @@ impl OperationPolicy {
             }
             Ok(names)
         };
+        let ask = config.is_some_and(|c| c["stance"] == "ask");
+        let rules_only = match config.and_then(|c| c.get("rulesOnly")) {
+            None => Ok(false),
+            Some(Value::Bool(true)) if ask => {
+                Err("rulesOnly leaves nothing to ask: it needs the stance deny".to_string())
+            }
+            Some(value) => value
+                .as_bool()
+                .ok_or_else(|| "rulesOnly must be true or false".to_string()),
+        };
         let shell_tools = strings("shellTools", &["Run"]);
         let controllers = strings("controllers", &["ui"]);
         let invalid = invalid
             .or_else(|| shell_tools.as_ref().err().cloned())
-            .or_else(|| controllers.as_ref().err().cloned());
+            .or_else(|| controllers.as_ref().err().cloned())
+            .or_else(|| rules_only.as_ref().err().cloned());
         Self {
-            ask: config.is_some_and(|c| c["stance"] == "ask"),
+            ask,
+            // What cannot be read is not taken for permission
+            rules_only: rules_only.unwrap_or(true),
             shell_tools: shell_tools.unwrap_or_default(),
             rules: rules.unwrap_or_default(),
             sources: AuthorizationSources::from_config(config),
@@ -243,10 +261,12 @@ impl OperationPolicy {
             );
             return Ok(());
         }
-        if let Some(evidence) =
-            interface_permissions::allowance(ctx.log(), request, &self.sources.interfaces)
-                .map_err(|e| e.to_string())?
-        {
+        let live = match self.rules_only {
+            true => None,
+            false => interface_permissions::allowance(ctx.log(), request, &self.sources.interfaces)
+                .map_err(|e| e.to_string())?,
+        };
+        if let Some(evidence) = live {
             self.forward(
                 request,
                 None,
@@ -434,7 +454,7 @@ impl OperationPolicy {
             }
             let mut payload = answer.payload.clone();
             payload["channel"] = json!(trust_policy::AUTH_CHANNEL);
-            if payload["approve"] == true && payload["scope"] == "flow" {
+            if payload["approve"] == true && payload["scope"] == "flow" && !self.rules_only {
                 let tool = request.payload["tool"]
                     .as_str()
                     .ok_or("authorization request has no tool")?;
@@ -488,6 +508,9 @@ impl OperationPolicy {
 impl Component for OperationPolicy {
     fn restore(&mut self, ctx: &mut Ctx) {
         self.restored_through = ctx.log().snapshot_end();
+        if self.rules_only {
+            return;
+        }
         match read_grants(ctx.log(), &self.sources.operations) {
             Ok(grants) => {
                 self.grants = grants;

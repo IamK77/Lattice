@@ -1,0 +1,41 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "The result of lattice -p, as printed by --output json. With --output events it is the last line and has a `type` of `result` as well.",
+  "type": "object",
+  "required": ["v", "outcome", "text", "error", "conversation", "ledger", "model", "usage", "denied"],
+  "properties": {
+    "type": {"const": "result"},
+    "v": {"const": 1, "description": "raised when a field changes its meaning or goes away; new fields may appear at any time"},
+    "outcome": {
+      "enum": ["completed", "incomplete", "failed", "unanswered", "broken", "ledger_failed", "stopped"],
+      "description": "`completed`: the model finished its answer, which does not say that the task succeeded; `incomplete`: it was cut off, or went on calling tools after the last round allowed"
+    },
+    "text": {"type": ["string", "null"], "description": "the answer; with another outcome than `completed`, a part of it at most"},
+    "error": {"type": ["string", "null"], "description": "why there is no complete answer"},
+    "conversation": {"type": "string", "description": "the name that --resume takes"},
+    "ledger": {"type": "string"},
+    "model": {"type": "string"},
+    "usage": {
+      "type": "object",
+      "required": ["input", "cacheRead", "output"],
+      "additionalProperties": {"type": ["integer", "null"], "minimum": 0},
+      "description": "tokens of all model calls together, null where no call reported them; `input` includes what came from the cache"
+    },
+    "denied": {
+      "type": "array",
+      "description": "what the model tried and was not allowed",
+      "items": {
+        "type": "object",
+        "required": ["tool", "kind", "summary"],
+        "properties": {
+          "tool": {"type": "string"},
+          "kind": {
+            "enum": ["not_allowed", "not_offered", "path_refused", "address_refused"],
+            "description": "a command that no --allow covers; a tool that does not exist in this run; a path outside the directory, in .git, or in Lattice's settings; an address on this machine or a private network"
+          },
+          "summary": {"type": "string", "description": "the command, the path, or whatever else the call was about"}
+        }
+      }
+    }
+  }
+}
