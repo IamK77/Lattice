@@ -12,6 +12,11 @@ release. Published artifacts and their publication dates are recorded in
 - Long conversations through the Anthropic format cost less. The whole conversation goes into the prompt cache now, not only the system prompt and the tools. By Anthropic's published prices, 170K tokens of earlier conversation cost about $0.03 in a request to Claude Sonnet 5 instead of $0.34. What is new in a request costs a quarter more than before. So does the whole conversation when more than 5 minutes have passed since the last request began, because the cache has expired by then. Services that cache by themselves, such as DeepSeek, charge as before.
 - Through the Anthropic format, a new skill or tool that changes the system prompt or the tool list is taken up by the first request that comes more than 5 minutes after the last one, because the whole conversation is paid for again then. With `deepseek-v4-flash` it was taken up at once before.
 
+### Fixed
+
+- A tool call could stay open for good, and the turn with it, when the component that had taken it to answer later crashed or was removed. The call now ends as interrupted, and the agent goes on. This also goes for calls that a permission check was still holding, and for requests that nobody but an observer receives. A component that takes requests has to declare an output for the result, or for passing the request on, as the built-in ones do; otherwise it counts as an observer.
+- Lattice notices at once when a component in its own process ends while it is idle. Before, it noticed only at the next request to that component.
+
 ## [0.3.0]
 
 ### Added

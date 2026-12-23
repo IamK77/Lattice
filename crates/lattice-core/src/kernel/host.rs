@@ -2,7 +2,7 @@ use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::path::PathBuf;
 use std::sync::mpsc;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -13,6 +13,7 @@ use crate::contracts::assembly::{AssemblyManifest, ComponentInstance, Wire};
 use crate::contracts::component::{ComponentManifest, RuntimeKind};
 use crate::contracts::core_events::{self as ce, core_event_decls};
 use crate::contracts::event::{EventDraft, EventEnvelope};
+use crate::kernel::history::Header;
 use crate::kernel::inspect::{inspect_assembly, InspectionIssue};
 use crate::kernel::log::{AuditViolation, EventLog, LogReader};
 use crate::kernel::router::Router;
@@ -351,6 +352,19 @@ impl std::error::Error for KernelError {
 /// (input port, the recorded event, this delivery's cancellation token)
 type Delivery = (String, EventEnvelope, CancellationToken);
 
+/// What reaches a mailbox.
+enum Mail {
+    Deliver(Box<Delivery>),
+    /// From the reader of a child process: it closed its output. Queued here so
+    /// that its bridge hears of it after everything it was still handed.
+    ChildLeft,
+}
+
+/// The kernel holds the only lasting handle, and drops it when the instance
+/// leaves. So a [`Weak`] one also tells whether its instance is still the one
+/// in that place.
+type Mailbox = Arc<mpsc::Sender<Mail>>;
+
 enum Message {
     /// A host-owned cutoff for the final stopped queue drain.
     DrainBoundary,
@@ -369,6 +383,11 @@ enum Message {
     Processed { instance: String, event: String },
     /// A component panicked while handling an event; its thread is gone
     Crashed { instance: String, event_id: String },
+    /// A child process ended while it was handling nothing
+    ChildLeft {
+        instance: String,
+        mailbox: Weak<mpsc::Sender<Mail>>,
+    },
     Failed {
         instance: String,
         event_id: Option<String>,
@@ -467,7 +486,7 @@ pub struct Kernel {
     assembly: AssemblyManifest,
     registry: HashMap<String, ComponentManifest>,
     manifests: HashMap<String, ComponentManifest>,
-    mailboxes: HashMap<String, mpsc::Sender<Delivery>>,
+    mailboxes: HashMap<String, Mailbox>,
     /// Per instance: ids of events it has received or emitted. Enforcement
     /// layer three — a cause may only point at a witnessed event, so the
     /// causal chain cannot lie. Grows with the log; pruning comes with
@@ -520,6 +539,17 @@ pub struct Kernel {
     foreign: ForeignReaders,
     /// Where the ledger is written, for components that name it.
     ledger_path: Option<PathBuf>,
+}
+
+/// Whether a component can bring a call to its end: answer it, or pass it on.
+/// One that can do neither only looks on.
+fn can_end(manifest: &ComponentManifest, call: &str) -> bool {
+    let answer = match call {
+        ce::TOOL_EXEC_STARTED => ce::TOOL_EXEC_COMPLETED,
+        _ => ce::MODEL_CALL_COMPLETED,
+    };
+    let mut events = manifest.outputs.iter().flat_map(|port| &port.events);
+    events.any(|event| event == answer || event == call)
 }
 
 /// The fragment one instance contributes: the assembly may override per
@@ -1274,6 +1304,14 @@ impl Kernel {
             Message::Crashed { instance, event_id } => {
                 self.declare_dead(&instance, Some(&event_id), "component panicked");
             }
+            Message::ChildLeft { instance, mailbox } => {
+                // The news can be older than the present holder of the name.
+                let current = self.mailboxes.get(&instance);
+                let reported = mailbox.upgrade();
+                if reported.is_some_and(|it| current.is_some_and(|now| Arc::ptr_eq(now, &it))) {
+                    self.declare_dead(&instance, None, "its process ended or closed its output");
+                }
+            }
             Message::Failed {
                 instance,
                 event_id,
@@ -1388,14 +1426,15 @@ impl Kernel {
 
     /// Stop admission and cancel every delivery, including queued work.
     fn retire(&mut self, instance: &str) -> Option<Vec<String>> {
+        if !self.outstanding.contains_key(instance) {
+            return None;
+        }
+        // While it still counts as a witness of the calls it took.
+        let held = self.held_by(instance);
         let queue = self.outstanding.remove(instance)?;
         for delivery in &queue {
             delivery.token.cancel();
         }
-        let held = queue
-            .iter()
-            .map(|delivery| delivery.event_id.clone())
-            .collect();
         self.mailboxes.remove(instance);
         self.manifests.remove(instance);
         self.witnessed.remove(instance);
@@ -1520,12 +1559,75 @@ impl Kernel {
         }
     }
 
-    /// The ids of the calls `instance` is holding right now.
-    fn held_by(&self, instance: &str) -> Vec<String> {
-        self.outstanding
+    /// What `instance` leaves behind if it goes now: the deliveries it has not
+    /// finished, and the calls it took earlier and means to answer later. Not
+    /// among them are calls that somebody else will still answer.
+    fn held_by(&mut self, instance: &str) -> Vec<String> {
+        let mut held: Vec<String> = self
+            .outstanding
             .get(instance)
             .map(|queue| queue.iter().map(|o| o.event_id.clone()).collect())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        for kind in [ce::MODEL_CALL_STARTED, ce::TOOL_EXEC_STARTED] {
+            let Some(open) = self.history_read(self.open_calls(kind), "find held calls") else {
+                continue;
+            };
+            for call in open.iter().filter(|call| self.took(instance, call)) {
+                held.retain(|id| *id != call.id);
+                if self.owes(instance, call, &open) {
+                    held.push(call.id.clone());
+                }
+            }
+        }
+        held
+    }
+
+    /// Every copy of a call that nothing has ended yet, in ledger order.
+    fn open_calls(&self, kind: &str) -> std::io::Result<Vec<Header>> {
+        let open = self.reader.pending_requests(kind)?;
+        let headers = open.iter().map(|id| self.log.header(id));
+        headers.filter_map(Result::transpose).collect()
+    }
+
+    /// Whether this call was delivered to `instance`, rather than sent by it.
+    fn took(&self, instance: &str, call: &Header) -> bool {
+        let seen = self.witnessed.get(instance);
+        call.source != instance && seen.is_some_and(|seen| seen.contains(&call.id))
+    }
+
+    /// Whether nobody will answer a call that `instance` took once it is gone.
+    fn owes(&self, instance: &str, call: &Header, open: &[Header]) -> bool {
+        // A copy that was passed on is answered by whoever has it now. A call
+        // can also cause one of another kind, such as the request for a
+        // summary, which says nothing about its own answer.
+        let passed_on = open.iter().any(|copy| {
+            copy.causes.contains(&call.id)
+                && (&copy.tool, &copy.call, &copy.purpose)
+                    == (&call.tool, &call.call, &call.purpose)
+        });
+        if passed_on {
+            return false;
+        }
+        // Only the owner of a tool is sent requests for it, except for
+        // components that declare no tools.
+        let owner = |it: &ComponentManifest| {
+            call.event_type == ce::TOOL_EXEC_STARTED && !it.tools.is_empty()
+        };
+        let own = self.manifests.get(instance);
+        if own.is_some_and(owner) {
+            return true;
+        }
+        let others = self.manifests.iter().filter(|(other, manifest)| {
+            *other != instance && can_end(manifest, &call.event_type) && self.took(other, call)
+        });
+        let others: Vec<_> = others.map(|(_, manifest)| manifest).collect();
+        if others.iter().any(|it| owner(it)) {
+            return false;
+        }
+        // Nobody says whose call it is. Whoever was at work on it counts.
+        let queue = self.outstanding.get(instance);
+        let at_work = queue.is_some_and(|queue| queue.iter().any(|o| o.event_id == call.id));
+        others.is_empty() || (at_work && own.is_some_and(|it| can_end(it, &call.event_type)))
     }
 
     /// Whether some later event already closed this chain — its own completion,
@@ -1585,17 +1687,14 @@ impl Kernel {
         causes: &[&str],
     ) -> Result<(), String> {
         self.check_ledger().map_err(|error| error.to_string())?;
-        if !self.assembly.instances.contains_key(instance) {
+        // Not from the running component: it may have crashed before.
+        let Some(spec) = self.assembly.instances.get(instance) else {
             return Err(format!("no instance named \"{instance}\" is assembled"));
-        }
+        };
+        let component = spec.component.clone();
         let causes = self
             .known_causes(causes)
             .map_err(|error| error.to_string())?;
-        let component = self
-            .manifests
-            .get(instance)
-            .map(|m| m.name.clone())
-            .unwrap_or_default();
         let wires: Vec<Wire> = self
             .assembly
             .wires
@@ -1609,9 +1708,10 @@ impl Kernel {
 
         // Whatever it was holding gets its ending first, while its witness set
         // still exists — the same ordering `declare_dead` needs
+        let held = self.held_by(instance);
         self.settle_held(
             instance,
-            &self.held_by(instance),
+            &held,
             "removed",
             "the component holding this call was taken out of the assembly",
         );
@@ -1623,6 +1723,7 @@ impl Kernel {
         if let Some(queue) = self.outstanding.remove(instance) {
             self.in_flight -= queue.len();
         }
+        self.wake_if_busy();
         self.mailboxes.remove(instance);
         self.manifests.remove(instance);
         self.witnessed.remove(instance);
@@ -1635,13 +1736,8 @@ impl Kernel {
             .retain(|wire| !wire.from.starts_with(&leaving) && !wire.to.starts_with(&leaving));
         // The definition goes with the last instance standing on it, so what
         // the kernel holds says the same thing the overlay will
-        if !component.is_empty()
-            && !self
-                .assembly
-                .instances
-                .values()
-                .any(|spec| spec.component == component)
-        {
+        let mut left = self.assembly.instances.values();
+        if !left.any(|spec| spec.component == component) {
             self.registry.remove(&component);
         }
         self.tools
@@ -1774,9 +1870,10 @@ impl Kernel {
         // still exists. Not only tool calls: a model adapter leaving mid-call
         // owes that call an ending just as much, and "a call always ends" does
         // not have an exception for the ones this kernel finds inconvenient.
+        let held = self.held_by(instance);
         self.settle_held(
             instance,
-            &self.held_by(instance),
+            &held,
             "replaced",
             "the component holding this call was replaced",
         );
@@ -1787,7 +1884,11 @@ impl Kernel {
         if let Some(queue) = self.outstanding.remove(instance) {
             self.in_flight -= queue.len();
         }
+        self.wake_if_busy();
+        // The place is empty until the new one has started, which can fail.
         self.mailboxes.remove(instance);
+        self.manifests.remove(instance);
+        self.witnessed.remove(instance);
         self.threads.remove(instance);
         self.tools
             .lock()
@@ -1882,6 +1983,14 @@ impl Kernel {
             .append(draft, KERNEL_SOURCE)
             .map_err(|e| e.to_string())?;
         Ok(())
+    }
+
+    /// For changes the host makes between runs: whoever was told of the end of
+    /// a call may go on, which takes another run.
+    fn wake_if_busy(&self) {
+        if self.in_flight > 0 {
+            let _ = self.wake_tx.send(());
+        }
     }
 
     /// Settle a chain that will never get an outcome of its own.
@@ -1983,7 +2092,14 @@ impl Kernel {
             // must cancel the one the component holds.
             let token = CancellationToken::new();
             let deadline = self.delivery_deadline(&instance);
-            if mailbox.send((port, event.clone(), token.clone())).is_ok() {
+            if mailbox
+                .send(Mail::Deliver(Box::new((
+                    port,
+                    event.clone(),
+                    token.clone(),
+                ))))
+                .is_ok()
+            {
                 self.outstanding
                     .entry(instance.clone())
                     .or_default()
@@ -2136,7 +2252,7 @@ impl Kernel {
         }
         let routes: Vec<(String, String)> = self.router.routes_from(&source, &port).to_vec();
 
-        let mut delivered = 0usize;
+        let mut answerable = false;
         for (dest, dest_port) in routes {
             let Some(mailbox) = self.mailboxes.get(&dest) else {
                 continue; // dead or unknown; inspection rules out unknown
@@ -2193,7 +2309,11 @@ impl Kernel {
                 .expect("witness set exists for every instance")
                 .insert(event.id.clone());
             if mailbox
-                .send((dest_port, event.clone(), token.clone()))
+                .send(Mail::Deliver(Box::new((
+                    dest_port,
+                    event.clone(),
+                    token.clone(),
+                ))))
                 .is_ok()
             {
                 self.outstanding
@@ -2206,15 +2326,16 @@ impl Kernel {
                         grace_deadline: None,
                     });
                 self.in_flight += 1;
-                delivered += 1;
+                let manifest = self.manifests.get(&dest);
+                answerable |= manifest.is_some_and(|it| can_end(it, &event.event_type));
             }
         }
-        // A request that reached nobody. Whoever asked for it is counting on
-        // an answer, and none is coming: no component provides that tool, or
-        // the one that did has died. The same goes for a model call whose
-        // adapter has died. Without an ending here the round would wait
-        // forever.
-        if delivered == 0 {
+        // A request that reached nobody, or only components that look on.
+        // Whoever asked for it is counting on an answer, and none is coming: no
+        // component provides that tool, or the one that did has died. The same
+        // goes for a model call whose adapter has died. Without an ending here
+        // the round would wait forever.
+        if !answerable {
             let (kind, reason) = match event.event_type.as_str() {
                 ce::TOOL_EXEC_STARTED => ("tool", "no assembled component took this tool request"),
                 ce::MODEL_CALL_STARTED => ("model", "no assembled component took this model call"),
@@ -2483,8 +2604,8 @@ fn spawn_inproc(
     thread_wake: mpsc::Sender<()>,
     restored: mpsc::Sender<(String, bool)>,
     ledger_path: Option<PathBuf>,
-) -> (mpsc::Sender<Delivery>, JoinHandle<()>) {
-    let (mail_tx, mail_rx) = mpsc::channel::<Delivery>();
+) -> (Mailbox, JoinHandle<()>) {
+    let (mail_tx, mail_rx) = mpsc::channel::<Mail>();
     // A supervisor so that one instance is still one JoinHandle, whatever
     // its crew size: shutdown, uninstall and crash handling all address
     // an instance, and none of them should have to know how many threads
@@ -2588,9 +2709,10 @@ fn spawn_inproc(
                     // different deliveries, and neither waits on the
                     // other while it works.
                     let next = { post.lock().unwrap_or_else(|e| e.into_inner()).recv() };
-                    let Ok((port, event, token)) = next else {
+                    let Ok(Mail::Deliver(delivery)) = next else {
                         break;
                     };
+                    let (port, event, token) = *delivery;
                     if failed.is_cancelled() || ledger.is_closed() {
                         token.cancel();
                         break;
@@ -2644,5 +2766,5 @@ fn spawn_inproc(
             let _ = worker.join();
         }
     });
-    (mail_tx, thread)
+    (Arc::new(mail_tx), thread)
 }
