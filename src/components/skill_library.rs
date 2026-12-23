@@ -32,6 +32,8 @@ use crate::contracts::core_events as ce;
 use crate::contracts::event::{EventDraft, EventEnvelope, EventTypeDecl};
 use crate::kernel::host::{Component, Ctx};
 
+use super::place::Project;
+
 pub const CONSUMER: &str = "skill-consumer";
 pub const INSTALLER: &str = "skill-installer";
 
@@ -261,14 +263,40 @@ fn read_skill_text(text: &str, dir_name: &str) -> Result<(Value, String), String
     Ok((front, body.to_string()))
 }
 
-fn read_skill_dir(dir: &Path) -> Result<(Value, String), String> {
+fn read_skill_dir(library: &str, dir: &Path) -> Result<(Value, String), String> {
     let dir_name = dir
         .file_name()
         .and_then(|n| n.to_str())
         .ok_or("skill directory has no readable name")?;
-    let text = std::fs::read_to_string(dir.join("SKILL.md"))
-        .map_err(|e| format!("cannot read SKILL.md: {e}"))?;
+    let path = instructions(library, dir)?;
+    let text = std::fs::read_to_string(path).map_err(|e| format!("cannot read SKILL.md: {e}"))?;
     read_skill_text(&text, dir_name)
+}
+
+/// The real SKILL.md of a skill, if it may be read.
+///
+/// The same rule as for the project's rules file: skills come with a
+/// repository, which is somebody else's work until proven otherwise, and a
+/// link in it can name any file on this machine. So what the project offers
+/// has to be the project's. A library that the assembly names outside the
+/// project is the person's own, links included.
+fn instructions(library: &str, dir: &Path) -> Result<PathBuf, String> {
+    let real = dir
+        .join("SKILL.md")
+        .canonicalize()
+        .map_err(|e| format!("cannot read SKILL.md: {e}"))?;
+    let here = std::env::current_dir()
+        .and_then(|here| here.canonicalize())
+        .map_err(|e| format!("the working directory is unavailable: {e}"))?;
+    let project = Project::around(&here);
+    if project.names(&here, Path::new(library)) && !project.owns(&real) {
+        return Err(
+            "it links to a file outside this project, so it was not read. Do not open it \
+             unless the user asks"
+                .to_string(),
+        );
+    }
+    Ok(real)
 }
 
 // ── Listing ─────────────────────────────────────────────
@@ -301,7 +329,7 @@ fn scan(dirs: &[String]) -> Vec<Discovered> {
             if found.iter().any(|s| s.name == name) {
                 continue; // shadowed by an earlier directory
             }
-            let description = read_skill_dir(&path)
+            let description = read_skill_dir(dir, &path)
                 .map(|(front, _)| front["description"].as_str().unwrap_or("").to_string());
             found.push(Discovered { name, description });
         }
@@ -390,14 +418,14 @@ impl SkillConsumer {
     /// read from the configured folders" was not true of the one argument a
     /// model chooses freely. The bundled-file reader next door already guards
     /// its argument; this one was the way in that nobody had closed.
-    fn resolve(&self, name: &str) -> Option<PathBuf> {
+    fn resolve(&self, name: &str) -> Option<(&str, PathBuf)> {
         if !is_skill_name(name) {
             return None; // not a name at all — certainly not one of ours
         }
         for dir in &self.dirs {
             let path = Path::new(dir).join(name);
             if path.join("SKILL.md").is_file() {
-                return Some(path);
+                return Some((dir, path));
             }
         }
         None
@@ -438,8 +466,8 @@ impl SkillConsumer {
         if name.is_empty() {
             return None;
         }
-        let dir = self.resolve(name)?;
-        let (_, body) = read_skill_dir(&dir).ok()?;
+        let (library, dir) = self.resolve(name)?;
+        let (_, body) = read_skill_dir(library, &dir).ok()?;
         let body = self.truncate(body);
         Some(if body.contains("$ARGUMENTS") {
             body.replace("$ARGUMENTS", args)
@@ -472,7 +500,7 @@ impl SkillConsumer {
                 "request",
             );
         };
-        let Some(dir) = self.resolve(name) else {
+        let Some((library, dir)) = self.resolve(name) else {
             return error(
                 "skill.unknown",
                 &format!("no skill named {name:?} in the library"),
@@ -482,6 +510,9 @@ impl SkillConsumer {
         let dir_display = dir.display().to_string();
 
         if let Some(file) = arguments["file"].as_str() {
+            if let Err(why) = instructions(library, &dir) {
+                return unusable(name, &why);
+            }
             return match self.read_bundled(&dir, file) {
                 Ok(content) => json!({"status": "ok", "result": {
                     "skill": name,
@@ -493,15 +524,9 @@ impl SkillConsumer {
             };
         }
 
-        let (_, body) = match read_skill_dir(&dir) {
+        let (_, body) = match read_skill_dir(library, &dir) {
             Ok(parsed) => parsed,
-            Err(why) => {
-                return error(
-                    "skill.invalid",
-                    &format!("skill {name:?} is unusable: {why}"),
-                    "request",
-                )
-            }
+            Err(why) => return unusable(name, &why),
         };
         let digest = sha256_hex(body.as_bytes());
 
@@ -797,6 +822,14 @@ impl Component for SkillConsumer {
 }
 
 // ── Helpers ─────────────────────────────────────────────
+
+fn unusable(name: &str, why: &str) -> Value {
+    error(
+        "skill.invalid",
+        &format!("skill {name:?} is unusable: {why}"),
+        "request",
+    )
+}
 
 fn error(code: &str, message: &str, blame: &str) -> Value {
     json!({"status": "error", "error": {

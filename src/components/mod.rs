@@ -27,6 +27,7 @@ mod interruption;
 pub mod net_tools;
 pub mod operation_policy;
 mod own_settings;
+mod place;
 pub mod project_rules;
 pub mod search_tools;
 pub mod shell_tools;

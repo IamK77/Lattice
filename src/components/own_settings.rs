@@ -5,11 +5,9 @@
 //! `Write` and `Edit` do not ask, so they leave these files alone. This is not
 //! a sandbox: `Run` can still change them, and asks first by default.
 
-use std::ffi::OsString;
-use std::path::{Component as Part, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
-/// Links followed before a path counts as a loop, as in the kernel's own limit.
-const MAX_LINKS: usize = 40;
+use super::place::{within, Walk};
 
 /// What decides later behaviour in the settings directory. Any of these may be
 /// a link to where the person really keeps it, with their dotfiles for example.
@@ -62,101 +60,6 @@ fn holds_among(
         .chain(selected)
         .filter_map(|kept| Walk::along(&kept).ok())
         .any(|kept| within(&walk.end, &kept.end)))
-}
-
-fn within(path: &Path, directory: &Path) -> bool {
-    path.ancestors().any(|above| same(above, directory))
-}
-
-/// One place on disk under two spellings. What exists is compared by identity:
-/// a volume may ignore letter case, or offer the same directory under several
-/// paths. What does not exist yet has only its name, in a place that may.
-fn same(a: &Path, b: &Path) -> bool {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        match (std::fs::metadata(a), std::fs::metadata(b)) {
-            (Ok(a), Ok(b)) => return (a.dev(), a.ino()) == (b.dev(), b.ino()),
-            (Err(_), Err(_)) => {}
-            _ => return false,
-        }
-    }
-    let folded = |path: &Path| {
-        let name = path.file_name()?.to_string_lossy().into_owned();
-        // Both ways, because some letters have only one of the two
-        Some(name.to_uppercase().to_lowercase())
-    };
-    match (a.parent(), b.parent()) {
-        (Some(above_a), Some(above_b)) => folded(a) == folded(b) && same(above_a, above_b),
-        _ => a == b,
-    }
-}
-
-/// The way to where a write to a path would land, every link followed.
-///
-/// `canonicalize` answers only for what exists, and a write creates what does
-/// not: the file, its missing parents, and the target of a dangling link.
-struct Walk {
-    /// Every place passed on the way, links included, the end last
-    steps: Vec<PathBuf>,
-    end: PathBuf,
-}
-
-impl Walk {
-    fn along(path: &Path) -> Result<Self, String> {
-        let mut ahead = parts(path);
-        if path.is_relative() {
-            let start = std::env::current_dir()
-                .map_err(|e| format!("the working directory is unavailable: {e}"))?;
-            ahead.extend(parts(&start));
-        }
-        let mut steps = Vec::new();
-        let mut real = PathBuf::new();
-        let mut links = 0;
-        while let Some(part) = ahead.pop() {
-            match Path::new(&part).components().next() {
-                None | Some(Part::CurDir) => {}
-                Some(Part::ParentDir) => {
-                    real.pop();
-                }
-                Some(Part::Normal(name)) => {
-                    let next = real.join(name);
-                    if by_number(&next) {
-                        return Err("the path names a file by its number, not its place".into());
-                    }
-                    steps.push(next.clone());
-                    match std::fs::read_link(&next) {
-                        Ok(target) => {
-                            links += 1;
-                            if links > MAX_LINKS {
-                                return Err("too many links in the path".to_string());
-                            }
-                            ahead.extend(parts(&target));
-                        }
-                        Err(_) => real = next,
-                    }
-                }
-                // A root replaces what came before it, as in the system's own walk
-                Some(Part::RootDir | Part::Prefix(_)) => real.push(&part),
-            }
-        }
-        Ok(Self { steps, end: real })
-    }
-}
-
-/// macOS opens a file by descriptor or by inode under these names, and gives no
-/// link to follow. An open ledger is reachable that way. Linux has links there.
-fn by_number(path: &Path) -> bool {
-    cfg!(target_os = "macos")
-        && (path.file_name().is_some_and(|name| name == ".vol") || same(path, Path::new("/dev/fd")))
-}
-
-/// The parts of a path, last first, so the next one to walk is popped.
-fn parts(path: &Path) -> Vec<OsString> {
-    path.components()
-        .rev()
-        .map(|part| part.as_os_str().to_owned())
-        .collect()
 }
 
 #[cfg(all(test, unix))]
