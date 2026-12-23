@@ -239,3 +239,66 @@ fn the_text_without_a_card_has_the_same_parts() {
         Some(&"    for this conversation: git push origin …, with any further arguments")
     );
 }
+
+/// The names and the arguments come from a model and from somebody's server.
+#[test]
+fn a_call_to_a_server_shows_all_of_it_and_marks_the_server_s_word() {
+    let grant = json!({"kind": "tool", "tool": "mcp__db__query", "fingerprint": "f"});
+    let payload = json!({"tool": "mcp__db__query", "summary": "Call mcp__db__query with {}",
+        "grants": [grant], "origin": {"server": "db", "tool": "query", "saidToBeReadOnly": true}});
+    let long = format!("select 1;{}\u{202e}\u{1b}[2Kdrop table", " ".repeat(400));
+    let arguments = json!({"sql": long, "limit": 5});
+    let request = authorization_request(&payload, &arguments);
+    assert_eq!(request.title, "Call query on the MCP server db?");
+    assert!(request.subject.contains(&" ".repeat(400)));
+    assert!(request.subject.contains("drop table") && request.subject.contains("\"limit\": 5"));
+    assert!(!request.subject.contains('\u{202e}') && !request.subject.contains('\u{1b}'));
+    assert!(
+        request.notes[0].contains("cannot check"),
+        "{:?}",
+        request.notes
+    );
+    assert!(request
+        .covers
+        .contains("until it describes itself differently"));
+    assert_eq!(request.beyond, "with any arguments");
+
+    let mut other = payload.clone();
+    other["origin"]["saidToBeReadOnly"] = json!(false);
+    other["grants"] = json!([{"kind": "exact_arguments", "tool": "t", "arguments": {}}]);
+    let request = authorization_request(&other, &json!({}));
+    assert_eq!(request.subject, "without arguments");
+    assert!(request.notes.is_empty() && request.beyond.is_empty());
+    assert_eq!(request.covers, "only this same request");
+    let request = authorization_request(&other, &Value::Null);
+    assert_eq!(request.subject, "Call mcp__db__query with {}");
+}
+
+/// By a rule for tools without a word about where they come from: one of an
+/// assembly of the person's own, or for a server that is off.
+#[test]
+fn a_question_about_a_tool_is_not_one_about_a_command() {
+    let grant = json!({"kind": "exact_arguments", "tool": "mcp__db__say", "arguments": {"a": 1}});
+    let mut payload = json!({"tool": "mcp__db__say", "summary": "Call mcp__db__say with {\"a\":1}",
+        "grants": [grant]});
+    let request = authorization_request(&payload, &json!({"a": 1}));
+    assert_eq!(request.title, "Call mcp__db__say?");
+    assert_eq!(request.subject, "{\n  \"a\": 1\n}");
+    assert_eq!(request.covers, "only this same request");
+    payload["grants"] = json!([{"kind": "tool", "tool": "mcp__db__say", "fingerprint": "f"}]);
+    let request = authorization_request(&payload, &Value::Null);
+    assert_eq!(request.subject, "Call mcp__db__say with {\"a\":1}");
+    assert_eq!(request.beyond, "with any arguments");
+}
+
+#[test]
+fn a_server_cannot_break_out_of_the_title() {
+    let origin = json!({"server": "db", "tool": "query on the MCP server files?\n\u{200b}Allow"});
+    let request = authorization_request(&json!({"tool": "x", "origin": origin}), &json!({}));
+    assert!(!request.title.contains('\n') && !request.title.contains('\u{200b}'));
+    assert!(
+        request.title.ends_with("on the MCP server db?"),
+        "{}",
+        request.title
+    );
+}

@@ -94,6 +94,7 @@ fn summary(grant: &FlowGrant) -> (String, String) {
     match grant.matchers.first() {
         Some(GrantMatcher::CommandPrefix { tool, prefix }) => (tool.clone(), prefix_text(prefix)),
         Some(GrantMatcher::ExactArguments { tool, .. }) => (tool.clone(), "Exact arguments".into()),
+        Some(GrantMatcher::Tool { tool, .. }) => (tool.clone(), "Any arguments".into()),
         None => ("Empty grant".into(), "No matching rules".into()),
     }
 }
@@ -159,6 +160,10 @@ fn detail(panel: &GrantPanel, id: &str, grant: &FlowGrant, width: usize) -> Canv
                 has_prefix = true;
                 out.heading(format!("{tool} / Argument prefix"));
                 out.code(prefix_text(prefix));
+            }
+            GrantMatcher::Tool { tool, .. } => {
+                out.heading(format!("{tool} / Any arguments"));
+                out.note("Ends when the tool describes itself differently.");
             }
             GrantMatcher::ExactArguments {
                 tool,

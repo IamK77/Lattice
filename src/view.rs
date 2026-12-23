@@ -30,7 +30,10 @@ use crate::contracts::event::EventEnvelope;
 
 pub mod activity;
 mod authorization;
-pub use authorization::{authorization_description, authorization_request, AuthorizationRequest};
+pub(crate) use authorization::unseen;
+pub use authorization::{
+    authorization_description, authorization_request, printable, AuthorizationRequest,
+};
 pub mod commands;
 pub mod expert_panel;
 pub mod facts;

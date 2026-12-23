@@ -7,7 +7,7 @@ mod shell;
 mod store;
 
 pub use gate::{manifest, OperationPolicy};
-pub use rules::{CommandRule, Decision, GrantMatcher, Invocation};
+pub use rules::{CommandRule, Decision, GrantMatcher, Invocation, ToolRule};
 pub use store::{read_grants, AuthorizationSources, FlowGrant, GrantState};
 
 pub const NAME: &str = "operation-policy";
