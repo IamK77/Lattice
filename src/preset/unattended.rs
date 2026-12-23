@@ -30,6 +30,8 @@ pub struct Unattended {
     pub write: bool,
     pub network: bool,
     pub commands: Commands,
+    /// Tools of MCP servers, by the names that Lattice gives them
+    pub tools: Vec<String>,
     /// After this many rounds of tool calls the model has to answer
     pub max_tool_rounds: Option<NonZeroUsize>,
     /// Leave out what the project says to the model: its rules and skills
@@ -164,7 +166,13 @@ pub fn unattended_assembly(
     if run.ignore_project {
         offer(skill_library::CONSUMER, Vec::new());
     }
-    Ok((registry, factories, assembly))
+    let mut parts = (registry, factories, assembly);
+    if !run.tools.is_empty() {
+        let files = cfg.mcp.as_ref().ok_or("no MCP servers are set up")?;
+        let entries = crate::mcp::config::load(files)?;
+        super::servers::add_some(&mut parts, files, entries, &run.tools)?;
+    }
+    Ok(parts)
 }
 
 /// What the model has to know about such a run.
@@ -211,6 +219,12 @@ fn situation(root: &str, run: &Unattended) -> String {
             )
         }
     });
+    if !run.tools.is_empty() {
+        let tools = run.tools.join("`, `");
+        lines.push(format!(
+            "- You may call these tools of MCP servers: `{tools}`."
+        ));
+    }
     if run.ignore_project {
         lines.push(
             "- The project's own rules and skills were left out on purpose. A rules file you \

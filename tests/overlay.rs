@@ -278,6 +278,7 @@ fn the_standard_assembly_merges_its_overlay() {
         thinking: None,
         overlay: Some(path),
         assembly: None,
+        mcp: None,
     };
     let (registry, _factories, assembly) = lattice::preset::standard(&cfg).expect("preset builds");
     assert!(registry.contains_key("hash-tool"));

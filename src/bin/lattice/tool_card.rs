@@ -3,7 +3,7 @@
 
 use super::theme::{ACCENT, CODE_FG, DIM, ERR, FG};
 use super::tool_arguments::tool_argument_layout;
-use lattice::view::{ToolCard, ToolStatus};
+use lattice::view::{printable, ToolCard, ToolStatus};
 use lattice::wrap;
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -31,7 +31,7 @@ pub(super) fn render(
         ToolStatus::Failed => ("✗".to_string(), Style::default().fg(ERR)),
         ToolStatus::Cancelled => ("⊘".to_string(), Style::default().fg(DIM)),
     };
-    let name = capitalize(&card.name);
+    let name = label(&card.name);
     let mut head = vec![
         Span::styled(format!("{glyph} "), glyph_style),
         Span::styled(
@@ -112,10 +112,14 @@ pub(super) fn render(
             }
         })
         .unwrap_or_default();
+    let foreign: Vec<String>;
     let out = if confirmed_write.is_some() {
         &written
     } else if expanded && confirmed_edit.is_some() {
         &full_diff
+    } else if of_a_server(&card.name).is_some() {
+        foreign = card.output.iter().map(|line| printable(line)).collect();
+        &foreign
     } else {
         &card.output
     };
@@ -268,6 +272,19 @@ fn edit_diff_lines(diff: &lattice::edit_diff::EditDiff, indent: u16) -> Vec<(Lin
 }
 
 /// Cosmetic label only: never change the tool name recorded in the ledger.
+fn label(tool: &str) -> String {
+    match of_a_server(tool) {
+        // As the question about it says it
+        Some((server, tool)) => format!("{tool} on {server}"),
+        None => capitalize(tool),
+    }
+}
+
+/// The names of an MCP server and of its tool.
+fn of_a_server(tool: &str) -> Option<(&str, &str)> {
+    tool.strip_prefix("mcp__")?.split_once("__")
+}
+
 fn capitalize(s: &str) -> String {
     let mut chars = s.chars();
     match chars.next() {

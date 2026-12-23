@@ -23,6 +23,8 @@ pub mod fs_tools;
 pub mod fs_watch;
 pub mod interface_permissions;
 mod interruption;
+pub mod mcp;
+pub mod mcp_server;
 pub mod net_tools;
 pub mod operation_policy;
 mod own_settings;

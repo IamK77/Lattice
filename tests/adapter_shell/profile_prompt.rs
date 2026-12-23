@@ -83,6 +83,7 @@ fn launch_config(entry: &lattice::models::Entry) -> PresetConfig {
         catalog_problems: vec![],
         scripted: None,
         assembly: None,
+        mcp: None,
         overlay: None,
         thinking: None,
     }

@@ -33,6 +33,7 @@ fn each_permission_brings_its_tools_and_no_other() {
                 network: bits & 2 != 0,
                 ignore_project: bits & 4 != 0,
                 commands: commands.clone(),
+                tools: vec![],
                 max_tool_rounds: None,
             };
             let mut expected: BTreeSet<&str> = ALWAYS.iter().copied().collect();

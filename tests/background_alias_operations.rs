@@ -127,6 +127,7 @@ fn round_trip(process: bool) {
         thinking: None,
         overlay: None,
         assembly: None,
+        mcp: None,
     };
     let (mut registry, mut factories, mut assembly) = preset::standard(&cfg).unwrap();
     let fixture: lattice::ComponentManifest = serde_json::from_value(json!({

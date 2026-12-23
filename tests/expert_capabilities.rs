@@ -27,6 +27,7 @@ fn config(root: &Path, script: Value) -> PresetConfig {
         thinking: None,
         overlay: None,
         assembly: None,
+        mcp: None,
     }
 }
 

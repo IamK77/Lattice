@@ -39,6 +39,7 @@ fn scripted(script: serde_json::Value) -> PresetConfig {
         thinking: None,
         overlay: None,
         assembly: None,
+        mcp: None,
     }
 }
 

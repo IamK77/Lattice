@@ -93,7 +93,7 @@ pub(super) fn parse(args: Vec<OsString>) -> Result<Args, String> {
             }
             "--allow" => allow(
                 &mut run,
-                &value("`write`, `network`, `run` or `run:<command>`")?,
+                &value("`write`, `network`, `run`, `run:<command>` or `tool:<name>`")?,
             )?,
             "--output" => {
                 once(format.is_some())?;
@@ -157,9 +157,23 @@ fn allow(run: &mut Unattended, what: &str) -> Result<(), String> {
         "network" => run.network = true,
         "run" => run.commands = Commands::Any,
         _ => {
+            if let Some(tool) = what.strip_prefix("tool:") {
+                // Whether there is such a tool is for the assembly to say
+                if !tool.starts_with("mcp__") {
+                    return Err(format!(
+                        "--allow {what:?}: after `tool:` comes the name of an MCP tool, such as \
+                         tool:mcp__github__search_issues"
+                    ));
+                }
+                if !run.tools.iter().any(|known| known == tool) {
+                    run.tools.push(tool.to_string());
+                }
+                return Ok(());
+            }
             let Some(command) = what.strip_prefix("run:") else {
                 return Err(format!(
-                    "--allow {what:?} is unknown; there are write, network, run and run:<command>"
+                    "--allow {what:?} is unknown; there are write, network, run, run:<command> \
+                     and tool:<name>"
                 ));
             };
             let parsed = Invocation::parse(command);

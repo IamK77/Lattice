@@ -39,6 +39,7 @@ fn fixture() -> (Ui, Live) {
         scripted: Some(json!({"script":script})),
         overlay: None,
         assembly: None,
+        mcp: None,
     };
     let path = std::env::current_dir().unwrap().join("permissions.ledger");
     let session = Session::spawn("ui", move |tx| session_build::build(tx, &cfg, path)).unwrap();

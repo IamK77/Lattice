@@ -18,6 +18,7 @@ fn options_are_read_in_any_order_and_either_form() {
             write: true,
             network: true,
             commands: Commands::StartingWith(vec![words("cargo test"), words("git diff")]),
+            tools: vec!["mcp__db__query".into()],
             max_tool_rounds: NonZeroUsize::new(3),
             ignore_project: true,
         },
@@ -33,6 +34,8 @@ fn options_are_read_in_any_order_and_either_form() {
         "run:cargo test",
         "--allow",
         "run:git 'diff'",
+        "--allow",
+        "tool:mcp__db__query",
         "--output",
         "json",
         "--resume",
@@ -50,6 +53,7 @@ fn options_are_read_in_any_order_and_either_form() {
         "--allow=run:cargo test",
         "--allow=run:git diff",
         "--allow=network",
+        "--allow=tool:mcp__db__query",
         "--allow=write",
         "--print=do it",
     ];
@@ -113,6 +117,15 @@ fn a_prefix_has_to_be_the_beginning_of_one_plain_command() {
             read(&["-p", "x", "--allow", &allow]).is_err(),
             "{command:?}"
         );
+    }
+}
+
+/// The other tools have permissions of their own, which say more.
+#[test]
+fn only_tools_of_servers_are_allowed_by_name() {
+    for tool in ["", "Run", "Write", "mcp", "db/query"] {
+        let allow = format!("tool:{tool}");
+        assert!(read(&["-p", "x", "--allow", &allow]).is_err(), "{tool:?}");
     }
 }
 

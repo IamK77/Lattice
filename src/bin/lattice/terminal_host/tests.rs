@@ -4186,6 +4186,7 @@ fn effort_display_changes_before_any_session_receipt_is_consumed() {
         scripted: Some(json!({"script":[]})),
         overlay: None,
         assembly: None,
+        mcp: None,
     };
     let session = Session::spawn("ui", move |tx| session_build::build(tx, &cfg, ledger)).unwrap();
     let mut u = ui(vec![], false);
