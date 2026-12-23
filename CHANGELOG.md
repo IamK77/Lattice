@@ -7,6 +7,11 @@ release. Published artifacts and their publication dates are recorded in
 
 ## [Unreleased]
 
+### Changed
+
+- Long conversations through the Anthropic format cost less. The whole conversation goes into the prompt cache now, not only the system prompt and the tools. By Anthropic's published prices, 170K tokens of earlier conversation cost about $0.03 in a request to Claude Sonnet 5 instead of $0.34. What is new in a request costs a quarter more than before. So does the whole conversation when more than 5 minutes have passed since the last request began, because the cache has expired by then. Services that cache by themselves, such as DeepSeek, charge as before.
+- Through the Anthropic format, a new skill or tool that changes the system prompt or the tool list is taken up by the first request that comes more than 5 minutes after the last one, because the whole conversation is paid for again then. With `deepseek-v4-flash` it was taken up at once before.
+
 ## [0.3.0]
 
 ### Added

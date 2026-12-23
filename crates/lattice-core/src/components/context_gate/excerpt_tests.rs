@@ -42,17 +42,14 @@ fn excerpts_identify_their_sources_and_keep_repeated_real_inputs_but_not_forward
         &format!("{}important conclusion", "body ".repeat(60)),
         &[],
     );
-    let tool = append(&mut log, ce::TOOL_EXEC_COMPLETED, "tool secret", &[]);
     let text = excerpt(&log);
+    append(&mut log, ce::TOOL_EXEC_COMPLETED, "tool secret", &[]);
+    assert_eq!(excerpt(&log), text, "only a message changes the excerpt");
     assert!(text.contains("NOT a generated summary"));
     assert!(text.contains(path.to_str().unwrap()));
-    assert!(text.contains(&format!("snapshot through {}", tool.id)));
+    assert!(text.contains(&format!("last message included: {}", reply.id)));
     assert!(text.contains(&first.id) && text.contains(&second.id) && text.contains(&reply.id));
-    assert!(
-        !text.contains(&forwarded.id)
-            && !text.contains("expanded secret")
-            && !text.contains("tool secret")
-    );
+    assert!(!text.contains(&forwarded.id) && !text.contains("expanded secret"));
     assert_eq!(text.matches("same question").count(), 2);
     assert!(text.contains("important conclusion"));
     assert_eq!(log.reader().cost().events.load(Ordering::Relaxed), 0);

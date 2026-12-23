@@ -102,6 +102,21 @@ fn check(thinking: Option<Value>) -> Api {
     assert_eq!(say(&mut kernel, "again"), "and once more");
     kernel.shutdown();
 
+    // Each request reads all that the one before it left in the cache, and
+    // leaves all of itself. Only the summary, before the fifth, is a new start:
+    // of what was there, it keeps the system prompt and the tools.
+    let sent = api.seen("main").into_iter().filter(|s| s.refused.is_none());
+    let cache: Vec<_> = sent.map(|s| s.cache).collect();
+    assert_eq!(cache.len(), 7);
+    for (at, (before, after)) in cache.iter().zip(&cache[1..]).enumerate() {
+        let left = before.read + before.written;
+        assert_eq!((before.rest, after.rest), (0, 0), "{cache:?}");
+        assert!(after.written > 0 && after.read > 0, "{cache:?}");
+        assert_eq!(after.read == left, at != 3, "{cache:?}");
+    }
+    let summary = api.seen("condense").pop().unwrap();
+    assert!(summary.marked().is_empty(), "nothing reads it again");
+
     // The conversation goes on from the summary, not from everything again.
     let last = api.seen("main").pop().unwrap();
     let text = json!(blocks(&last.body)).to_string();
