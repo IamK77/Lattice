@@ -79,6 +79,71 @@ fn interruption_status_uses_the_footer_without_a_synthetic_reply() {
     }
 }
 
+/// A turn whose model call came back with an error, as the loop records it.
+fn failed() -> Vec<EventEnvelope> {
+    let error = json!({"code":"provider.http","message":"API error 401: no such key",
+        "blame":"environment","retryable":false,"transient":false});
+    let mut events = interrupted("user");
+    events[2] = event(
+        3,
+        core_events::MODEL_CALL_COMPLETED,
+        Some(2),
+        json!({"status":"error","error":error}),
+    );
+    events[3].payload = json!({"text":null,"cancelled":false,"error":error});
+    events
+}
+
+#[test]
+fn a_turn_whose_model_call_failed_does_not_end_with_done() {
+    use ratatui::style::Color;
+    let color_of = |ui: &mut Ui, word: &str| -> Option<Color> {
+        let mut terminal = Terminal::new(TestBackend::new(80, 20)).unwrap();
+        super::draw_ui(&mut terminal, ui).unwrap();
+        let buffer = terminal.backend().buffer();
+        (0..20).find_map(|y| {
+            let row: String = (0..80).map(|x| buffer[(x, y)].symbol()).collect();
+            // The words before it are one cell each.
+            let at = row.find(word).map(|at| row[..at].chars().count() as u16)?;
+            Some(buffer[(at, y)].fg)
+        })
+    };
+    let mut ui = Ui::replayed(&failed());
+    // However long ago it was: the animation that types Done never runs.
+    for tick in [0, 10, 40, 400] {
+        ui.tick = tick;
+        let screen = frame(&mut ui);
+        assert!(screen.contains("· Failed"), "tick {tick}: {screen}");
+        assert!(!screen.contains("Done"), "tick {tick}: {screen}");
+        assert!(screen.contains("no such key"), "the reason stays: {screen}");
+    }
+    assert_eq!(color_of(&mut ui, "Failed"), Some(theme::ERR));
+    let mut stopped = Ui::replayed(&interrupted("user"));
+    assert_eq!(color_of(&mut stopped, "Interrupted"), Some(theme::RULE));
+
+    // The next turn is judged by itself.
+    let mut events = failed();
+    for (at, mut next) in interrupted("user").into_iter().enumerate() {
+        next.id = format!("e{}", at + 6);
+        next.seq = at as u64 + 6;
+        next.causes = match at {
+            0 => vec![],
+            4 => vec!["e8".into()],
+            at => vec![format!("e{}", at + 5)],
+        };
+        if at == 2 {
+            next.event_type = core_events::MODEL_CALL_COMPLETED.into();
+            next.payload = json!({"status":"ok","text":"Fine now"});
+        }
+        if at == 3 {
+            next.payload = json!({"text":"Fine now","cancelled":false,"error":null});
+        }
+        events.push(next);
+    }
+    assert_eq!(Ui::replayed(&events).turn_status(), "Done");
+    assert_eq!(Ui::replayed(&events[..5]).turn_status(), "Failed");
+}
+
 #[test]
 fn interruption_status_preserves_actual_live_text() {
     let events = interrupted("deadline");
@@ -206,6 +271,41 @@ fn interruption_status_ignores_tool_and_auxiliary_interruptions() {
     assert!(!ui.busy());
     assert_eq!(ui.turn_status(), "Done");
     assert!(frame(&mut ui).contains("Done"));
+}
+
+/// The adapter was told to stop and said how far it got. That is the ending,
+/// and why it had to stop is on the ledger before it.
+#[test]
+fn a_model_call_that_answers_after_its_deadline_is_timed_out() {
+    let model = "test";
+    for (cause, components, status, expected) in [
+        (2, &[model] as &[_], "cancelled", "Timed out"),
+        (2, &["observer", model], "cancelled", "Timed out"),
+        (2, &[model, "observer"], "cancelled", "Timed out"),
+        // It was done by then.
+        (2, &[model], "ok", "Done"),
+        // What went wrong says more than that it was late.
+        (2, &[model], "error", "Failed"),
+        // Somebody else was slow, or with another call.
+        (2, &["observer"], "cancelled", "Interrupted"),
+        (1, &[model], "cancelled", "Interrupted"),
+    ] {
+        let mut events = interrupted("unused")[..2].to_vec();
+        for component in components {
+            let late = json!({"component":component,"timeoutMs":1});
+            events.push(event(3, core_events::DEADLINE_EXCEEDED, Some(cause), late));
+        }
+        let answer = json!({"status":status,"text":"half of it"});
+        events.push(event(4, core_events::MODEL_CALL_COMPLETED, Some(2), answer));
+        let reply = json!({"text":"half of it","cancelled":status == "cancelled"});
+        events.push(event(5, core_events::OUTPUT_REPLY, Some(4), reply));
+        events.push(event(6, core_events::TURN_COMPLETED, Some(4), json!({})));
+        let mut ui = Ui::replayed(&events);
+        let screen = frame(&mut ui);
+        assert_eq!(ui.turn_status(), expected);
+        assert!(screen.contains(expected), "{screen}");
+        assert!(screen.contains("half of it"), "{screen}");
+    }
 }
 
 #[test]

@@ -1,5 +1,5 @@
 //! Terminal editing rules after the coordinator has handled modal and session keys.
-use crate::terminal_host::{candidates::slash_matches, draft::Draft};
+use crate::terminal_host::draft::Draft;
 use lattice::view::EffortView;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
@@ -23,7 +23,7 @@ pub(super) fn handle(
     };
     match key.code {
         KeyCode::Up => {
-            if slash_matches(draft.editor().text(), skills, effort).is_empty() {
+            if draft.hints(skills, effort).is_empty() {
                 if !draft.edit().vertical(input_width, false) {
                     draft.edit().history_prev();
                 }
@@ -32,7 +32,7 @@ pub(super) fn handle(
             }
         }
         KeyCode::Down => {
-            let n = slash_matches(draft.editor().text(), skills, effort).len();
+            let n = draft.hints(skills, effort).len();
             if n == 0 {
                 if !draft.edit().vertical(input_width, true) {
                     draft.edit().history_next();
@@ -58,7 +58,7 @@ pub(super) fn handle(
             draft.reset_selection();
         }
         KeyCode::Tab => {
-            let candidates = slash_matches(draft.editor().text(), skills, effort);
+            let candidates = draft.hints(skills, effort);
             if !candidates.is_empty() {
                 let selected = draft.selected().min(candidates.len() - 1);
                 let raw = draft.editor().text();

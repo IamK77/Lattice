@@ -1307,3 +1307,57 @@ fn the_menu_is_announced_on_change_and_silent_otherwise() {
         .any(|s| s["name"] == "offline"));
     kernel.shutdown();
 }
+
+/// The source accepts the connection and never answers.
+#[test]
+fn an_installation_that_runs_out_of_time_is_cut_short_and_not_refused() {
+    struct Quiet;
+    impl lattice::Component for Quiet {
+        fn handle(&mut self, _: &str, _: &EventEnvelope, _: &mut lattice::Ctx) {}
+    }
+    let library = tempfile::tempdir().unwrap();
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let source = format!("http://{}/skill.git", silent.local_addr().unwrap());
+    let mut installer = skill_library::installer_manifest();
+    installer.handle_timeout_ms = Some(1);
+    let name = installer.name.clone();
+    let calls = lattice::PortDecl::new("calls", &[ce::TOOL_EXEC_STARTED]);
+    let driver = lattice::ComponentManifest {
+        name: "driver".into(),
+        entry: "builtin:driver".into(),
+        outputs: vec![calls],
+        ..Default::default()
+    };
+    let mut factories: HashMap<String, Factory> = HashMap::new();
+    factories.insert("driver".into(), Box::new(|_| Box::new(Quiet)));
+    factories.insert(
+        name.clone(),
+        Box::new(|c| Box::new(skill_library::SkillInstaller::from_config(c))),
+    );
+    let config = json!({"installDir": library.path()});
+    let assembly = AssemblyManifest {
+        instances: [
+            ("driver".into(), ComponentInstance::new("driver", None)),
+            (
+                "installer".into(),
+                ComponentInstance::new(&name, Some(config)),
+            ),
+        ]
+        .into(),
+        wires: vec![Wire::new("driver.calls", "installer.execute")],
+    };
+    let registry = [("driver".into(), driver), (name, installer)].into();
+    let options = KernelOptions::default();
+    let mut kernel = Kernel::start(&assembly, &registry, &mut factories, options).unwrap();
+    let arguments = json!({"source": source, "reason": "a test"});
+    let call = json!({"call": "slow", "tool": "InstallSkill", "arguments": arguments});
+    let call = EventDraft::new(ce::TOOL_EXEC_STARTED, &[], call);
+    kernel.injector("driver").emit("calls", call);
+    kernel.run_until_quiescent().unwrap();
+    let events = kernel.shutdown().replay(1).unwrap();
+    let ended = |e: &&EventEnvelope| ce::is_outcome(&e.event_type);
+    let endings: Vec<_> = events.iter().filter(ended).collect();
+    assert_eq!(endings.len(), 1, "{endings:#?}");
+    assert_eq!(endings[0].payload["status"], "cancelled");
+    assert!(events.iter().any(|e| e.event_type == ce::DEADLINE_EXCEEDED));
+}

@@ -123,7 +123,7 @@ fn events() {
     let _: fn(&EventEnvelope, &str) -> bool = core_events::ends_call;
     let _: fn(&[EventEnvelope], &str) -> bool = core_events::has_outcome;
     let _: fn(&Value) -> String = core_events::reasoning_text;
-    let _: [&str; 18] = [
+    let _: [&str; 19] = [
         core_events::USER_MESSAGE,
         core_events::EXTERNAL_INPUT,
         core_events::WAKE,
@@ -137,6 +137,7 @@ fn events() {
         core_events::TURN_STARTED,
         core_events::TURN_COMPLETED,
         core_events::COMPONENT_CRASHED,
+        core_events::DEADLINE_EXCEEDED,
         core_events::COMPONENT_INSTALLED,
         core_events::COMPONENT_REMOVED,
         core_events::COMPONENT_REPLACED,

@@ -41,7 +41,7 @@ pub(super) const SLASH: &[Slash] = &[
     },
     Slash {
         name: "/background",
-        summary: "what is running or armed away from this conversation",
+        summary: "what is running or waiting away from this conversation",
     },
     Slash {
         name: "/usage",
@@ -49,7 +49,7 @@ pub(super) const SLASH: &[Slash] = &[
     },
     Slash {
         name: "/config",
-        summary: "what is in force, and which file said so",
+        summary: "what is set, and which file says so",
     },
     Slash {
         name: "/components",
@@ -58,6 +58,10 @@ pub(super) const SLASH: &[Slash] = &[
     Slash {
         name: "/model",
         summary: "which model does the thinking (/model, or /model <name>)",
+    },
+    Slash {
+        name: "/notify",
+        summary: "call you when a turn ends or waits for you (/notify on|off)",
     },
     Slash {
         name: "/uninstall",

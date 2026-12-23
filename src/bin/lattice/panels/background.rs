@@ -1,4 +1,4 @@
-//! Background work is either running now or armed to act later.
+//! Background work is either running now or waiting to act later.
 
 use crate::terminal_host::text::fit;
 use lattice::view::View;
@@ -6,11 +6,11 @@ use lattice::view::View;
 pub(crate) fn rows(view: &dyn View, width: usize) -> Vec<(String, String)> {
     let live = view.background();
     if live.is_empty() {
-        return vec![(String::new(), "nothing running, nothing armed".to_string())];
+        return vec![(String::new(), "Nothing running".to_string())];
     }
     let mut rows = Vec::new();
     let (working, waiting): (Vec<_>, Vec<_>) = live.iter().partition(|l| !l.standing);
-    for (heading, group) in [("running", working), ("armed", waiting)] {
+    for (heading, group) in [("running", working), ("waiting", waiting)] {
         if group.is_empty() {
             continue;
         }
@@ -43,7 +43,15 @@ pub(crate) fn rows(view: &dyn View, width: usize) -> Vec<(String, String)> {
                     format!("{kind:<7} {note} · stream: {}", reference.identity.stream),
                 ));
             } else {
-                rows.push((l.key.clone(), fit(&note, width.saturating_sub(24))));
+                // The key is the ledger's; a person knows it by what it is.
+                let kind = match l.kind {
+                    "expert" => "Expert",
+                    "command" => "Command",
+                    "timer" => "Timer",
+                    "watch" => "Watch",
+                    other => other,
+                };
+                rows.push((kind.to_string(), fit(&note, width.saturating_sub(24))));
             }
         }
     }

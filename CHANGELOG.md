@@ -9,15 +9,43 @@ release. Published artifacts and their publication dates are recorded in
 
 ### Added
 
+- The terminal interface calls you when a turn has ended, or when Lattice asks for permission, and its window is not the one in use. iTerm2, Ghostty, WezTerm and kitty show a system notification with the name of the project directory, and nothing of the conversation; other terminals, and tmux, ring the bell. Where a terminal does not report which window is in use, half a minute without a key or the mouse counts. A turn that you stop yourself does not call. `/notify off` turns it off, and the choice is kept.
 - An assembly of your own can keep commands to one directory (`root` for the shell component), prepare the shell for a run that nobody watches (`unattended`), keep names such as `.git` from being written (`readOnly` for `fs-write`), and let only its own rules allow commands (`rulesOnly` for `operations`).
 
 ### Changed
 
+- Long conversations through the Anthropic format cost less. The whole conversation goes into the prompt cache now, not only the system prompt and the tools. By Anthropic's published prices, 170K tokens of earlier conversation cost about $0.03 in a request to Claude Sonnet 5 instead of $0.34. What is new in a request costs a quarter more than before. So does the whole conversation when more than 5 minutes have passed since the last request began, because the cache has expired by then. Services that cache by themselves, such as DeepSeek, charge as before.
+- Through the Anthropic format, a new skill or tool that changes the system prompt or the tool list is taken up by the first request that comes more than 5 minutes after the last one, because the whole conversation is paid for again then. With `deepseek-v4-flash` it was taken up at once before.
+- The row at the top of the terminal lists the open conversations, the current one in bold, and is there only when there is more than one. When they do not all fit, it keeps the current one and says how many wait for an answer. `/btw`, `/tab` and `/back` work as before.
+- The panels of the terminal use plainer words: `Nothing running`, `not set`, `model id`, `source`. Work without a short number is named by what it is instead of by an internal key.
+- The card that asks for permission starts with the question, for example `Run this command?`, and with the whole command; the choices come after it. It takes up to half of the window instead of ten rows, and pages when that is not enough. `Allow for this conversation` says next to it what it would allow, such as `git push origin …, with any further arguments`. A component that the model wrote shows its code. Characters that a terminal acts on or does not show are written out. What the choices do has not changed.
+- The bottom line of the terminal explains the keys of the model, component, expert and permission panels, which no longer repeat them. A model without a key says `no key` in its row instead of being marked with a symbol.
+- When you add a model in the model panel (`/model`, then `a`), you choose the API format with ← →. All four are there, Google Interactions too, with the names that first-time setup uses. There is one field for the key; ← → switches between entering the key and naming a variable that holds it, and empties the field. The config and session panels and the model picker say `API format` too, instead of `dialect`.
 - A skill in the project is read only if its `SKILL.md` lies in the project, as is already so for project rules. One that links elsewhere is listed as unavailable, with the reason. If you link to skills that you keep outside, copy them into the project, or name their folder in an assembly of your own.
 - A setting of the file, search or shell component that is misspelled or of the wrong kind stops the tools of that component, with a message that names it. Before, the default was used without a word, so a mistyped `root` meant no restriction.
 
+### Changed in the Rust API
+
+- `core.control.deadline_exceeded` (`core_events::DEADLINE_EXCEEDED`) is a new event: a component ran past its `handleTimeoutMs` and was told to stop. It does not end the call. The kernel records a `core.control.interrupted` event with `by: "deadline"` only if the component does not answer within the grace period. Lattice 0.3.0 opens ledgers with the new event.
+- A model that runs out of time and stops still ends its turn with `TurnOutcome::Unanswered`, but the event that caused the turn's end can be a different one. If the adapter says within the grace period how far it got, it is that answer, a `core.model.call_completed` with the status `cancelled`, and no longer a `core.control.interrupted` whose `reason` you can show. In that case take the reason from the `core.control.deadline_exceeded` event with the same request among its `causes`; it has the `component` and its `timeoutMs`. For every other `Unanswered`, the interruption and its `reason` are there as before. An answer that is complete after all, within the grace period, counts as one.
+- `view::activity::Outcome` has a new variant, `Failed`.
+- `View::tabs` returns a list of `view::Tab` instead of a finished line of text.
+- `view::authorization_request` returns the parts of a permission request, and `view::AuthorizationPrompt` holds them in `asks` instead of a text in `description`. `view::authorization_description` still returns one text, in new words.
+- `View` has a new method with a default, `hints_closed`.
+- `view::ModelForm` has a new field, `names_variable`. It says which of the last two `values` the form offers, the key or the name of a variable; `entry` does not look at it. End the forms you build with `..Default::default()`. The names of the API formats are in `models::catalog::API_FORMATS`, and `models::catalog::api_name` finds one.
+
 ### Fixed
 
+- A tool call could stay open for good, and the turn with it, when the component that had taken it to answer later crashed or was removed. The call now ends as interrupted, and the agent goes on. This also goes for calls that a permission check was still holding, and for requests that nobody but an observer receives. A component that takes requests has to declare an output for the result, or for passing the request on, as the built-in ones do; otherwise it counts as an observer.
+- Lattice notices at once when a component in its own process ends while it is idle. Before, it noticed only at the next request to that component.
+- A tool or model call that runs out of time gets one ending instead of two. Lattice tells it to stop and waits up to five seconds for what it managed to do; before, it recorded an interruption at once, and the answer came on top. The agent is told that the time limit was the reason, also by `Browser` and `Desktop`, and the terminal still says `Timed out`.
+- On a terminal with a light background, the text can be read. Before, it was nearly white on white. At startup Lattice asks the terminal for its background color, and on a light one it draws its own dark background. A dark terminal, or one that does not answer, looks as before.
+- A turn in which the model service answered with an error, for example because of an invalid key, ends with `Failed` in red. Before, it ended with `Done`.
+- In the model and component panels, a long name no longer runs into the next column.
+- In a narrow terminal, a notice goes on in the next row instead of losing its end, and the bottom line names fewer keys instead of cutting one in half; `Enter` and `Esc` stay. Text that is still cut ends with `…`. The table in the context panel fits 60 columns.
+- `Esc` closes the list of commands and keeps what you typed. Before, the bottom line offered it and nothing happened.
+- First-time setup no longer cuts words in two at the end of a line, and shows the extra page `Page details` only when the text does not fit. Before, the page came up in a window of 60 columns and 24 rows although everything fit.
+- Ctrl+U clears an address, a key or any other text you enter in first-time setup. Before, it typed the letter `u`.
 - Where the file and search tools are kept to a directory, with `LATTICE_WORKSPACE` and for experts of your own, they accept absolute paths in that directory, and can read the long output that `Run` saved for the conversation. They refuse a link that leads outside even when its target does not exist yet; before, writing to one created the file there.
 
 ## [0.3.0]

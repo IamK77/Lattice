@@ -16,6 +16,9 @@ fn kernel(path: &std::path::Path) -> Kernel {
     kernel_executable(path, "/nonexistent/browser")
 }
 fn kernel_executable(path: &std::path::Path, executable: &str) -> Kernel {
+    kernel_of(path, executable, browser_tools::manifest())
+}
+fn kernel_of(path: &std::path::Path, executable: &str, browser: ComponentManifest) -> Kernel {
     let mut driver: ComponentManifest = browser_tools::manifest();
     driver.name = "driver".into();
     driver.entry = "builtin:driver".into();
@@ -30,7 +33,7 @@ fn kernel_executable(path: &std::path::Path, executable: &str) -> Kernel {
     driver.implements.clear();
     let registry = [
         ("driver".into(), driver),
-        (browser_tools::NAME.into(), browser_tools::manifest()),
+        (browser_tools::NAME.into(), browser),
     ]
     .into();
     let mut factories: HashMap<String, Factory> = HashMap::new();
@@ -176,6 +179,34 @@ fn approval_executes_one_batch_without_authorizing_the_next() {
     }
 }
 
+/// Starting takes longer than it may. A screenshot needs no approval.
+#[cfg(unix)]
+#[test]
+fn a_browser_batch_that_runs_out_of_time_is_not_blamed_on_the_person() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("slow-browser");
+    std::fs::write(&script, "#!/bin/sh\nexec sleep 600\n").unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let mut manifest = browser_tools::manifest();
+    manifest.handle_timeout_ms = Some(1);
+    let ledger = dir.path().join("ledger.jsonl");
+    let mut kernel = kernel_of(&ledger, script.to_str().unwrap(), manifest);
+    let call =
+        json!({"call":"slow","tool":"Browser","arguments":{"actions":[{"type":"screenshot"}]}});
+    let call = EventDraft::new(ce::TOOL_EXEC_STARTED, &[], call);
+    kernel.injector("driver").emit("calls", call);
+    kernel.run_until_quiescent().unwrap();
+    let events = kernel.log().replay(1).unwrap();
+    let endings: Vec<_> = events
+        .iter()
+        .filter(|e| ce::is_outcome(&e.event_type))
+        .collect();
+    assert_eq!(endings.len(), 1, "{endings:#?}");
+    assert_eq!(endings[0].payload["by"], "deadline");
+    assert_eq!(endings[0].payload["call"], "slow");
+    kernel.shutdown();
+}
 #[test]
 fn an_interrupted_browser_batch_cannot_be_resurrected_by_approval() {
     let dir = tempfile::tempdir().unwrap();

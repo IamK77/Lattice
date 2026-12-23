@@ -5,15 +5,19 @@
 //! Claude takes none without a signature. A summary is asked for with thinking
 //! off; most Claude models always think and refuse that:
 //! <https://platform.claude.com/docs/en/build-with-claude/thinking/turn-off/troubleshooting>.
+//! And a service may take a cache marker on the system prompt but none in the
+//! conversation.
 //!
-//! So a request goes out as it always did until an endpoint refuses it in the
-//! documented words. Nothing is guessed from a model name or an address: a
-//! gateway can rename a model. The ledger is not touched in any case.
+//! So a request goes out as it is until an endpoint refuses it, in the
+//! documented words where there are any. Nothing is guessed here from a model
+//! name or an address: a gateway can rename a model. The ledger is not touched
+//! in any case.
 
 use std::borrow::Cow;
 
 use serde_json::{json, Value};
 
+use super::cache::{is_marked, unmark_conversation};
 use super::earlier_thinking::{self, keeping, EarlierThinking};
 
 /// Parts of the two answers to `disabled`: the model always thinks, or it has
@@ -35,6 +39,7 @@ const THINKS_ANYWAY: &str =
 pub(super) struct Refused {
     thinking_off: bool,
     unsigned_thinking: bool,
+    cache_markers: bool,
     earlier: EarlierThinking,
 }
 
@@ -44,6 +49,9 @@ impl Refused {
         let mut body = Cow::Borrowed(body);
         if self.thinking_off && turns_thinking_off(&body) {
             think_least(body.to_mut());
+        }
+        if self.cache_markers {
+            unmark_conversation(body.to_mut());
         }
         // One that ties thinking to the conversation checks signatures as well.
         let signed_only = self.unsigned_thinking || self.earlier != EarlierThinking::AsRecorded;
@@ -69,6 +77,8 @@ impl Refused {
             self.thinking_off = true;
         } else if has_unsigned_thinking(sent) && about(UNSIGNED) {
             self.unsigned_thinking = true;
+        } else if refuses_markers(message) && earlier_thinking::sends(sent, is_marked) {
+            self.cache_markers = true;
         } else {
             self.earlier = self.earlier.after(failure, sent)?;
         }
@@ -92,6 +102,13 @@ impl Refused {
         let notes: Vec<_> = thinks.into_iter().chain(forgets).collect();
         (!notes.is_empty()).then(|| notes.join("\n"))
     }
+}
+
+/// No service documents what it says here. Whatever it is about the markers,
+/// the request can do without the ones in the conversation.
+fn refuses_markers(message: &str) -> bool {
+    let bad_request = ["API error 400: ", "API error 422: "];
+    bad_request.iter().any(|start| message.starts_with(start)) && message.contains("cache_control")
 }
 
 fn turns_thinking_off(body: &Value) -> bool {
@@ -122,6 +139,8 @@ mod tests {
 
     const OFF: &str = "\"thinking.type.disabled\" is not supported for this model.";
     const NO_SIGNATURE: &str = "messages.1.content.0.thinking.signature: Field required";
+    const NO_MARKER: &str =
+        "messages.0.content.0.text.cache_control: Extra inputs are not permitted";
 
     fn body() -> Value {
         json!({
@@ -179,6 +198,32 @@ mod tests {
         assert!(both.starts_with(THINKS_ANYWAY) && both.ends_with(earlier_thinking::NOTE));
     }
 
+    #[test]
+    fn refused_markers_go_from_the_conversation_only() {
+        let marker = json!({"type": "ephemeral"});
+        let mut sent = body();
+        sent["system"] = json!([{"type": "text", "text": "s", "cache_control": marker}]);
+        let expected = {
+            let mut body = sent.clone();
+            body["messages"][0] =
+                json!({"role": "user", "content": [{"type": "text", "text": "t"}]});
+            body
+        };
+        sent["messages"][0] = json!({"role": "user", "content": [
+            {"type": "text", "text": "t", "cache_control": marker}]});
+        for status in [400, 422] {
+            let failure = failure(status, NO_MARKER);
+            let next = Refused::default().after(&failure, &sent).unwrap();
+            assert_eq!(*next.request(&sent).0, expected);
+            assert_eq!(
+                next.note(Refused::default()),
+                None,
+                "it costs no more than before"
+            );
+            assert_eq!(next.after(&failure, &expected), None);
+        }
+    }
+
     /// A larger limit stays, and so does a level that somebody chose.
     #[test]
     fn a_request_that_thinks_is_left_alone() {
@@ -205,6 +250,7 @@ mod tests {
             // The request does not hold what the refusal is about.
             (failure(400, OFF), &plain),
             (failure(400, NO_SIGNATURE), &plain),
+            (failure(400, NO_MARKER), &plain),
         ] {
             assert_eq!(start.after(&failure, sent), None, "{failure}");
         }

@@ -23,6 +23,8 @@ use crate::contracts::event::{EventDraft, EventEnvelope};
 use crate::kernel::host::{Component, Ctx};
 use crate::kernel::log::LogReader;
 
+#[path = "anthropic_cache.rs"]
+mod cache;
 #[path = "anthropic_earlier_thinking.rs"]
 mod earlier_thinking;
 #[path = "anthropic_refusals.rs"]
@@ -231,6 +233,11 @@ impl Component for AnthropicModel {
             matches!(thinking, Some(Thinking::Raw(_))),
         ) {
             ctx.notify(json!({"note":note}));
+        }
+        // A background call goes out once, under instructions of its own: it
+        // finds nothing in the cache, and nothing reads what it would write.
+        if event.payload.get("purpose").is_none() {
+            cache::mark_conversation(&mut body, &self.base_url);
         }
         let url = super::model_compat::messages_url(&self.base_url);
         let token = ctx.cancellation();
@@ -507,7 +514,7 @@ fn push_tool_result(
     let is_error = note.is_none() && event.payload["status"] == "error";
     let content = match note {
         Some(text) => text.to_string(),
-        None => crate::components::model_common::completion_text_at(&event.payload, &event.id),
+        None => crate::components::model_common::answer_text(&event, log)?,
     };
     let content = background_refs.annotate(&event, content)?;
     let images = if note.is_none() && !is_error {

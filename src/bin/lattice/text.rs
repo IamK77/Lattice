@@ -37,6 +37,27 @@ pub(super) fn clip(s: &str, w: usize) -> String {
     out
 }
 
+/// Fold a text into at most `most` rows of `w` columns. When that is not all of
+/// it, the last row ends with an ellipsis.
+pub(super) fn rows(s: &str, w: usize, most: usize) -> Vec<String> {
+    let mut rows: Vec<String> = s
+        .split('\n')
+        .flat_map(|line| wrap::wrap(&[wrap::Run::new(line, 0)], w.max(1)))
+        .map(|runs| runs.into_iter().map(|run| run.text).collect())
+        .collect();
+    if rows.len() > most {
+        rows.truncate(most);
+        if let Some(last) = rows.last_mut() {
+            let room = w.saturating_sub(wrap::char_cols(ELLIPSIS));
+            while wrap::str_cols(last) > room {
+                last.pop();
+            }
+            last.push(ELLIPSIS);
+        }
+    }
+    rows
+}
+
 /// Clip from the FRONT, marking the cut with a leading `…`.
 pub(super) fn clip_front(s: &str, w: usize) -> String {
     if wrap::str_cols(s) <= w {

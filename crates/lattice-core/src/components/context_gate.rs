@@ -47,6 +47,8 @@ mod recovery;
 #[cfg(test)]
 mod audit_tests;
 #[cfg(test)]
+mod cold_cache_tests;
+#[cfg(test)]
 mod excerpt_tests;
 #[cfg(test)]
 mod metadata_tests;
@@ -258,6 +260,12 @@ impl Skip {
 /// against; a model whose profile names them says so and this is not used.
 pub const DEFAULT_USAGE_INPUT: &str = "input_tokens";
 pub const DEFAULT_USAGE_CACHE_READ: &str = "cache_read_input_tokens";
+/// How long an entry of the prompt cache lives after the start of the last
+/// request that used it:
+/// <https://platform.claude.com/docs/en/build-with-claude/prompt-caching>.
+/// Some services that report in the same format keep entries for hours. A
+/// change does not wait that long for them.
+const CACHE_LIFETIME_MS: i64 = 5 * 60 * 1000;
 /// The four sections a summary must carry; the gate refuses to record one
 /// that lacks any (fixed fields make compaction quality checkable)
 pub const SUMMARY_MARKERS: [&str; 4] = ["Done:", "State:", "Open:", "Facts:"];
@@ -526,14 +534,17 @@ impl ContextGate {
     /// and the two land on the ledger in scheduler order, so trusting
     /// "the last completion" blindly would make the scale nondeterministic.
     fn last_measured_input(&self, ctx: &Ctx) -> Result<u64, String> {
-        let usage = self.last_main_usage(ctx.log())?;
+        let counts = self.counts(&self.last_main_usage(ctx.log())?);
+        Ok(counts.whole_input().map_or(0, |input| input.tokens))
+    }
+
+    fn counts(&self, usage: &Value) -> crate::usage::Counts {
         let named = [
             ("input", &self.usage_input_field),
             ("cacheRead", &self.usage_cache_field),
         ];
         let named = named.map(|(role, field)| (role.to_string(), json!(field)));
-        let counts = crate::usage::Counts::read(&usage, &named.into_iter().collect());
-        Ok(counts.whole_input().map_or(0, |input| input.tokens))
+        crate::usage::Counts::read(usage, &named.into_iter().collect())
     }
 
     /// What the last MAIN model completion reported. Scanned in place: the
@@ -541,14 +552,23 @@ impl ContextGate {
     /// that cause inside the scan costs a hash lookup where copying the
     /// conversation to do it outside cost the conversation.
     fn last_main_usage(&self, log: &crate::LogReader) -> Result<Value, String> {
+        let event = self.last_main_completion(log)?;
+        Ok(event.map_or(Value::Null, |event| event.payload["usage"].clone()))
+    }
+
+    fn last_main_completion(
+        &self,
+        log: &crate::LogReader,
+    ) -> Result<Option<EventEnvelope>, String> {
         let Some(id) = self.observation(log, |state| state.main_completion.clone())? else {
-            return Ok(Value::Null);
+            return Ok(None);
         };
         let event = log
             .get(&id)
-            .map_err(|error| format!("reading {id}: {error}"))?
-            .ok_or_else(|| format!("indexed completion {id} missing"))?;
-        Ok(event.payload["usage"].clone())
+            .map_err(|error| format!("reading {id}: {error}"))?;
+        event
+            .map(Some)
+            .ok_or_else(|| format!("indexed completion {id} missing"))
     }
 
     /// Is a condensation already on its way? Read off the ledger, never from
@@ -573,17 +593,52 @@ impl ContextGate {
         self.observation(log, |state| state.condense_failure.is_some())
     }
 
-    /// The cached-input count of the last MAIN call (side-channel
-    /// completions skipped, same as the input scale). Zero when the provider
-    /// reported none — a cold cache.
-    fn last_cache_read(&self, ctx: &Ctx) -> Result<u64, String> {
-        let usage = self.last_main_usage(ctx.log())?;
-        Ok(self
-            .usage_cache_field
-            .split('.')
-            .try_fold(&usage, |value, key| value.get(key))
-            .and_then(Value::as_u64)
-            .unwrap_or(0))
+    /// What the last MAIN call read from the prompt cache, if the cache is cold
+    /// now (side-channel completions skipped, same as the input scale). A new
+    /// prompt or tool then costs nothing extra; otherwise the conversation
+    /// behind it is paid for again.
+    fn cold_cache(
+        &self,
+        ask: &EventEnvelope,
+        log: &crate::LogReader,
+    ) -> Result<Option<u64>, String> {
+        let Some(last) = self.last_main_completion(log)? else {
+            return Ok(Some(0));
+        };
+        let usage = &last.payload["usage"];
+        let counts = self.counts(usage);
+        let (read, cold) = if let Some(written) = counts.written {
+            // One that read nothing may have left all of itself there.
+            let read = counts.cached.unwrap_or(0);
+            let unused = read == 0 && written == 0;
+            (read, unused || self.cache_expired(ask, log)?)
+        } else {
+            // No word about writing: what it found is all there is to go by. A
+            // call that failed found nothing. If it was the prompt that the
+            // service refused, a corrected one must not wait.
+            let named = self.usage_cache_field.split('.');
+            let read = named.fold(usage, |value, key| &value[key]);
+            let read = read.as_u64().unwrap_or(0);
+            (read, read == 0)
+        };
+        Ok(cold.then_some(read))
+    }
+
+    /// Whether the last request forwarded before `ask` began longer ago than an
+    /// entry lives. Read off the ledger, so a restart changes nothing.
+    fn cache_expired(&self, ask: &EventEnvelope, log: &crate::LogReader) -> Result<bool, String> {
+        let last = self.observation(log, |state| state.forwarded_request.clone())?;
+        let Some(last) = last else {
+            return Ok(true);
+        };
+        let last = log
+            .get(&last)
+            .map_err(|error| format!("reading {last}: {error}"))?
+            .ok_or_else(|| format!("indexed request {last} missing"))?;
+        let at = |event: &EventEnvelope| crate::timestamp::parse_millis(&event.time);
+        Ok(at(&last)
+            .zip(at(ask))
+            .is_some_and(|(last, now)| now - last > CACHE_LIFETIME_MS))
     }
 
     /// The system text of the last MAIN call this gate forwarded (no purpose
@@ -703,11 +758,9 @@ fn foreign_transcript_digest(
     let mut remaining = FOREIGN_EXCERPT_CHARS;
     let mut lines = Vec::new();
     let mut last_id = None;
-    let mut through = None;
     let mut omitted = false;
     reader
         .scan_back_headers(|header, nearby| {
-            through.get_or_insert_with(|| header.id.clone());
             let role = match header.event_type.as_str() {
                 ce::USER_MESSAGE if header.causes.is_empty() => "user",
                 ce::OUTPUT_REPLY => "assistant",
@@ -755,16 +808,19 @@ fn foreign_transcript_digest(
         .path()
         .map(|path| json!(path).to_string())
         .unwrap_or_else(|| "unavailable (in-memory ledger)".into());
+    // The excerpt opens every request. Naming a later event that it leaves out
+    // would change it while the parent works, and with it the whole request,
+    // which the prompt cache then could not serve.
     Ok(Some(json!({"digest": {
         "of": last_id,
         "text": format!(
-            "[observing stream {stream:?}; parent ledger: {location}; snapshot through {}]\n\
+            "[observing stream {stream:?}; parent ledger: {location}; last message included: {last_id}]\n\
              This is a mechanical excerpt of original messages, NOT a generated summary or complete memory. \
              It is refreshed before each model request; parent changes do not wake this conversation. \
+             The parent may have done more since its last message; its ledger shows that. \
              Only original user inputs and final assistant text are included; tools, reasoning and attachments are omitted. \
              Each bracketed event id identifies an original record in the parent ledger. \
              Missing text is not evidence that something did not happen.\n{}\n{}\n{}",
-            through.expect("an included event implies a snapshot"),
             reader.path().map(crate::ledgers::reading_note)
                 .unwrap_or_else(|| "Original records are not available as local files.".into()),
             if omitted { "[Earlier messages or part of a message omitted by the excerpt budget.]" }
@@ -1009,8 +1065,7 @@ impl ContextGate {
                 resident.push(decl);
             }
             if !waiting.is_empty() {
-                let cache_read = self.last_cache_read(ctx)?;
-                if cache_read == 0 {
+                if let Some(cache_read) = self.cold_cache(event, ctx.log())? {
                     let names: Vec<String> = waiting
                         .iter()
                         .filter_map(|d| d["name"].as_str().map(str::to_string))
@@ -1082,8 +1137,7 @@ impl ContextGate {
                 };
                 let adopted = match previous_system {
                     Some(last) if last != fresh => {
-                        let cache_read = self.last_cache_read(ctx)?;
-                        if cache_read == 0 {
+                        if let Some(cache_read) = self.cold_cache(event, ctx.log())? {
                             ctx.emit(
                                 "decision",
                                 EventDraft::new(
@@ -1369,9 +1423,15 @@ impl ContextGate {
             return self.compact_without_summary(event, false, LATE, ctx);
         }
         if event.payload["status"] != "ok" {
+            let overdue = ctx
+                .log()
+                .ran_out_of_time(event)
+                .map_err(|e| e.to_string())?;
             return self.compact_without_summary(event, event.payload["status"] == "error",
                 if event.payload["status"] == "error" {
                     "Background compaction failed; automatic attempts are paused. Use /compact to request one retry, or change the model"
+                } else if overdue {
+                    "Compaction ran out of time"
                 } else {
                     "Compaction cancelled"
                 }, ctx);

@@ -4,7 +4,19 @@
 use std::collections::HashSet;
 use std::io;
 
-use crate::{core_events as ce, EventEnvelope, LogReader};
+use crate::{core_events as ce, Ctx, EventEnvelope, LogReader};
+
+/// Who stopped a component at work on a call: its own deadline, or the person.
+/// `delivered` are the events it was handed for that call.
+pub(super) fn stopped_by(ctx: &Ctx, delivered: &[&str]) -> io::Result<&'static str> {
+    let now = ctx.log().snapshot_end();
+    for id in delivered {
+        if ctx.log().overdue(ctx.source(), id, now)? {
+            return Ok("deadline");
+        }
+    }
+    Ok("user")
+}
 
 /// Whether this `core.control.interrupted` is the person stopping everything,
 /// and not the outcome of one call.

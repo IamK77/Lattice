@@ -220,6 +220,23 @@ pub const ADAPTERS: [&str; 5] = [
     "scripted",
 ];
 
+/// The API formats a model service can speak, in the order they are offered: the
+/// name an entry uses, and the one people read.
+pub const API_FORMATS: [(&str, &str); 4] = [
+    ("openai", "OpenAI Chat Completions"),
+    ("responses", "OpenAI Responses"),
+    ("anthropic", "Anthropic Messages"),
+    ("interactions", "Google Interactions"),
+];
+
+/// The name people read for the `adapter` of an entry.
+pub fn api_name(adapter: &str) -> &str {
+    API_FORMATS
+        .iter()
+        .find(|(id, _)| *id == adapter)
+        .map_or(adapter, |(_, name)| name)
+}
+
 /// What a new entry must satisfy whichever interface adds it: otherwise the
 /// loader skips it, or no request can be made from it. Entries already in the
 /// file are not judged again. Messages never repeat what was entered, because
@@ -229,9 +246,9 @@ pub fn validate_entry(spec: &Value) -> Result<(), String> {
     match (text(spec, "apiKey"), text(spec, "apiKeyEnv")) {
         // An offline script has nobody to present a key to.
         ("", "") if text(spec, "adapter") == "scripted" => Ok(()),
-        ("", "") => Err("fill in one of the two key fields: the key itself, or the \
-                         name of a variable holding it"
-            .into()),
+        ("", "") => Err(
+            "a key is missing: enter the key itself, or the name of a variable holding it".into(),
+        ),
         (key, "") => validate_key(key),
         ("", name) => validate_key_variable(name),
         _ => Err(

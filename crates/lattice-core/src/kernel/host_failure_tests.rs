@@ -363,3 +363,41 @@ fn failed_restore_acknowledges_startup_and_releases_the_whole_worker_crew() {
         .expect("failed restore must not strand startup or worker shutdown");
     thread.join().unwrap();
 }
+
+/// Its deadline ends the call that ran late. What else the component owed ends
+/// because it is gone. No clock and no worker decides here which is which.
+#[test]
+fn only_the_overdue_call_of_a_component_that_is_given_up_on_ends_by_its_deadline() {
+    let idle: Factory = Box::new(|_| Box::new(Healthy));
+    let mut kernel = start_component(idle, 1, KernelOptions::default());
+    let (mailbox, _deliveries) = mpsc::channel();
+    kernel.mailboxes.insert("broken".into(), Arc::new(mailbox));
+    let mut calls = Vec::new();
+    for call in ["earlier", "late"] {
+        send(&kernel, "out", call, "hold");
+        let request = kernel.rx.recv().unwrap();
+        kernel.process(request, &mut 0);
+        let delivered = kernel.outstanding["broken"].back().unwrap();
+        calls.push(delivered.event_id.clone());
+        if call == "earlier" {
+            let (instance, event) = ("broken".into(), calls[0].clone());
+            kernel.process(Message::Processed { instance, event }, &mut 0);
+        }
+    }
+    let now = Some(Instant::now());
+    let active = |kernel: &mut Kernel, set: &dyn Fn(&mut Outstanding)| {
+        set(&mut kernel.outstanding.get_mut("broken").unwrap()[0]);
+        kernel.handle_expiry("broken", &calls[1]);
+    };
+    active(&mut kernel, &|it| it.deadline = now);
+    let events = kernel.log().replay(1).unwrap();
+    assert!(!events.iter().any(|e| ce::is_outcome(&e.event_type)));
+    active(&mut kernel, &|it| it.grace_deadline = now);
+    let events = kernel.log().replay(1).unwrap();
+    for (call, by) in calls.iter().zip(["crash", "deadline"]) {
+        let endings: Vec<_> = events.iter().filter(|e| ce::ends_call(e, call)).collect();
+        assert_eq!(endings.len(), 1);
+        assert_eq!(endings[0].payload["by"], by);
+    }
+    kernel.shutdown();
+}

@@ -199,7 +199,11 @@ fn fill_form(ui: &mut Ui) {
 
 fn fill_form_with(ui: &mut Ui, values: [&str; 6]) {
     for value in values {
-        assert!(ui.controls.paste_form(value));
+        match value {
+            // The first one to choose.
+            "openai" => ui.controls.choose(true),
+            typed => assert!(ui.controls.paste_form(typed)),
+        }
         ui.controls.next_field();
     }
 }

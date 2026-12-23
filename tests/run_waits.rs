@@ -116,6 +116,7 @@ fn assembled_without(
     let gate = ComponentManifest {
         name: "gate".into(),
         inputs: vec![PortDecl::new("review", &[ce::TOOL_EXEC_STARTED])],
+        outputs: vec![PortDecl::new("forward", &[ce::TOOL_EXEC_STARTED])],
         ..Default::default()
     };
     let mut factories: HashMap<String, Factory> = HashMap::new();

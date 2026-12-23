@@ -9,7 +9,7 @@ use super::{
     api_name, change_language, choose, connection_context, credential_value, discovery,
     review_action, Error, Field, Questions, Result, SetupNetwork, M,
 };
-use lattice::models::catalog::{validate_name, Snapshot};
+use lattice::models::catalog::{validate_name, Snapshot, API_FORMATS};
 use serde_json::{json, Value};
 use std::path::Path;
 
@@ -263,17 +263,10 @@ pub(super) fn configure(
                             p.services[session.service]
                                 .routes
                                 .iter()
-                                .map(|r| (r.adapter, r.name()))
+                                .map(|r| (r.adapter, api_name(r.adapter)))
                                 .collect::<Vec<_>>()
                         })
-                        .unwrap_or_else(|| {
-                            vec![
-                                ("openai", "OpenAI Chat Completions"),
-                                ("responses", "OpenAI Responses"),
-                                ("anthropic", "Anthropic Messages"),
-                                ("interactions", "Google Interactions"),
-                            ]
-                        });
+                        .unwrap_or_else(|| API_FORMATS.to_vec());
                     let mut options: Vec<_> = protocols
                         .iter()
                         .enumerate()

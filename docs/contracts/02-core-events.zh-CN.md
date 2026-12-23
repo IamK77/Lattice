@@ -102,7 +102,10 @@ Responses 适配件以 `responsesOutput` 保留原始输出项，以推理零件
 | `core.control.interrupted` | 被打断 | `by`（谁发起）；上下文闸（`by: context`）因为没压成而结束扣住的请求时，另带 `cause`，见下 |
 | `core.control.error` | 没有部件接住的错误 | `message`、`detail` |
 | `core.control.turn_started` / `turn_completed` | 一轮工作的边界（**纯边界，不携带内容**——内容走输出类） | — |
-| `core.control.component_crashed` | 部件崩溃，由核心代记 | `component`、`processing`（崩溃时正在处理的事件 id，保证因果链不断） |
+| `core.control.component_crashed` | 部件崩溃，由核心代记 | `component`、`processing`（崩溃时正在处理的事件 id，保证因果链不断；空闲时退出的进程部件是 `null`） |
+| `core.control.deadline_exceeded` | 部件处理一次投递超过了自己声明的时限，核心已叫它停下；`causes` 指向那次投递。**不是结局** | `component`、`timeoutMs` |
+
+**超时的调用只有一个结局。**到时限时核心先记 `deadline_exceeded`、再取消，然后最多等一个宽限期（默认 5 秒）：部件在这段时间里回答了，这条回答就是结局，内容和 `causes` 都是部件自己写的，核心不改；部件返回了却没有回答，或者宽限期过了、部件崩溃了，核心补一条 `by: deadline` 的 `interrupted`（在这期间被卸载或替换的，照旧记 `removed`、`replaced`）。旁观的部件超时，不影响别人的调用。读的一方要知道一条 `cancelled` 的回答是不是因为超时，就在它回答的请求和它之间找 `causes` 指向同一个请求、`component` 是回答者的 `deadline_exceeded`。0.3.0 及更早的流水没有这种事件：超时直接记 `by: deadline`，部件随后的回答也可能留在后面，成为第二个结局。
 
 `cause` 的取值：`failed`，压缩失败，或者因为之前的失败暂停着；`too_few`，已经超出预算，但可以压缩的旧内容太少；`ended`，压缩没有给出摘要就结束了，例如压缩部件中途退出。人停止了这一轮，或者换了模型，不带 `cause`。旧流水没有这个字段，读的一方按普通打断处理。
 

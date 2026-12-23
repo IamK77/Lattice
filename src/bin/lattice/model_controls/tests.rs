@@ -8,7 +8,7 @@ fn form_edits_preserve_error_and_unicode_boundaries() {
     assert!(!controls.paste_form("not consumed"));
     controls.open_form();
     controls.previous_field();
-    assert_eq!(controls.form().unwrap().at, ModelForm::FIELDS.len() - 1);
+    assert_eq!(controls.form().unwrap().at, KEY);
     controls.next_field();
     assert_eq!(controls.form().unwrap().at, 0);
     controls.paste_form("a界");
@@ -40,7 +40,8 @@ fn form_edits_preserve_error_and_unicode_boundaries() {
     assert!(controls.form().unwrap().problem.is_none());
     controls.close_form();
     controls.open_form();
-    assert!(controls.form().unwrap().values.iter().all(String::is_empty));
+    let values = &controls.form().unwrap().values;
+    assert_eq!(values.concat(), "", "nothing is chosen for the person");
 }
 
 #[test]
@@ -119,30 +120,94 @@ fn actual_keys_keep_overlapping_controls_and_non_press_events_separate() {
     assert_eq!(ui.controls.dial(), Some(0));
 }
 
-#[test]
-fn catalog_keys_close_only_after_success_and_delete_confirmation_is_consumed() {
+/// Runs the named test again in a process with a catalog of its own. `true` in
+/// that process, where the real catalog-writing entry points may be called.
+fn in_own_catalog(test: &str) -> bool {
     const CHILD: &str = "LATTICE_MODEL_CONTROLS_TEST_CHILD";
-    if std::env::var(CHILD).as_deref() != Ok("1") {
-        let directory = tempfile::tempdir().unwrap();
-        let result = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "terminal_host::model_controls::tests::catalog_keys_close_only_after_success_and_delete_confirmation_is_consumed", "--nocapture"])
-            .env(CHILD, "1")
-            .env("LATTICE_MODELS", directory.path().join("models.json"))
-            .env("HOME", directory.path())
-            .output().unwrap();
-        assert!(
-            result.status.success(),
-            "{}\n{}",
-            String::from_utf8_lossy(&result.stdout),
-            String::from_utf8_lossy(&result.stderr)
-        );
-        assert!(
-            String::from_utf8_lossy(&result.stdout).contains("1 passed; 0 failed"),
-            "the isolated catalog test must actually execute"
-        );
+    if std::env::var(CHILD).as_deref() == Ok("1") {
+        return true;
+    }
+    let directory = tempfile::tempdir().unwrap();
+    let result = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            &format!("terminal_host::model_controls::tests::{test}"),
+            "--nocapture",
+        ])
+        .env(CHILD, "1")
+        .env("LATTICE_MODELS", directory.path().join("models.json"))
+        .env("HOME", directory.path())
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&result.stdout),
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&result.stdout).contains("1 passed; 0 failed"),
+        "the isolated catalog test must actually execute"
+    );
+    false
+}
+
+#[test]
+fn every_format_and_both_kinds_of_key_are_saved_as_the_catalog_spells_them() {
+    if !in_own_catalog("every_format_and_both_kinds_of_key_are_saved_as_the_catalog_spells_them") {
         return;
     }
-    // Only this isolated child may call the real catalog-writing entry points.
+    let path = lattice::models::path().unwrap();
+    let mut ui = Ui::replayed(&[]);
+    ui.panel.show(AT_MODELS);
+    let formats = ["openai", "responses", "anthropic", "interactions"];
+    // One step further than the list is long: it goes round.
+    for (steps, adapter) in formats.iter().cycle().take(5).enumerate() {
+        for by_name in [false, true] {
+            let id = format!("m{steps}-{by_name}");
+            key(&mut ui, KeyCode::Char('a'));
+            crate::terminal_host::absorb_paste(&mut ui, &id);
+            key(&mut ui, KeyCode::Tab);
+            for _ in 0..=steps {
+                key(&mut ui, KeyCode::Right);
+            }
+            for value in ["fixture-model", "https://fixture.invalid/v1"] {
+                key(&mut ui, KeyCode::Tab);
+                crate::terminal_host::absorb_paste(&mut ui, value);
+            }
+            key(&mut ui, KeyCode::Tab);
+            let (field, value) = if by_name {
+                // A key typed before the switch is not saved beside the name.
+                crate::terminal_host::absorb_paste(&mut ui, "fake-dropped-key");
+                key(&mut ui, KeyCode::Right);
+                ("apiKeyEnv", "FAKE_KEY_NAME")
+            } else {
+                ("apiKey", "fake-test-key")
+            };
+            crate::terminal_host::absorb_paste(&mut ui, value);
+            key(&mut ui, KeyCode::Enter);
+            assert!(ui.controls.form().is_none(), "{id} is saved");
+            let saved: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            assert_eq!(
+                saved["models"][&id],
+                serde_json::json!({
+                    "adapter": adapter,
+                    "model": "fixture-model",
+                    "baseUrl": "https://fixture.invalid/v1",
+                    (field): value,
+                })
+            );
+        }
+    }
+}
+
+#[test]
+fn catalog_keys_close_only_after_success_and_delete_confirmation_is_consumed() {
+    if !in_own_catalog("catalog_keys_close_only_after_success_and_delete_confirmation_is_consumed")
+    {
+        return;
+    }
     let path = lattice::models::path().unwrap();
     let mut ui = Ui::replayed(&[]);
     ui.panel.show(AT_MODELS);
@@ -156,7 +221,13 @@ fn catalog_keys_close_only_after_success_and_delete_confirmation_is_consumed() {
             "fake-test-key",
             "",
         ] {
-            crate::terminal_host::absorb_paste(ui, field);
+            match field {
+                // The first one to choose.
+                "openai" => key(ui, KeyCode::Right),
+                typed => {
+                    crate::terminal_host::absorb_paste(ui, typed);
+                }
+            }
             key(ui, KeyCode::Tab);
         }
     };

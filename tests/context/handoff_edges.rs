@@ -394,6 +394,24 @@ fn a_stop_recorded_before_the_compaction_is_sent_ends_the_wait_without_a_cause()
 }
 
 #[test]
+fn a_compaction_that_runs_out_of_time_is_not_called_cancelled() {
+    let mut kernel = fixture_controlled(None, true, false, Delay::Compaction);
+    say(&mut kernel, "read source and two more results");
+    let events = kernel.log().replay(1).unwrap();
+    let skipped: Vec<_> = events
+        .iter()
+        .filter(|e| e.payload["action"] == "compact_skipped")
+        .collect();
+    assert_eq!(skipped.len(), 1);
+    assert_eq!(
+        skipped[0].reason.as_deref(),
+        Some("Compaction ran out of time")
+    );
+    assert_eq!(held_back(&kernel, &last_ask(&kernel)), "ended");
+    kernel.shutdown();
+}
+
+#[test]
 fn a_message_sent_before_a_stopped_compaction_has_ended_does_not_blame_it() {
     let mut kernel = fixture(None);
     let (_, compact) = pending(&mut kernel);

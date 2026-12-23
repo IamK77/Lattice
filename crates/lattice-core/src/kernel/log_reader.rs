@@ -5,6 +5,7 @@ use std::io;
 use std::sync::Arc;
 
 use super::{LogReader, Nearby};
+use crate::contracts::core_events as ce;
 use crate::kernel::history::HeaderCursor;
 use crate::EventEnvelope;
 
@@ -458,6 +459,45 @@ impl LogReader {
             }
         }
         Ok(None)
+    }
+
+    /// Whether whoever sent this answer had been told to stop, because it ran
+    /// past its deadline. Asked of the answer to a call: both name the same
+    /// copy of the request, and the deadline comes first on the ledger.
+    #[doc(hidden)]
+    pub fn ran_out_of_time(&self, answer: &EventEnvelope) -> io::Result<bool> {
+        for cause in &answer.causes {
+            if self.overdue(&answer.source, cause, answer.seq)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Whether `component` had been told by then to stop working on what it was
+    /// delivered, because it ran past its deadline.
+    #[doc(hidden)]
+    pub fn overdue(&self, component: &str, delivered: &str, by_then: u64) -> io::Result<bool> {
+        let Some(asked) = self.header(delivered)? else {
+            return Ok(false);
+        };
+        let mut told = Vec::new();
+        self.try_visit_header_range(asked.seq + 1, by_then, |headers| {
+            let stops = headers
+                .iter()
+                .filter(|it| it.event_type == ce::DEADLINE_EXCEEDED);
+            let stops = stops.filter(|it| it.causes.iter().any(|id| id == delivered));
+            told.extend(stops.map(|it| it.id.clone()));
+            Ok(())
+        })?;
+        // Another component may have been slow to look at the same event.
+        for id in told {
+            let stop = self.get(&id)?;
+            if stop.is_some_and(|stop| stop.payload["component"] == component) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     #[doc(hidden)]
