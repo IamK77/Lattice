@@ -1,21 +1,34 @@
 //! Cua is one backend, not the Desktop tool contract. All native tool names,
 //! process launch choices and response shapes terminate in this adapter.
 use super::desktop_driver::{Action, DesktopDriver, Failure, Frame, Modifier, Target};
-use super::desktop_mcp::{DesktopMcp, DesktopTransportError};
 use super::desktop_scope::{process_info, DesktopScope, WindowIdentity};
+use crate::mcp::{CallFailure, Connection, Limits};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Duration;
 use tokio_util::sync::CancellationToken;
+
+/// A screenshot arrives inside an answer. An interrupted gesture goes on for as
+/// long as the driver does, so the driver gets no time to wind down.
+const LIMITS: Limits = Limits {
+    answer_bytes: 32 * 1024 * 1024,
+    request_bytes: 64 * 1024,
+    start: Duration::from_secs(30),
+    call: Duration::from_secs(30),
+    leave: Duration::from_millis(500),
+    wind_down: Duration::ZERO,
+};
 
 pub struct CuaDesktop {
     executable: PathBuf,
     protected_applications: Vec<String>,
     scope: Option<DesktopScope>,
-    connection: Option<DesktopMcp>,
+    connection: Option<Connection>,
     home: Option<tempfile::TempDir>,
     targets: HashMap<String, WindowIdentity>,
     frames: HashMap<String, (u32, u32, f64, f64)>,
@@ -51,7 +64,7 @@ impl CuaDesktop {
             uncertain: false,
         }
     }
-    fn connection(&mut self, cancel: &CancellationToken) -> Result<&mut DesktopMcp, Failure> {
+    fn connection(&mut self, cancel: &CancellationToken) -> Result<&mut Connection, Failure> {
         if self.connection.is_none() {
             if !cfg!(target_os = "macos") {
                 return Err(Failure::new("the bundled desktop backend currently requires macOS; another backend can implement DesktopDriver"));
@@ -61,8 +74,10 @@ impl CuaDesktop {
                 .prefix("lattice-desktop-")
                 .tempdir()
                 .map_err(|e| Failure::new(e.to_string()))?;
-            let command = launch_command(&executable, home.path());
-            self.connection = Some(DesktopMcp::spawn(command, cancel).map_err(transport_failure)?);
+            let (command, environment) = launch(&executable, home.path());
+            let connection = Connection::open(command, environment, LIMITS, cancel);
+            let connection = connection.map_err(driver_failure)?;
+            self.connection = Some(connection);
             self.home = Some(home);
         }
         self.connection
@@ -76,12 +91,18 @@ impl CuaDesktop {
         action: bool,
         cancel: &CancellationToken,
     ) -> Result<Value, Failure> {
-        let answer = self.connection(cancel)?.call(name, args, cancel);
+        let arguments = args.as_object().cloned().unwrap_or_default();
+        let answer = self.connection(cancel)?.call(name, arguments, cancel);
         let value = match answer {
-            Ok(value) => value,
+            Ok(result) => serde_json::to_value(result).map_err(|e| Failure::new(e.to_string()))?,
             Err(error) => {
-                let mut failure = transport_failure(error);
+                let mut failure = driver_failure(error);
                 failure.may_have_run &= action;
+                if failure.may_have_run {
+                    failure
+                        .message
+                        .push_str("; the action may have happened, so do not repeat it");
+                }
                 self.uncertain |= failure.may_have_run;
                 self.connection.take();
                 self.frames.clear();
@@ -141,24 +162,24 @@ fn require_permissions(state: &Value, input: bool) -> Result<(), Failure> {
     Ok(())
 }
 
-fn transport_failure(error: DesktopTransportError) -> Failure {
+fn driver_failure(error: CallFailure) -> Failure {
     Failure {
-        message: error.message,
+        message: format!("desktop driver: {}", error.message),
         interrupted: error.interrupted,
         may_have_run: error.may_have_run,
     }
 }
-fn launch_command(executable: &Path, home: &Path) -> Command {
+fn launch(executable: &Path, home: &Path) -> (Command, [(&'static str, OsString); 5]) {
     let mut command = Command::new(executable);
-    command
-        .args(["mcp", "--direct"])
-        .env_clear()
-        .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
-        .env("HOME", home)
-        .env("LANG", "en_US.UTF-8")
-        .env("CUA_DRIVER_RS_TELEMETRY_ENABLED", "false")
-        .env("CUA_DRIVER_RS_UPDATE_CHECK", "false");
-    command
+    command.args(["mcp", "--direct"]);
+    let environment = [
+        ("PATH", "/usr/bin:/bin:/usr/sbin:/sbin".into()),
+        ("HOME", home.into()),
+        ("LANG", "en_US.UTF-8".into()),
+        ("CUA_DRIVER_RS_TELEMETRY_ENABLED", "false".into()),
+        ("CUA_DRIVER_RS_UPDATE_CHECK", "false".into()),
+    ];
+    (command, environment)
 }
 fn target_id(identity: &WindowIdentity) -> String {
     let mut hash = Sha256::new();
@@ -414,26 +435,33 @@ fn action_arguments(identity: &WindowIdentity, action: &Action) -> (&'static str
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn losing_a_read_connection_invalidates_its_coordinate_frames() {
-        let cancel = CancellationToken::new();
+    /// A driver that greets and then leaves at the first request.
+    fn connected_to_one_that_leaves() -> CuaDesktop {
         let mut command = Command::new("/usr/bin/python3");
-        command.env_clear().arg("-c").arg(
+        command.arg("-c").arg(
             r#"import sys,json
 for line in sys.stdin:
  r=json.loads(line)
  if 'id' not in r: continue
- ident=r['id'] if r['method']=='initialize' else r['id']+1
- print(json.dumps({'jsonrpc':'2.0','id':ident,'result':{}}),flush=True)
+ if r['method']!='initialize': break
+ greeting={'protocolVersion':'2025-06-18','capabilities':{},'serverInfo':{'name':'fake','version':'1'}}
+ print(json.dumps({'jsonrpc':'2.0','id':r['id'],'result':greeting}),flush=True)
 "#,
         );
         let mut driver = CuaDesktop::from_config(None);
-        driver.connection = Some(DesktopMcp::spawn(command, &cancel).unwrap());
+        let none: [(&str, &str); 0] = [];
+        let connection = Connection::open(command, none, LIMITS, &CancellationToken::new());
+        driver.connection = Some(connection.unwrap());
         driver
             .frames
             .insert("target".into(), (100, 100, 50.0, 50.0));
+        driver
+    }
+    #[test]
+    fn losing_a_read_connection_invalidates_its_coordinate_frames() {
+        let mut driver = connected_to_one_that_leaves();
         let error = driver
-            .call("list_apps", json!({}), false, &cancel)
+            .call("list_apps", json!({}), false, &CancellationToken::new())
             .unwrap_err();
         assert!(!error.may_have_run);
         assert!(!driver.uncertain);
@@ -442,6 +470,23 @@ for line in sys.stdin:
             driver.frames.is_empty(),
             "a new connection must not use an old coordinate frame"
         );
+    }
+    #[test]
+    fn an_action_without_an_answer_stops_further_input() {
+        let mut driver = connected_to_one_that_leaves();
+        let cancel = CancellationToken::new();
+        let error = driver
+            .call("click", json!({"x": 1}), true, &cancel)
+            .unwrap_err();
+        assert!(error.may_have_run);
+        assert!(error.message.contains("do not repeat it"), "{error:?}");
+        let action = Action::Type { text: "x".into() };
+        let refused = driver.act("target", &action, &cancel).unwrap_err();
+        assert!(
+            refused.message.contains("unknown completion"),
+            "{refused:?}"
+        );
+        assert!(!refused.may_have_run);
     }
     #[test]
     fn missing_or_unknown_os_permissions_refuse_before_input() {
@@ -466,15 +511,12 @@ for line in sys.stdin:
     }
     #[test]
     fn backend_launch_is_private_and_has_no_telemetry_or_update_requests() {
-        let command = launch_command(Path::new("/driver"), Path::new("/private/state"));
+        let (command, vars) = launch(Path::new("/driver"), Path::new("/private/state"));
         assert_eq!(command.get_args().collect::<Vec<_>>(), ["mcp", "--direct"]);
-        let vars: HashMap<_, _> = command
-            .get_envs()
-            .map(|(k, v)| (k.to_str().unwrap(), v.and_then(|v| v.to_str())))
-            .collect();
-        assert_eq!(vars["HOME"], Some("/private/state"));
-        assert_eq!(vars["CUA_DRIVER_RS_TELEMETRY_ENABLED"], Some("false"));
-        assert_eq!(vars["CUA_DRIVER_RS_UPDATE_CHECK"], Some("false"));
+        let vars = HashMap::from(vars);
+        assert_eq!(vars["HOME"], "/private/state");
+        assert_eq!(vars["CUA_DRIVER_RS_TELEMETRY_ENABLED"], "false");
+        assert_eq!(vars["CUA_DRIVER_RS_UPDATE_CHECK"], "false");
         assert!(!vars.contains_key("CUA_DRIVER_DANGEROUSLY_BYPASS_APPROVALS"));
     }
     #[test]
