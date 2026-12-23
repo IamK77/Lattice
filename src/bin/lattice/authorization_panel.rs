@@ -10,7 +10,8 @@ use ratatui::{
 
 /// The card may always take this many rows, and half of a larger window.
 const LEAST: usize = 10;
-pub(super) const KEYS: &str = "Up/Down choose · Enter confirm · PgUp/PgDn details · Esc refuse";
+/// Paging is explained where the text is cut.
+pub(super) const KEYS: &[&str] = &["↑↓ choose", "Enter confirm", "Esc refuse"];
 /// The rules above and below the card.
 const BORDERS: usize = 2;
 

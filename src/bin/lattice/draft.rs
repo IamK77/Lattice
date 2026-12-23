@@ -1,7 +1,8 @@
 //! Unsent input owns its editor, image references and completion cursor.
 //! Files are stored by the caller before attachment; sending is also the
 //! caller's responsibility. None of this state belongs to a checkpoint.
-use lattice::{contracts::document::DocRef, Editor};
+use crate::terminal_host::candidates::{slash_matches, Hint};
+use lattice::{contracts::document::DocRef, view::EffortView, Editor};
 use serde_json::{json, Value};
 
 #[cfg(test)]
@@ -12,6 +13,9 @@ pub(super) struct Draft {
     editor: Editor,
     images: Vec<Value>,
     selected: usize,
+    /// What was typed when the list of commands was closed. It stays closed for
+    /// exactly that text.
+    closed_for: Option<String>,
 }
 
 impl Draft {
@@ -20,6 +24,7 @@ impl Draft {
             editor: Editor::new(),
             images: Vec::new(),
             selected: 0,
+            closed_for: None,
         }
     }
     pub fn editor(&self) -> &Editor {
@@ -45,6 +50,26 @@ impl Draft {
     /// The caller has already established that the candidate list is nonempty.
     pub fn next_hint(&mut self, count: usize) {
         self.selected = (self.selected + 1).min(count - 1);
+    }
+
+    /// The commands to offer for what is typed.
+    pub fn hints(&self, skills: &[(String, String)], effort: &EffortView) -> Vec<Hint> {
+        if self.hints_closed() {
+            return Vec::new();
+        }
+        slash_matches(self.editor.text(), skills, effort)
+    }
+    pub fn close_hints(&mut self) {
+        self.closed_for = Some(self.editor.text().to_string());
+    }
+    pub fn hints_closed(&self) -> bool {
+        self.closed_for.as_deref() == Some(self.editor.text())
+    }
+    /// Once something else has been typed, the same text opens the list again.
+    pub fn settle_hints(&mut self) {
+        if !self.hints_closed() {
+            self.closed_for = None;
+        }
     }
 
     pub fn attach(&mut self, stored: DocRef, media: &str, label: &str) -> bool {

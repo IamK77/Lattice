@@ -577,6 +577,10 @@ pub trait View {
     fn unseen(&self) -> &[String] {
         &[]
     }
+    /// The list of commands was closed by hand for what is typed now.
+    fn hints_closed(&self) -> bool {
+        false
+    }
     /// The frontend's ACKNOWLEDGEMENT of the command just typed — "thinking set
     /// to high", "unknown command". It rides beside the input box and goes away
     /// on the next keystroke or the next turn.

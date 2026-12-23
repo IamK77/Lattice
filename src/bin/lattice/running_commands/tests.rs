@@ -309,7 +309,9 @@ fn several_commands_are_chosen_from_by_command_and_not_by_row() {
     assert!(screen.status(60)[0].ends_with("Running 3 commands"));
     assert_eq!(screen.status(60)[1..], rows);
     screen.ctrl_b();
-    assert!(screen.frame(60).has(LIST_KEYS));
+    assert!(screen
+        .frame(60)
+        .has(&LIST_KEYS.join(crate::terminal_host::key_help::JOIN)));
     assert_eq!(screen.status(60)[1], " ▸ one · 8s");
     screen.press(KeyCode::Down, KeyModifiers::NONE);
     screen.press(KeyCode::Down, KeyModifiers::NONE);
@@ -428,7 +430,11 @@ fn the_selected_command_is_on_screen_at_any_height() {
                 let frame = snapshot(&screen.ui, 60, height);
                 let selected = format!(" ▸ job-{name} ");
                 assert!(frame.has(&selected), "{height}: {:#?}", frame.rows);
-                assert!(frame.has(LIST_KEYS), "{height}: {:#?}", frame.rows);
+                assert!(
+                    frame.has(&LIST_KEYS.join(crate::terminal_host::key_help::JOIN)),
+                    "{height}: {:#?}",
+                    frame.rows
+                );
                 assert!(frame.has("❯ "), "{height}: {:#?}", frame.rows);
             }
         }

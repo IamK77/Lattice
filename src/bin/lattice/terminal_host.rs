@@ -95,6 +95,8 @@ mod permission_actions;
 #[path = "permission_actions/entry_tests.rs"]
 mod permission_entry_tests;
 use model_state::ModelState;
+#[path = "key_help.rs"]
+mod key_help;
 #[path = "modal_keys.rs"]
 mod modal_keys;
 #[path = "model_controls.rs"]
@@ -302,6 +304,9 @@ impl View for Ui {
     }
     fn unseen(&self) -> &[String] {
         self.domain.unseen.lines()
+    }
+    fn hints_closed(&self) -> bool {
+        self.draft.hints_closed()
     }
     fn flash(&self) -> Option<&str> {
         self.flash.as_deref()
@@ -1468,6 +1473,7 @@ fn on_key(
     // not in the event loop so a test can drive it; and cleared BEFORE the key
     // is handled, so a command that leaves a receipt still leaves one.
     ui.flash = None;
+    ui.draft.settle_hints();
     if ui.pending_auth().is_some() {
         // Authorization owns the keyboard, including modified edit/submit keys.
         // Details scroll inside the transient panel, not in the transcript.
@@ -1533,7 +1539,8 @@ fn on_key(
         }
         // Ctrl-D quits. Ctrl-C interrupts a running turn wherever the reader is,
         // else clears the input line. Esc drops back to the latest when scrolled
-        // up, else interrupts a turn or a compaction.
+        // up, else closes the list of commands, else interrupts a turn or a
+        // compaction.
         KeyCode::Char('d') if ctrl => return true,
         KeyCode::Char('c') if ctrl => {
             if ui.domain.turns.busy() {
@@ -1554,11 +1561,16 @@ fn on_key(
             // What the bar says it does, in the bar's order. A command may have
             // been running for an hour: nobody loses it by going to the bottom.
             let scrolled = ui.browsing.offset() > 0;
-            let listing = || !slash_matches(&ui.input(), ui.skills(), &ui.effort()).is_empty();
+            let listing = !ui
+                .draft
+                .hints(&ui.domain.skills, ui.domain.model.effort())
+                .is_empty();
             let running = ui.domain.turns.busy() || ui.compacting();
             if scrolled && (hit.more_below || !running) {
                 ui.browsing.pin();
-            } else if running && !listing() {
+            } else if listing {
+                ui.draft.close_hints();
+            } else if running {
                 if let Some(session) = session {
                     session.interrupt();
                 }
@@ -1957,7 +1969,11 @@ where
 {
     let spinner = activity::spinner(view.tick());
     // Candidate commands to suggest under the input (empty unless typing a slash)
-    let hint = slash_matches(&view.input(), view.skills(), &view.effort());
+    let hint = if view.hints_closed() {
+        Vec::new()
+    } else {
+        slash_matches(&view.input(), view.skills(), &view.effort())
+    };
     // The dial replaces the INPUT BOX rather than hovering above it. It is a
     // mode, so leaving the prompt and a spent command on screen beside it
     // would be showing two things where only one is live.
@@ -1998,10 +2014,6 @@ where
     let flash = view
         .flash()
         .filter(|_| hint_h == 0 && (mode_h == 0 || authorization.is_some()));
-    let flash_h: u16 = match flash {
-        Some(text) => (text.split('\n').count() as u16).min(4) + 1,
-        None => 0,
-    };
     let sel = view.hint_sel().min(hint.len().saturating_sub(1));
     // Rendering and cursor navigation use the same wrapped screen rows.
     let input = view.input();
@@ -2036,16 +2048,34 @@ where
     // to choose from, and the blank rows give way to both.
     let tabs_h = u16::from(!view.tabs().is_empty());
     let transcript_h = match view.command_choice() {
-        // What is asked comes before what was said.
-        _ if authorization.is_some() => {
-            let card = tabs_h + input_h + 2 + 1;
-            size.height.saturating_sub(card).min(3)
-        }
         Some(_) => 0,
         None => 3,
     };
-    let taken = tabs_h + transcript_h + queued_h + hint_h + flash_h + input_h + 2 + 1;
-    let room = size.height.saturating_sub(taken);
+    let fixed = tabs_h + queued_h + input_h + 2 + 1;
+    // As many rows as the notice needs, once everything else has its own: the
+    // line above it with its blank rows, and the blank row it starts with.
+    // What is asked comes before the notice, and both before what was said.
+    let (above_it, least) = match authorization {
+        Some(_) => (0, 0),
+        None => (transcript_h + 3, 1),
+    };
+    let flash_rows: Vec<String> = flash
+        .map(|text| {
+            let others = fixed + above_it + 1;
+            let most = size.height.saturating_sub(others).clamp(least, 6);
+            text::rows(text, size.width.saturating_sub(3) as usize, most as usize)
+        })
+        .unwrap_or_default();
+    let flash_h: u16 = match flash_rows.len() {
+        0 => 0,
+        rows => rows as u16 + 1,
+    };
+    let left = size.height.saturating_sub(fixed + hint_h + flash_h);
+    let transcript_h = match authorization {
+        Some(_) => left.min(3),
+        None => transcript_h,
+    };
+    let room = left.saturating_sub(transcript_h);
     let above = u16::from(view.commands().is_empty() || room > 1);
     let mut status = running_commands::lines(view, input_width, (room - above.min(room)) as usize);
     let status_h = status.len().max(1) as u16;
@@ -2295,13 +2325,11 @@ where
         // The receipt sits on the BOTTOM row of its region; the row above it
         // stays blank, setting it off from whatever the transcript ended with.
         // Dim, because it is the frontend talking, not the conversation.
-        if let Some(text) = flash {
+        if flash_h > 0 {
             let mut at = areas[4];
-            let room = (at.width as usize).saturating_sub(2);
-            let rows: Vec<Line> = text
-                .split('\n')
-                .map(|l| format!("  {}", clip(l, room)))
-                .map(|l| Line::from(Span::styled(l, Style::default().fg(DIM))))
+            let rows: Vec<Line> = flash_rows
+                .iter()
+                .map(|row| Line::from(Span::styled(format!("  {row}"), Style::default().fg(DIM))))
                 .collect();
             at.y += 1;
             at.height = at.height.saturating_sub(1);
@@ -2367,88 +2395,30 @@ where
         // a report on things you cannot touch until you take it — and the way
         // out is written in these keys and nowhere else, which is also why this
         // half of the bar is not configurable.
-        let (keys, mode): (Vec<Span>, bool) = if authorization.is_some() {
-            (vec![Span::styled(authorization_panel::KEYS, dimmed)], true)
+        let scrolled = "⌃ scrolled up";
+        let (keys, mode): (&[&str], bool) = if authorization.is_some() {
+            (authorization_panel::KEYS, true)
         } else if view.command_choice().is_some() {
-            (
-                vec![Span::styled(running_commands::LIST_KEYS, dimmed)],
-                true,
-            )
-        } else if view.panel() == Some(AT_COMPONENTS) {
-            (
-                vec![Span::styled(
-                    "↑↓ choose · Enter wiring · u remove · ← → tabs · Esc close",
-                    dimmed,
-                )],
-                true,
-            )
-        } else if view.panel() == Some(panels::AT_GRANTS) {
-            (
-                vec![Span::styled(
-                    if view
-                        .grant_panel()
-                        .is_some_and(|panel| panel.confirming.is_some())
-                    {
-                        "Enter confirm revoke · PgUp/PgDn details · Esc cancel"
-                    } else {
-                        "Up/Down select · d revoke · r refresh · PgUp/PgDn scroll · Esc close"
-                    },
-                    dimmed,
-                )],
-                true,
-            )
+            (running_commands::LIST_KEYS, true)
         } else if view.panel().is_some() {
-            (
-                vec![Span::styled(
-                    if view.panel() == Some(panels::AT_EXPERTS) {
-                        "Experts · PgUp/PgDn scroll"
-                    } else {
-                        "↑↓ PgUp/PgDn scroll · ← → tabs · Esc close"
-                    },
-                    dimmed,
-                )],
-                true,
-            )
+            (key_help::panel(view), true)
         } else if view.scroll() > 0 && more_below {
-            (
-                vec![
-                    Span::styled("⌃ scrolled up", Style::default().fg(ACCENT)),
-                    Span::styled(" · wheel/PgUp/PgDn · Esc to bottom", dimmed),
-                ],
-                true,
-            )
+            (&[scrolled, "wheel/PgUp/PgDn", "Esc to bottom"], true)
         } else if dial.is_some() {
-            (
-                vec![Span::styled("← → choose · Enter set · Esc cancel", dimmed)],
-                true,
-            )
+            (&["← → choose", "Enter set", "Esc cancel"], true)
         } else if picker.is_some() {
-            (
-                vec![Span::styled(
-                    "← → choose · Enter switch · Esc cancel",
-                    dimmed,
-                )],
-                true,
-            )
+            (&["← → choose", "Enter switch", "Esc cancel"], true)
         } else if hint_h > 0 {
-            (
-                vec![Span::styled(
-                    "↑↓ select · Tab fill · Enter run · Esc cancel",
-                    dimmed,
-                )],
-                true,
-            )
+            (&["↑↓ select", "Tab fill", "Enter run", "Esc cancel"], true)
         } else if view.busy() || view.compacting() {
-            (vec![Span::styled("Esc interrupt", dimmed)], false)
+            (&["Esc interrupt"], false)
         } else if !view.input().is_empty() {
-            (
-                vec![Span::styled("Ctrl-C clear · ⌥⏎ newline", dimmed)],
-                false,
-            )
+            (&["Ctrl-C clear", "⌥⏎ newline"], false)
         } else {
-            (vec![Span::styled("Ctrl-D quit", dimmed)], false)
+            (&["Ctrl-D quit"], false)
         };
 
+        const PAD: usize = 2; // one column of margin at each end
         let mut bar = areas[6];
         if view.interface_permission() && bar.width >= 10 {
             let padding = u16::from(bar.width > 10);
@@ -2460,14 +2430,25 @@ where
             );
             bar.width -= 10 + padding;
         }
-        let keys_w: usize = keys.iter().map(|s| wrap::str_cols(&s.content)).sum();
+        let mut key_spans: Vec<Span> = Vec::new();
+        for key in key_help::fit(keys, (bar.width as usize).saturating_sub(PAD)) {
+            if !key_spans.is_empty() {
+                key_spans.push(Span::styled(key_help::JOIN, dimmed));
+            }
+            let style = if key == scrolled {
+                Style::default().fg(ACCENT)
+            } else {
+                dimmed
+            };
+            key_spans.push(Span::styled(key, style));
+        }
+        let keys_w: usize = key_spans.iter().map(|s| wrap::str_cols(&s.content)).sum();
         let mut state = if mode { Vec::new() } else { status_state(view) };
         // Too narrow: shed readouts from the far end, one at a time, and never
         // a key. The keys are the half that tells you what to press, so the
         // half that goes is the half that only tells you where you are. Before
         // this the whole row was simply cut at the terminal's edge, mid-word
         // and without an ellipsis — and it was the keys that lost their tail.
-        const PAD: usize = 2; // one column of margin at each end
         let width = |state: &[status::Segment]| -> usize {
             let text: usize = state.iter().map(|s| wrap::str_cols(&s.text)).sum();
             let joins = state.len().saturating_sub(1) * 3; // " · "
@@ -2486,7 +2467,7 @@ where
         // the keys on the right they used to slide across the row as the mode
         // opened and closed. Now they never move at all.
         let mut spans: Vec<Span> = vec![Span::raw("  ")];
-        spans.extend(keys);
+        spans.extend(key_spans);
 
         let state_w: usize = state.iter().map(|s| wrap::str_cols(&s.text)).sum::<usize>()
             + state.len().saturating_sub(1) * 3;
@@ -2637,6 +2618,9 @@ mod compact_tests;
 #[cfg(test)]
 #[path = "interruption_tests.rs"]
 mod interruption_tests;
+#[cfg(test)]
+#[path = "narrow_tests.rs"]
+mod narrow_tests;
 
 #[cfg(test)]
 #[path = "terminal_host/tests.rs"]

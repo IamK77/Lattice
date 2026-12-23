@@ -21,7 +21,7 @@ use ratatui::text::{Line, Span};
 #[path = "running_commands/tests.rs"]
 mod tests;
 
-pub(super) const LIST_KEYS: &str = "↑↓ choose · Enter move · Esc cancel";
+pub(super) const LIST_KEYS: &[&str] = &["↑↓ choose", "Enter move", "Esc cancel"];
 
 /// Rows for commands when there are several, and while choosing among them. The
 /// second is as many as the shell runs at once.

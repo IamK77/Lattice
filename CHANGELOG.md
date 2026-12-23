@@ -14,6 +14,7 @@ release. Published artifacts and their publication dates are recorded in
 - The row at the top of the terminal lists the open conversations, the current one in bold, and is there only when there is more than one. When they do not all fit, it keeps the current one and says how many wait for an answer. `/btw`, `/tab` and `/back` work as before.
 - The panels of the terminal use plainer words: `Nothing running`, `not set`, `model id`, `source`. Work without a short number is named by what it is instead of by an internal key.
 - The card that asks for permission starts with the question, for example `Run this command?`, and with the whole command; the choices come after it. It takes up to half of the window instead of ten rows, and pages when that is not enough. `Allow for this conversation` says next to it what it would allow, such as `git push origin …, with any further arguments`. A component that the model wrote shows its code. Characters that a terminal acts on or does not show are written out. What the choices do has not changed.
+- The bottom line of the terminal explains the keys of the model, component, expert and permission panels, which no longer repeat them. A model without a key says `no key` in its row instead of being marked with a symbol.
 
 ### Changed in the Rust API
 
@@ -22,6 +23,7 @@ release. Published artifacts and their publication dates are recorded in
 - `view::activity::Outcome` has a new variant, `Failed`.
 - `View::tabs` returns a list of `view::Tab` instead of a finished line of text.
 - `view::authorization_request` returns the parts of a permission request, and `view::AuthorizationPrompt` holds them in `asks` instead of a text in `description`. `view::authorization_description` still returns one text, in new words.
+- `View` has a new method with a default, `hints_closed`.
 
 ### Fixed
 
@@ -31,6 +33,8 @@ release. Published artifacts and their publication dates are recorded in
 - On a terminal with a light background, the text can be read. Before, it was nearly white on white. At startup Lattice asks the terminal for its background color, and on a light one it draws its own dark background. A dark terminal, or one that does not answer, looks as before.
 - A turn in which the model service answered with an error, for example because of an invalid key, ends with `Failed` in red. Before, it ended with `Done`.
 - In the model and component panels, a long name no longer runs into the next column.
+- In a narrow terminal, a notice goes on in the next row instead of losing its end, and the bottom line names fewer keys instead of cutting one in half; `Enter` and `Esc` stay. Text that is still cut ends with `…`. The table in the context panel fits 60 columns.
+- `Esc` closes the list of commands and keeps what you typed. Before, the bottom line offered it and nothing happened.
 
 ## [0.3.0]
 

@@ -661,7 +661,7 @@ fn files_under(home: &std::path::Path) -> view::UserFiles {
     }
 }
 
-fn ui(entries: Vec<Entry>, busy: bool) -> Ui {
+pub(super) fn ui(entries: Vec<Entry>, busy: bool) -> Ui {
     let mut domain = domain_state::Live {
         title: "test".to_string(),
         ..Default::default()
@@ -1245,7 +1245,7 @@ fn the_model_panel_shows_what_the_choice_turns_on() {
     assert!(
         listed
             .lines()
-            .any(|l| l.contains("keyless") && l.contains('!')),
+            .any(|l| l.contains("keyless") && l.contains("no key")),
         "the one with no key is flagged: {listed}"
     );
 

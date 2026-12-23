@@ -156,8 +156,13 @@ fn model_markers_prioritize_selection_without_hiding_current_or_missing_keys() {
         ..Default::default()
     };
     let rows = models::rows(&view, 120, "unused");
-    for key in ["• current", "▸ selected", "! missing"] {
-        assert!(rows.iter().any(|(k, _)| k == key), "{rows:?}");
+    for (key, state) in [
+        ("  current", "  current  model"),
+        ("▸ selected", "  no key   model"),
+        ("  missing", "  no key   model"),
+    ] {
+        let row = rows.iter().find(|(k, _)| k == key).unwrap();
+        assert!(row.1.starts_with(state), "{rows:?}");
     }
     let text = format!("{rows:?}");
     assert!(text.contains("200,000 tokens") && text.contains("not set (TEST_KEY_NAME)"));
