@@ -82,7 +82,7 @@ fn config_uses_effective_model_but_current_file_sources() {
     assert!(value("model").ends_with("preferences.json"));
     assert_eq!(
         value("api key"),
-        format!("{:<28}models.json", "MISSING (TEST_KEY_NAME)")
+        format!("{:<28}models.json", "not set (TEST_KEY_NAME)")
     );
     assert!(value("prompt sections").ends_with("shipped, none overridden"));
     assert!(value("trust grants").starts_with("1,234"));
@@ -160,7 +160,7 @@ fn model_markers_prioritize_selection_without_hiding_current_or_missing_keys() {
         assert!(rows.iter().any(|(k, _)| k == key), "{rows:?}");
     }
     let text = format!("{rows:?}");
-    assert!(text.contains("200,000 tokens") && text.contains("NOT SET"));
+    assert!(text.contains("200,000 tokens") && text.contains("not set (TEST_KEY_NAME)"));
     assert!(text.contains("delete selected from the catalog?"));
     assert!(!text.contains("s switch"));
     assert_eq!(
@@ -205,9 +205,9 @@ fn component_selection_and_removability_are_distinct_and_wiring_is_explicit() {
 
 #[test]
 fn background_groups_keep_running_work_separate_from_armed_arrangements() {
-    let item = |key: &str, standing: bool, ledger: Option<String>, tokens| Live {
-        kind: "test",
-        key: key.into(),
+    let item = |kind: &'static str, standing: bool, ledger: Option<String>, tokens| Live {
+        kind,
+        key: format!("tab:1:{kind}:c7"),
         reference: None,
         label: "label".into(),
         standing,
@@ -229,13 +229,47 @@ fn background_groups_keep_running_work_separate_from_armed_arrangements() {
     let rows = background::rows(&view, 120);
     assert_eq!(
         rows.iter().map(|(key, _)| key.as_str()).collect::<Vec<_>>(),
-        vec!["", "expert", "command", "", "", "timer"]
+        vec!["", "Expert", "Command", "", "", "Timer"]
     );
     assert_eq!(rows[0].1, "running");
     assert_eq!(rows[1].1, "label · 2 tools · 1.2M tokens");
     assert_eq!(rows[2].1, "label");
-    assert_eq!(rows[4].1, "armed");
+    assert_eq!(rows[4].1, "waiting");
     assert_eq!(rows[5].1, "label · fired 3");
+    let nothing = background::rows(&Fixture::default(), 120);
+    assert_eq!(nothing, [(String::new(), "Nothing running".to_string())]);
+}
+
+#[test]
+fn a_key_kept_in_the_catalog_leaves_no_empty_parentheses() {
+    for (present, expected) in [(true, "set"), (false, "not set")] {
+        let mut kept = row("kept", present);
+        kept.key_env = String::new();
+        assert_eq!(key_state(&kept), expected);
+        kept.key_env = "NAME".into();
+        assert_eq!(key_state(&kept), format!("{expected} (NAME)"));
+    }
+}
+
+#[test]
+fn a_cell_as_wide_as_its_column_keeps_a_gap_to_the_next() {
+    for name in [
+        "example-small-instruct-q4",
+        "example-small-instru",
+        "example-small-instruct",
+        "一个名字特别长的模型名字",
+    ] {
+        let row = table_row(&[(name, 22), ("openai", 12), ("https://host", 0)], 60);
+        let second = row.find("openai").unwrap();
+        assert!(row[..second].ends_with("  "), "{row}");
+        let column = unicode_width::UnicodeWidthStr::width(&row[..second]);
+        assert_eq!(column, 22, "{row}");
+        assert_eq!(
+            row.contains('…'),
+            lattice::wrap::str_cols(name) > 20,
+            "{row}"
+        );
+    }
 }
 
 #[test]

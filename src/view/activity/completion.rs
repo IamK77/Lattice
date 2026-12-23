@@ -11,6 +11,8 @@ pub enum Outcome {
     TimedOut,
     /// The context could not be compacted, so the model was not asked
     Stopped,
+    /// The model call came back with an error
+    Failed,
 }
 
 impl Outcome {
@@ -20,6 +22,7 @@ impl Outcome {
             Self::Interrupted => "Interrupted",
             Self::TimedOut => "Timed out",
             Self::Stopped => "Stopped",
+            Self::Failed => "Failed",
         }
     }
 }
@@ -108,6 +111,8 @@ impl Completion {
                 } else {
                     Outcome::Interrupted
                 }
+            } else if event.payload["status"] == "error" {
+                Outcome::Failed
             } else {
                 Outcome::Done
             };

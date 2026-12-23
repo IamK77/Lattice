@@ -17,19 +17,11 @@ pub(crate) fn rows(view: &dyn View, sources: &ConfigSources) -> Vec<(String, Str
     };
     if let Some(now) = view.models().current() {
         say("model", now.id.clone(), from_prefs("model"));
-        say("talks", now.model.clone(), "models.json");
+        say("model id", now.model.clone(), "models.json");
         say("dialect", now.dialect.clone(), "models.json");
         say("endpoint", now.endpoint.clone(), "models.json");
         // Only the variable name and presence, never the secret value.
-        say(
-            "api key",
-            format!(
-                "{} ({})",
-                if now.key_present { "set" } else { "MISSING" },
-                now.key_env
-            ),
-            "models.json",
-        );
+        say("api key", super::key_state(now), "models.json");
         match now.window {
             Some(w) => say("context window", thousands(w), "profile"),
             None => say("context window", "not declared".to_string(), "—"),
@@ -71,12 +63,6 @@ pub(crate) fn rows(view: &dyn View, sources: &ConfigSources) -> Vec<(String, Str
         format!("{} kept", sources.ledgers),
         "~/.lattice/ledgers",
     );
-    rows.insert(
-        0,
-        (
-            String::new(),
-            format!("  {:<28}{}", "in force", "who said so"),
-        ),
-    );
+    rows.insert(0, (String::new(), format!("  {:<28}{}", "value", "source")));
     rows
 }

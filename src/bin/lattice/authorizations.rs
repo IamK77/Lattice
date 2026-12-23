@@ -150,6 +150,7 @@ impl Authorizations {
             .find(|q| !q.answered_locally)
             .map(|q| q.request.as_str())
     }
+    #[cfg(test)]
     pub fn answerable_count(&self) -> usize {
         self.questions
             .iter()

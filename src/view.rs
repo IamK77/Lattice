@@ -407,13 +407,44 @@ pub fn error_text(message: &str) -> String {
     out
 }
 
+/// One open conversation, as the row above the transcript names it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Tab {
+    pub name: String,
+    pub state: TabState,
+    pub current: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TabState {
+    Idle,
+    Approval,
+    Working,
+    Waiting,
+    Background,
+    Opening,
+}
+
+impl TabState {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Idle => "",
+            Self::Approval => "!approval",
+            Self::Working => "working",
+            Self::Waiting => "waiting",
+            Self::Background => "background",
+            Self::Opening => "opening",
+        }
+    }
+}
+
 /// An app, a ledger replay, or a per-stream selector can feed the same draw.
 pub trait View {
     /// The title bar text (model, endpoint, …)
     fn title(&self) -> &str;
-    /// Conversation seats and their live state; empty outside a multi-seat UI.
-    fn tabs(&self) -> &str {
-        ""
+    /// The open conversations; empty while there is only one.
+    fn tabs(&self) -> &[Tab] {
+        &[]
     }
     /// Where the tools are working — the confined workspace, or the directory
     /// the run started in. Empty means there is nothing to say about it, which

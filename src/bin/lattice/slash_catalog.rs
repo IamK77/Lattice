@@ -41,7 +41,7 @@ pub(super) const SLASH: &[Slash] = &[
     },
     Slash {
         name: "/background",
-        summary: "what is running or armed away from this conversation",
+        summary: "what is running or waiting away from this conversation",
     },
     Slash {
         name: "/usage",
@@ -49,7 +49,7 @@ pub(super) const SLASH: &[Slash] = &[
     },
     Slash {
         name: "/config",
-        summary: "what is in force, and which file said so",
+        summary: "what is set, and which file says so",
     },
     Slash {
         name: "/components",

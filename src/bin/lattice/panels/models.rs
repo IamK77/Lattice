@@ -100,19 +100,12 @@ pub(crate) fn rows(view: &dyn View, width: usize, catalog_path: &str) -> Vec<(St
             rows.push(say(
                 "thinking",
                 if row.rungs.is_empty() {
-                    "no rungs declared".to_string()
+                    "no levels to choose".to_string()
                 } else {
                     row.rungs.join(" · ")
                 },
             ));
-            rows.push(say(
-                "api key",
-                format!(
-                    "{} ({})",
-                    if row.key_present { "set" } else { "NOT SET" },
-                    row.key_env
-                ),
-            ));
+            rows.push(say("api key", super::key_state(row)));
         }
     }
     rows.push((String::new(), String::new()));

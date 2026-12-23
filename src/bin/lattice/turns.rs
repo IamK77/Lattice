@@ -51,8 +51,10 @@ impl Turns {
     pub fn lands_live_text(&self, event: &EventEnvelope) -> bool {
         self.history.completion.lands_live_text(event)
     }
+    /// It ended without an answer or an error of its own to show.
     pub fn interrupted(&self) -> bool {
-        self.history.completion.outcome != completion::Outcome::Done
+        use completion::Outcome::{Done, Failed};
+        !matches!(self.history.completion.outcome, Done | Failed)
     }
     pub fn restore(&mut self, history: History, settled_tick: usize) {
         self.busy = history.busy;

@@ -248,7 +248,7 @@ struct Ui {
     /// Frontend-local browser launcher results, never model input.
     links: link_actions::LinkOpener,
     navigation: Option<tabs::Navigation>,
-    tab_line: String,
+    tabs: Vec<view::Tab>,
     replayed_through: u64,
     input_latency: lattice::input_latency::Tracker,
     initial_origin: Option<lattice::contracts::event::StreamRef>,
@@ -288,8 +288,8 @@ impl View for Ui {
     fn title(&self) -> &str {
         &self.domain.title
     }
-    fn tabs(&self) -> &str {
-        &self.tab_line
+    fn tabs(&self) -> &[view::Tab] {
+        &self.tabs
     }
     fn workspace(&self) -> &str {
         &self.workspace
@@ -495,7 +495,7 @@ impl Ui {
             transcript_cache: Default::default(),
             interface_permission: false,
             navigation: None,
-            tab_line: String::new(),
+            tabs: Vec::new(),
             replayed_through: 0,
             input_latency: Default::default(),
             initial_origin: None,
@@ -2063,10 +2063,8 @@ where
         let mut screen = frame.area();
         if !view.tabs().is_empty() && screen.height > 0 {
             let header = ratatui::layout::Rect::new(screen.x, screen.y, screen.width, 1);
-            frame.render_widget(
-                Paragraph::new(view.tabs()).style(Style::default().fg(ACCENT)),
-                header,
-            );
+            let line = tabs::line::line(view.tabs(), header.width as usize);
+            frame.render_widget(Paragraph::new(line), header);
             screen.y += 1;
             screen.height -= 1;
         }

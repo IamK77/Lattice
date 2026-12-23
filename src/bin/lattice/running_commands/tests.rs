@@ -409,7 +409,13 @@ fn a_key_meant_for_a_list_that_just_closed_goes_nowhere() {
 #[test]
 fn the_selected_command_is_on_screen_at_any_height() {
     let mut screen = Screen::new();
-    screen.ui.tab_line = "[1:main working]".into();
+    screen.ui.tabs = [("1:main", true), ("2:btw 1", false)]
+        .map(|(name, current)| lattice::view::Tab {
+            name: name.into(),
+            state: lattice::view::TabState::Working,
+            current,
+        })
+        .into();
     for name in 1..=8 {
         screen.run(&format!("job-{name}"));
     }

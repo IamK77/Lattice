@@ -681,7 +681,7 @@ fn ui(entries: Vec<Entry>, busy: bool) -> Ui {
         transcript_cache: Default::default(),
         interface_permission: false,
         navigation: None,
-        tab_line: String::new(),
+        tabs: Vec::new(),
         replayed_through: 0,
         input_latency: Default::default(),
         initial_origin: None,

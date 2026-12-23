@@ -2,6 +2,7 @@
 //! Session and Ui. Switching seats never interrupts a kernel or shares input.
 use super::*;
 use lattice::contracts::event::StreamRef;
+use lattice::view::{Tab, TabState};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 #[path = "tabs/settings.rs"]
@@ -9,6 +10,8 @@ mod settings;
 use settings::Settings;
 #[path = "tabs/launch.rs"]
 mod launch;
+#[path = "tabs/line.rs"]
+pub(super) mod line;
 pub(crate) use launch::Shutdown;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -197,56 +200,54 @@ impl<'a> Tabs<'a> {
     }
 
     fn refresh_label(&self, active: &mut Ui) -> bool {
-        let mut labels = Vec::new();
+        let mut tabs = Vec::new();
         let mut background = Vec::new();
-        let mut approvals = 0;
+        // The panel shows the work of all conversations; with one, whose it is
+        // goes without saying.
+        let several = self.seats.len() > 1;
         for (index, seat) in self.seats.iter().enumerate() {
             let ui = if index == self.active {
                 &*active
             } else {
                 seat.ui.as_ref().expect("inactive seat")
             };
-            approvals += ui.domain.authorizations.answerable_count();
             background.extend(ui.domain.background.rows().iter().cloned().map(|mut live| {
-                live.label = format!("tab {} · {}", index + 1, live.label);
+                if several {
+                    live.label = format!("tab {} · {}", index + 1, live.label);
+                }
                 // A display namespace, not an event or a cancellation target.
                 live.key = format!("tab:{}:{}", index + 1, live.key);
                 live
             }));
-            let name = if index == 0 {
-                "main".to_string()
-            } else {
-                format!("btw {index}")
-            };
             let state = if ui.domain.authorizations.next().is_some() {
-                " !approval"
+                TabState::Approval
             } else if ui.domain.turns.busy() {
-                " working"
+                TabState::Working
             } else if ui.domain.turns.waiting() {
-                " waiting"
+                TabState::Waiting
             } else if !ui.domain.background.rows().is_empty() {
-                " background"
+                TabState::Background
             } else {
-                ""
+                TabState::Idle
             };
-            let label = format!("{}:{name}{state}", index + 1);
-            labels.push(if index == self.active {
-                format!("[{label}]")
-            } else {
-                label
+            tabs.push(Tab {
+                name: tab_name(index),
+                state,
+                current: index == self.active,
             });
         }
-        let mut label = conversation_label(labels, self.active, approvals);
         if self.pending.is_some() || !self.restore_queue.is_empty() {
-            label = format!("opening · {label}");
+            tabs.push(Tab {
+                name: tab_name(tabs.len()),
+                state: TabState::Opening,
+                current: false,
+            });
         }
-        if let Some(parent) = self.seats[self.active].parent {
-            label.push_str(&format!("  | observing tab {} · /back", parent + 1));
+        if tabs.len() == 1 {
+            tabs.clear();
         }
-        label.push_str("  | /btw · /tab N");
-        let changed =
-            active.tab_line != label || active.background_view.as_ref() != Some(&background);
-        active.tab_line = label;
+        let changed = active.tabs != tabs || active.background_view.as_ref() != Some(&background);
+        active.tabs = tabs;
         active.background_view = Some(background);
         changed
     }
@@ -497,21 +498,12 @@ pub(super) fn archive_index(ledger: &Path) -> std::io::Result<Option<PathBuf>> {
     Ok(Some(path))
 }
 
-/// Identity and global approvals precede the potentially clipped list.
-fn conversation_label(mut labels: Vec<String>, active: usize, approvals: usize) -> String {
-    let total = labels.len();
-    let current = labels.remove(active);
-    let attention = if approvals == 0 {
-        String::new()
-    } else {
-        format!("!{approvals} approval · ")
-    };
-    format!(
-        "#{}/{total} {attention}{current} · {} other tabs | {}",
-        active + 1,
-        total - 1,
-        labels.join("  ")
-    )
+/// The number is what `/tab` takes.
+fn tab_name(index: usize) -> String {
+    match index {
+        0 => "1:main".to_string(),
+        _ => format!("{}:btw {index}", index + 1),
+    }
 }
 
 fn safe_filename(file: &str) -> bool {
@@ -523,6 +515,10 @@ fn safe_filename(file: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn header(ui: &Ui) -> String {
+        line::line(&ui.tabs, 100).to_string()
+    }
 
     pub(super) fn config() -> PresetConfig {
         PresetConfig {
@@ -708,7 +704,7 @@ mod tests {
         .unwrap();
         entered_rx.recv_timeout(Duration::from_secs(10)).unwrap();
         tabs.drain(&mut ui).unwrap();
-        assert!(ui.tab_line.contains("opening"));
+        assert_eq!(header(&ui), "1:main  2:btw 1 opening");
         assert_eq!(tabs.seats.len(), 1);
         assert!(!tabs.directory.join("tabs.json").exists());
         ui.draft.edit().insert_str("still editable");
@@ -861,7 +857,7 @@ mod tests {
             Some("answered-parent-approval")
         );
         tabs.refresh_label(&mut ui);
-        assert!(ui.tab_line.contains("!1 approval"));
+        assert_eq!(header(&ui), "", "one conversation needs no name");
         assert!(tabs.navigate(&mut ui, Navigation::Open("side question".into())));
         finish(tabs.session(), &mut ui);
         assert_eq!(tabs.active, 1);
@@ -924,8 +920,8 @@ mod tests {
         assert_eq!(ui.draft.selected(), 2);
         assert_eq!(ui.browsing.offset(), 4);
         assert_eq!(ui.domain.model.effort().now.as_deref(), Some("low"));
-        assert!(ui.tab_line.contains("1:main !approval"));
-        assert!(ui.tab_line.contains("[2:btw 1]"));
+        assert_eq!(header(&ui), "1:main !approval  2:btw 1");
+        assert!(ui.tabs[1].current);
         let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
         draw(&mut terminal, &ui).unwrap();
         let text: String = terminal
@@ -935,7 +931,7 @@ mod tests {
             .iter()
             .map(|cell| cell.symbol())
             .collect();
-        assert!(text.contains("[2:btw 1]"), "the selector is rendered");
+        assert!(text.starts_with("1:main !approval  2:btw 1 "), "{text}");
         assert!(!tabs.navigate(&mut ui, Navigation::Select(99)));
         assert_eq!(tabs.active, 1);
         assert!(tabs.navigate(&mut ui, Navigation::Parent));
@@ -1151,7 +1147,7 @@ mod tests {
         ]}));
         let mut tabs = Tabs::new(&main, side_cfg, &ledger, &mut ui, false);
         assert!(tabs.navigate(&mut ui, Navigation::Open("independent question".into())));
-        assert!(ui.tab_line.contains("1:main working"), "{}", ui.tab_line);
+        assert!(header(&ui).starts_with("1:main working  2:btw 1"));
         assert!(ui.commands().is_empty(), "it is the parent that waits");
         finish(tabs.session(), &mut ui);
         assert!(crate::terminal_host::cards::tests::materialize(&ui)
@@ -1212,9 +1208,18 @@ mod tests {
     #[test]
     fn a_narrow_header_keeps_the_active_number_and_global_approval_count() {
         let mut ui = ui_for(&config());
-        ui.tab_line = conversation_label((1..=12).map(|i| format!("[{i}:side]")).collect(), 11, 3);
+        ui.tabs = (0..12)
+            .map(|index| Tab {
+                name: tab_name(index),
+                state: match index {
+                    0..3 => TabState::Approval,
+                    _ => TabState::Working,
+                },
+                current: index == 11,
+            })
+            .collect();
         let frame = snapshot(&ui, 24, 12);
-        assert!(frame.rows[0].contains("#12/12"), "{}", frame.rows[0]);
+        assert!(frame.rows[0].contains("12:btw 11"), "{}", frame.rows[0]);
         assert!(frame.rows[0].contains("!3 approval"), "{}", frame.rows[0]);
     }
 
