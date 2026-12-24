@@ -94,6 +94,14 @@ impl Person {
         self.read += self.seen[self.read..].find(text).unwrap() + text.len();
     }
 
+    /// All that has come so far
+    pub fn looks(&mut self) -> &str {
+        while let Ok(bytes) = self.output.try_recv() {
+            self.seen += &String::from_utf8_lossy(&bytes);
+        }
+        &self.seen
+    }
+
     #[track_caller]
     pub fn answer(&mut self, question: &str, answer: &str) {
         self.sees(question);

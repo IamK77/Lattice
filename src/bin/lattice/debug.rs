@@ -131,6 +131,8 @@ pub(crate) fn run_debug_tui(args: Vec<String>) -> std::io::Result<()> {
         vision,
     }
     .install(&past);
+    // The requests of the conversation so far are long gone.
+    ui.domain.authorizations.settle();
     let mut tabs = tabs::Tabs::interactive(&session, tab_config, &main_ledger, &mut ui, false);
     let mut term = Terminal::new(ratatui::backend::TestBackend::new(width, height))
         .unwrap_or_else(|never| match never {});
@@ -172,6 +174,8 @@ pub(crate) fn run_debug_tui(args: Vec<String>) -> std::io::Result<()> {
             "wait" => {
                 tabs.wait_startups(&mut ui).map_err(std::io::Error::other)?;
                 settle(&mut ui, tabs.session())?;
+                // Whoever waits has seen the card.
+                ui.domain.authorizations.settle();
             }
             "resize" => {
                 if let Some((w, h)) = rest.trim().split_once('x') {

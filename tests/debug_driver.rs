@@ -133,6 +133,39 @@ fn scripted_actions_use_real_modal_edit_submit_and_reopen_paths() {
         .contains("UNIQUE-OFFLINE-REPLY"));
 }
 
+/// `wait` is the time somebody takes to read a permission request.
+#[test]
+fn a_request_is_answered_after_a_wait_and_a_message_sent_after_it() {
+    let fixture = Fixture::new();
+    let ran = fixture.path("ran");
+    let command = format!("touch {}", ran.display());
+    let call = json!({"id":"run","tool":"Run","arguments":{"command":command}});
+    let brain = fixture.path("brain.json");
+    let steps =
+        json!({"script":[{"status":"ok","toolCalls":[call]},{"status":"ok","text":"DONE"}]});
+    std::fs::write(&brain, steps.to_string()).unwrap();
+    let choose = "key up\nkey up\nkey enter\nwait\n";
+    fixture.success(
+        &["debug-tui", "--json", "--brain", brain.to_str().unwrap()],
+        &format!("type go\nkey enter\nwait\n{choose}"),
+    );
+    assert!(ran.exists());
+    let brain = fixture.path("next.json");
+    let steps = json!({"script":[{"status":"ok","text":"ANSWERED"}]});
+    std::fs::write(&brain, steps.to_string()).unwrap();
+    let next = fixture.success(
+        &[
+            "debug-tui",
+            "--continue",
+            "--json",
+            "--brain",
+            brain.to_str().unwrap(),
+        ],
+        "type hello\nkey enter\nwait\nframe\n",
+    );
+    assert!(rows(&frames(&next)[0]).contains("ANSWERED"));
+}
+
 #[test]
 fn image_override_and_html_precedence_remain_debug_only() {
     let fixture = Fixture::new();
