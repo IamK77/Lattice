@@ -2,7 +2,7 @@
 
 [Documentation](../README.md) · [中文](mcp-servers.zh-CN.md) · [Getting started](getting-started.md) · [Scripts and CI](scripts-and-ci.md) · [Troubleshooting](troubleshooting.md)
 
-The [Model Context Protocol](https://modelcontextprotocol.io) (MCP) lets programs offer tools to an assistant: a database, an issue tracker, a search service. Lattice can use the tools of servers that run on your machine, and of servers that are reached over HTTP.
+The [Model Context Protocol](https://modelcontextprotocol.io) (MCP) lets programs offer tools to an assistant: a database, an issue tracker, a search service. Lattice can use the tools of servers that run on your machine, and of servers that are reached over HTTP. This needs v0.4.0 or newer; see [Installation](installation.md).
 
 ## Before you connect one
 

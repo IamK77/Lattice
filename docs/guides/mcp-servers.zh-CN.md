@@ -2,7 +2,7 @@
 
 [文档导航](../README.zh-CN.md) · [English](mcp-servers.md) · [开始使用](getting-started.zh-CN.md) · [脚本和 CI](scripts-and-ci.zh-CN.md) · [故障排查](troubleshooting.zh-CN.md)
 
-[Model Context Protocol](https://modelcontextprotocol.io)（MCP）让程序向助手提供工具，例如数据库、工单系统、搜索服务。Lattice 可以使用在你电脑上运行的 MCP 服务，也可以使用通过 HTTP 访问的服务。
+[Model Context Protocol](https://modelcontextprotocol.io)（MCP）让程序向助手提供工具，例如数据库、工单系统、搜索服务。Lattice 可以使用在你电脑上运行的 MCP 服务，也可以使用通过 HTTP 访问的服务。需要 v0.4.0 或更新的版本，见[安装](installation.zh-CN.md)。
 
 ## 连接之前
 

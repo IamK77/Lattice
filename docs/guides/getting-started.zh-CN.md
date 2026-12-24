@@ -69,7 +69,7 @@ cd /path/to/your/project
 
 读完回答，再挑一个小任务，例如补一条测试或解释一处报错。让 Lattice 完成后展示修改和测试结果，方便你检查。
 
-任务可能要跑几分钟，这期间可以去做别的事。一轮结束，或者 Lattice 需要你回答时，如果你不在用它的窗口，它会提醒你：iTerm2、Ghostty、WezTerm、kitty 发系统通知，其他终端和 tmux 里响铃。`/notify off` 关闭提醒，`/notify on` 重新打开。v0.3.0 还没有这个功能。
+任务可能要跑几分钟，这期间可以去做别的事。一轮结束，或者 Lattice 需要你回答时，如果你不在用它的窗口，它会提醒你：iTerm2、Ghostty、WezTerm、kitty 发系统通知，其他终端和 tmux 里响铃。`/notify off` 关闭提醒，`/notify on` 重新打开。
 
 暂时结束时，输入 `/exit` 并按回车。下次可以继续这段对话。
 

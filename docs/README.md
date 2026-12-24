@@ -23,6 +23,8 @@ Choose what you want to adjust: connect a model, add project guidance, or config
 - [Project conventions](guides/getting-started.md#5-add-your-project-conventions): guide the agent with your project's rules.
 - [Optional tools](guides/getting-started.md#optional-tools): browser and code-navigation prerequisites.
 - [Desktop setup](guides/desktop.md): optional macOS driver and permissions.
+- [MCP servers](guides/mcp-servers.md): use the tools of local servers and of servers over HTTP.
+- [Scripts and CI](guides/scripts-and-ci.md): do one task without the terminal interface.
 
 To write your own tools or change how Lattice runs, use Develop and maintain below.
 
