@@ -121,6 +121,56 @@ pub struct Request {
     pub directories: Vec<PathBuf>,
 }
 
+/// Said in a conversation when the person comes to it from another one.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Arrival {
+    /// The ledger of the one that they left
+    pub from: PathBuf,
+    /// Whether this one was made for it, and goes on from an earlier point
+    pub is_new: bool,
+    pub done_since: DoneSince,
+}
+
+/// What was done in another conversation that the model of this one does not
+/// know of, although both share a beginning.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DoneSince {
+    /// That are different now
+    pub files: Vec<PathBuf>,
+    pub commands: Vec<Ran>,
+    pub experts: usize,
+}
+
+/// A command. Two conversations that share a beginning can both know of it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Ran {
+    /// The event that asked for it
+    pub call: String,
+    pub command: String,
+}
+
+impl DoneSince {
+    pub fn add(&mut self, other: Self) {
+        for file in other.files {
+            if !self.files.contains(&file) {
+                self.files.push(file);
+            }
+        }
+        for command in other.commands {
+            if self.commands.iter().all(|known| known.call != command.call) {
+                self.commands.push(command);
+            }
+        }
+        self.experts += other.experts;
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.files.is_empty() && self.commands.is_empty() && self.experts == 0
+    }
+}
+
 /// A place in the conversation to go back to.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Point {
@@ -148,9 +198,51 @@ pub struct Plan {
     /// empty then go.
     pub directories: Vec<PathBuf>,
     /// Commands that ran in that time. What they did stays.
-    pub commands: Vec<String>,
+    pub commands: Vec<Ran>,
     /// Experts that were asked in that time. What they changed stays.
     pub experts: usize,
+    /// What the person was told of other conversations in that time. It is not
+    /// for this one to take back.
+    pub elsewhere: Vec<Elsewhere>,
+}
+
+/// What was done in the conversation with this ledger.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Elsewhere {
+    pub ledger: PathBuf,
+    pub done: DoneSince,
+}
+
+impl Plan {
+    /// Everything that a model does not know if it only remembers what was
+    /// before. `is_taken_back` if the files that can go back have done so. `to`
+    /// is the conversation it is in: that one knows what it did itself.
+    pub fn done_since(&self, is_taken_back: bool, to: Option<&Path>) -> DoneSince {
+        let mut all = DoneSince::default();
+        for other in &self.elsewhere {
+            if !to.is_some_and(|to| is_same_ledger(to, &other.ledger)) {
+                all.add(other.done.clone());
+            }
+        }
+        let back = self.back.iter().map(|back| &back.path);
+        if is_taken_back {
+            let back: HashSet<_> = back.clone().collect();
+            all.files.retain(|file| !back.contains(file));
+        }
+        let left = self.left.iter().map(|left| &left.path);
+        let files = left.chain(back.filter(|_| !is_taken_back)).cloned();
+        all.add(DoneSince {
+            files: files.collect(),
+            commands: self.commands.clone(),
+            experts: self.experts,
+        });
+        all
+    }
+}
+
+fn is_same_ledger(one: &Path, other: &Path) -> bool {
+    let real = |path: &Path| path.canonicalize().ok();
+    one == other || real(one).is_some_and(|one| Some(one) == real(other))
 }
 
 impl Plan {
@@ -179,6 +271,43 @@ struct Change {
     directories: Vec<PathBuf>,
 }
 
+/// The conversation that this one goes on from, if it is still there. One that
+/// was made by going back a second time shares its beginning with the first one,
+/// and still was left from the second.
+pub fn came_from(log: &LogReader) -> std::io::Result<Option<PathBuf>> {
+    let Some(path) = log.path().filter(|path| path.is_dir()) else {
+        return Ok(None);
+    };
+    let shared = log.shared()?;
+    let left = log.scan_back_types(&[ce::EXTERNAL_INPUT], |event, _| {
+        if event.seq <= shared {
+            return Ok(Some(None));
+        }
+        let arrival = arrival(event).filter(|arrival| arrival.is_new);
+        Ok(arrival.map(|arrival| Some(arrival.from)))
+    })?;
+    let left = left.flatten().and_then(|left| {
+        // The folder of all of them may have moved
+        let beside = path.with_file_name(left.file_name()?);
+        [left, beside].into_iter().find(|left| left.exists())
+    });
+    match left {
+        Some(left) => Ok(Some(left)),
+        None => Ok(EventLog::branch_point(path)?.map(|point| point.path)),
+    }
+}
+
+fn arrival(event: &EventEnvelope) -> Option<Arrival> {
+    let is_ours = event.payload["channel"] == CHANNEL;
+    let arrival = event.payload.get("arrival").filter(|_| is_ours)?;
+    Arrival::deserialize(arrival).ok()
+}
+
+/// Whether it asks to take files back.
+fn is_request(event: &EventEnvelope) -> bool {
+    event.payload["channel"] == CHANNEL && event.payload.get("arrival").is_none()
+}
+
 /// Everything to go back to, the newest first.
 pub fn points(log: &LogReader) -> std::io::Result<Vec<Point>> {
     let mut points = Vec::new();
@@ -203,11 +332,9 @@ pub fn points(log: &LogReader) -> std::io::Result<Vec<Point>> {
                     .cloned()
                     .unwrap_or_default(),
             }),
-            ce::EXTERNAL_INPUT if event.payload["channel"] == CHANNEL && !files.is_empty() => {
-                Some(What::Undone {
-                    before: event.payload["before"].as_str().unwrap_or("").to_string(),
-                })
-            }
+            ce::EXTERNAL_INPUT if is_request(event) && !files.is_empty() => Some(What::Undone {
+                before: event.payload["before"].as_str().unwrap_or("").to_string(),
+            }),
             _ => None,
         };
         if let Some(what) = what {
@@ -489,9 +616,14 @@ fn changes(log: &LogReader, since: u64, plan: &mut Plan) -> std::io::Result<Vec<
         ce::TOOL_EXEC_STARTED,
         COMMAND_STARTED,
         STREAM_REQUESTED,
+        ce::EXTERNAL_INPUT,
+        ce::WAKE,
     ];
     // A call that was refused has not run, so the call alone says nothing
     let mut ran = HashSet::new();
+    // What ended in that time may have begun before. A command that went to the
+    // background has a receipt and an end.
+    let mut ended = HashSet::new();
     log.scan_back_types(&wanted, |event, _| {
         if event.seq < since {
             return Ok(Some(()));
@@ -504,8 +636,9 @@ fn changes(log: &LogReader, since: u64, plan: &mut Plan) -> std::io::Result<Vec<
                     damaged.insert((request.clone(), None));
                 }
                 if event.payload["status"] == "ok" {
-                    done.insert((request, None));
+                    done.insert((request.clone(), None));
                 }
+                ended.insert(request);
             }
             UNDONE => {
                 if event.payload["cutShort"] != true {
@@ -524,11 +657,20 @@ fn changes(log: &LogReader, since: u64, plan: &mut Plan) -> std::io::Result<Vec<
             COMMAND_STARTED => drop(ran.insert(request)),
             ce::TOOL_EXEC_STARTED => {
                 if ran.remove(&event.id) {
-                    let command = event.payload["arguments"]["command"].as_str();
-                    plan.commands.push(command.unwrap_or_default().to_string());
+                    plan.commands.push(ran_by(event));
                 }
             }
             STREAM_REQUESTED => plan.experts += 1,
+            // Something in the background has come to its end
+            ce::WAKE => drop(ended.insert(request)),
+            ce::EXTERNAL_INPUT => {
+                if let Some(arrival) = arrival(event) {
+                    plan.elsewhere.push(Elsewhere {
+                        ledger: arrival.from,
+                        done: arrival.done_since,
+                    });
+                }
+            }
             // From the newest: only the last one for a call led to a change
             kind => {
                 let mut change = read(event);
@@ -544,12 +686,70 @@ fn changes(log: &LogReader, since: u64, plan: &mut Plan) -> std::io::Result<Vec<
     })?;
     // They were found from the newest
     plan.commands.reverse();
+    plan.elsewhere.reverse();
+    let mut before = Vec::new();
+    for request in ended {
+        before.extend(begun_before(log, &request, since)?);
+    }
+    before.sort_by_key(|(seq, _)| *seq);
+    let commands = before.iter().filter_map(|(_, command)| command.clone());
+    plan.commands.splice(0..0, commands);
+    plan.experts += before
+        .iter()
+        .filter(|(_, command)| command.is_none())
+        .count();
     let changes = found.into_iter().rev().map(|(by, change)| Change {
         made: done.contains(&by),
         is_open: change.is_open || damaged.contains(&by),
         ..change
     });
     Ok(changes.collect())
+}
+
+/// What `request` started before `since`, now that it is known to have ended
+/// after it: a command, or without one an expert. A message can be sent while a
+/// command runs. With the number of the request.
+fn begun_before(
+    log: &LogReader,
+    request: &str,
+    since: u64,
+) -> std::io::Result<Option<(u64, Option<Ran>)>> {
+    let Some(call) = log.get(request)?.filter(|call| call.seq < since) else {
+        return Ok(None);
+    };
+    if call.event_type != ce::TOOL_EXEC_STARTED {
+        return Ok(None);
+    }
+    let mut started = None;
+    log.try_visit_header_range(call.seq, since - 1, |headers| {
+        let mut own = headers
+            .iter()
+            .filter(|header| header.causes.first() == Some(&call.id));
+        let kinds = [COMMAND_STARTED, STREAM_REQUESTED];
+        let own = own.find_map(|header| kinds.iter().find(|kind| header.event_type == **kind));
+        started = started.or(own.copied());
+        Ok(())
+    })?;
+    Ok(started.map(|kind| {
+        let command = (kind == COMMAND_STARTED).then(|| ran_by(&call));
+        (call.seq, command)
+    }))
+}
+
+fn ran_by(call: &EventEnvelope) -> Ran {
+    let command = call.payload["arguments"]["command"].as_str();
+    Ran {
+        call: call.id.clone(),
+        command: command.unwrap_or_default().to_string(),
+    }
+}
+
+/// The number of the newest event that says that something was asked for, by a
+/// person or, as with a timer, by itself. A plan that is older is out of date.
+pub fn newest_turn(log: &LogReader) -> std::io::Result<u64> {
+    let kinds = [ce::USER_MESSAGE, ce::MODEL_CALL_STARTED];
+    let newest = log.scan_back_types(&kinds, |event, _| Ok(Some(event.seq)))?;
+    Ok(newest.unwrap_or(0))
 }
 
 fn read(event: &EventEnvelope) -> Change {

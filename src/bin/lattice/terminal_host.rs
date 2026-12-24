@@ -289,6 +289,10 @@ struct Ui {
     experts: expert_controls::ExpertControls,
     grants: grant_controls::GrantControls,
     undo: undo_controls::UndoControls,
+    /// Another conversation is being opened in place of the main one.
+    is_leaving: bool,
+    /// What was put into the input for the person, who has not typed it
+    given: Option<(String, Vec<Value>)>,
 }
 
 impl View for Ui {
@@ -526,6 +530,8 @@ impl Ui {
             experts: expert_controls::ExpertControls::default(),
             grants: grant_controls::GrantControls::default(),
             undo: undo_controls::UndoControls::default(),
+            is_leaving: false,
+            given: None,
         };
         ui.replay_history(events);
         // Any "Done" belongs to history, past its animation: `done_at` is set
@@ -1006,6 +1012,16 @@ fn panel_rows(at: (usize, usize), view: &dyn View, width: usize) -> Vec<(String,
     }
 }
 
+/// Why nothing can go back at the moment.
+fn not_now(ui: &Ui) -> Option<&'static str> {
+    match ui.is_leaving {
+        true => Some(OPENING),
+        false => tabs::occupied(ui),
+    }
+}
+
+const OPENING: &str = "another conversation is opening";
+
 /// Prepare panel contents at their existing read boundaries, then compose.
 fn panel_lines(at: (usize, usize), view: &dyn View, width: usize) -> Vec<Line<'static>> {
     if at == AT_BACKGROUND {
@@ -1053,6 +1069,9 @@ fn absorb_paste(ui: &mut Ui, text: &str) {
     }
     if ui.controls.paste_form(text) {
         return;
+    }
+    if ui.panel.active() == Some(panels::AT_UNDO) && ui.undo.has_arrived() {
+        ui.panel.close();
     }
     if ui.panel.is_visible() || ui.controls.blocks_paste() {
         return;
@@ -1144,11 +1163,12 @@ fn run_slash(ui: &mut Ui, line: &str, session: Option<&Session>) -> bool {
             ui.panel.reset_scroll();
             ui.flash = None;
         }
-        Intent::Undo => match (session, tabs::occupied(ui)) {
+        Intent::Undo => match (session, not_now(ui)) {
             (None, _) => ack(ui, "no session to undo anything in"),
             (_, Some(why)) => ack(ui, format!("Cannot undo in this conversation now: {why}")),
             (Some(session), None) => {
-                ui.undo.open(session.log_reader());
+                let is_main = ui.tabs.first().is_none_or(|main| main.current);
+                ui.undo.open(session.log_reader(), is_main);
                 ui.panel.show(panels::AT_UNDO);
                 ui.panel.reset_scroll();
                 ui.flash = None;
@@ -1418,6 +1438,7 @@ fn fold_render(ui: &mut Ui, render: RenderEvent) -> std::io::Result<()> {
                 .notified(event, pid, clock_ns, lattice::input_latency::clock_ns());
         }
         RenderEvent::Appended(event) => {
+            let was_working = ui.undo.is_working();
             ui.experts.observe(&event);
             ui.undo.observe(&event);
             // Either says that the component is gone, by itself or not
@@ -1434,6 +1455,14 @@ fn fold_render(ui: &mut Ui, render: RenderEvent) -> std::io::Result<()> {
             if ui.parts.iter().any(is_undo) {
                 ui.undo
                     .give_up("the component that does it has stopped, until Lattice starts again");
+            }
+            // The page closes with the yes, if the conversation goes on elsewhere
+            let is_seen = ui.panel.active() == Some(panels::AT_UNDO);
+            if was_working && !ui.undo.is_working() && !is_seen {
+                if let Some(trouble) = ui.undo.trouble() {
+                    ui.push_local_card(Entry::Error(trouble.clone()));
+                    ui.flash = Some(trouble);
+                }
             }
             ui.try_absorb_profiled(&event, ui.tick, None)?;
             if event.event_type == core_events::USER_MESSAGE && event.causes.is_empty() {
@@ -1517,10 +1546,17 @@ fn route_modal(ui: &mut Ui, session: Option<&Session>, key: KeyCode) -> bool {
         return true;
     }
     if ui.panel.active() == Some(panels::AT_UNDO) {
-        let occupied = tabs::occupied(ui);
-        if ui.undo.key(key, session, occupied) {
-            ui.panel.reset_scroll();
-            return true;
+        let occupied = not_now(ui);
+        match ui.undo.key(key, session, occupied) {
+            undo_controls::Outcome::Unhandled => {}
+            undo_controls::Outcome::Consumed => {
+                ui.panel.reset_scroll();
+                return true;
+            }
+            undo_controls::Outcome::Navigate(navigation) => {
+                ui.navigation = Some(navigation);
+                return true;
+            }
         }
     }
     if ui.panel.active() == Some(panels::AT_EXPERTS) && ui.experts.key(key) {
@@ -1642,11 +1678,26 @@ fn on_key(
     let newline = key
         .modifiers
         .intersects(KeyModifiers::ALT | KeyModifiers::SHIFT);
+    if ui.panel.active() == Some(panels::AT_UNDO) {
+        if ctrl && key.code == KeyCode::Char('o') {
+            ui.navigation = ui.undo.way_back();
+            return false;
+        }
+        let reads = matches!(
+            key.code,
+            KeyCode::Esc | KeyCode::Enter | KeyCode::PageUp | KeyCode::PageDown
+        );
+        // Typing goes on in the input
+        if ui.undo.has_arrived() && !reads {
+            ui.panel.close();
+        }
+    }
     match key.code {
         KeyCode::PageDown if ctrl => ui.navigation = Some(tabs::Navigation::Next),
         KeyCode::PageUp if ctrl => ui.navigation = Some(tabs::Navigation::Previous),
         _ if matches!(ui.panel.active(), Some(panels::AT_GRANTS | panels::AT_UNDO))
-            && !key.modifiers.is_empty() => {}
+            && !key.modifiers.is_empty()
+            && key.code != KeyCode::BackTab => {}
         _ if form_shortcut(ui, key) => {}
         _ if route_modal(ui, session, key.code) => {}
         // Forms keep their backwards-field navigation; the composer and
@@ -1726,10 +1777,17 @@ fn on_key(
                 }
                 submission::Intent::Message { text, kept } => (text, kept),
             };
-            if ui.undo.is_working() {
+            // What it starts would be half way there when the files are back, or
+            // unknown in the conversation that opens
+            let wait = match (ui.undo.is_working(), ui.is_leaving) {
+                (true, _) => Some("Files are going back. Send it when that is done"),
+                (_, true) => Some("Another conversation is opening. Send it there"),
+                _ => None,
+            };
+            if let Some(wait) = wait {
                 let images = ui.draft.take_images(&kept);
                 ui.draft.compose(&line, images);
-                ack(ui, "Files are going back. Send it when that is done");
+                ack(ui, wait);
                 return false;
             }
             // Don't echo locally: the USER_MESSAGE we inject comes straight back

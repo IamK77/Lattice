@@ -15,7 +15,7 @@ use crate::contracts::component::{ComponentManifest, EffectSurface, PortDecl, Ru
 use crate::contracts::core_events as ce;
 use crate::contracts::event::{EventDraft, EventEnvelope, EventTypeDecl};
 use crate::kernel::host::{Component, Ctx};
-use crate::undo::{self, Back, Originals, Plan, Request, Why};
+use crate::undo::{self, Arrival, Back, Originals, Plan, Request, Why};
 use crate::LogReader;
 
 use super::file_change::{self, Ledger};
@@ -185,9 +185,18 @@ impl Component for FileUndo {
         if event.payload["channel"] != CHANNEL {
             return;
         }
+        let may_ask = |settings: &Settings| settings.controllers.contains(&event.source);
+        if let Some(arrival) = event.payload.get("arrival") {
+            // Nothing is undone here, so there is nothing to answer
+            let arrival = serde_json::from_value(arrival.clone()).ok();
+            if let Some(arrival) = arrival.filter(|_| self.settings.as_ref().is_ok_and(may_ask)) {
+                tell_arrival(&event.id, &arrival, ctx);
+            }
+            return;
+        }
         let request = match &self.settings {
             Err(problem) => Err(format!("`{NAME}` has settings that are wrong: {problem}")),
-            Ok(settings) if !settings.controllers.contains(&event.source) => {
+            Ok(settings) if !may_ask(settings) => {
                 Err(format!("{} may not ask for this", event.source))
             }
             Ok(_) => serde_json::from_value(event.payload.clone()).map_err(|e| e.to_string()),
@@ -303,10 +312,7 @@ fn tell(
         these.map(|outcome| outcome.file.path.as_path()).collect()
     };
     let (back, removed, left) = (names(true, false), names(true, true), names(false, false));
-    let count = |n: usize| match n {
-        1 => "1 file".to_string(),
-        n => format!("{n} files"),
-    };
+    let count = |n: usize| count(n, "file");
     let mut summary = match cut_short {
         true => format!(
             "Taking back was cut short when Lattice ended: {} of {} went back. In /undo, the \
@@ -328,13 +334,6 @@ fn tell(
     if !left.is_empty() && !cut_short {
         summary += &format!(", and {} stayed as it is", count(left.len()));
     }
-    let shown = |names: &[&Path]| -> Value {
-        let mut shown: Vec<_> = names.iter().take(NAMED).map(|name| json!(name)).collect();
-        if let Some(more) = names.len().checked_sub(NAMED + 1) {
-            shown.push(json!(format!("and {} more", more + 1)));
-        }
-        shown.into()
-    };
     let note = json!({
         "source": "undo",
         "summary": summary + ".",
@@ -347,6 +346,62 @@ fn tell(
         "quiet": true,
     });
     ctx.emit("wake", EventDraft::new(ce::WAKE, &[id], note));
+}
+
+/// For the model of a conversation that the person has come to.
+fn tell_arrival(id: &str, arrival: &Arrival, ctx: &mut Ctx) {
+    let done = &arrival.done_since;
+    if done.is_empty() {
+        return;
+    }
+    let commands: Vec<_> = done.commands.iter().map(|ran| &ran.command).collect();
+    let mut parts = Vec::new();
+    if !done.files.is_empty() {
+        let are = if done.files.len() == 1 { "is" } else { "are" };
+        let files = count(done.files.len(), "file");
+        parts.push(format!("{files} {are} different now"));
+    }
+    if !done.commands.is_empty() {
+        parts.push(format!("{} ran", count(done.commands.len(), "command")));
+    }
+    if done.experts > 0 {
+        parts.push(format!("{} worked", count(done.experts, "expert")));
+    }
+    let parts = parts.join(", ");
+    let summary = match arrival.is_new {
+        true => format!(
+            "This conversation goes on from an earlier point. After it, {parts}. That is not \
+             undone."
+        ),
+        false => format!(
+            "The user was in another conversation that goes on from an earlier point of this one. \
+             There, {parts}."
+        ),
+    };
+    let note = json!({
+        "source": "undo",
+        "summary": summary,
+        "body": {
+            "note": "Read a file again before you rely on what you know of it.",
+            "differentFiles": shown(&done.files),
+            "commands": shown(&commands),
+        },
+        "quiet": true,
+    });
+    ctx.emit("wake", EventDraft::new(ce::WAKE, &[id], note));
+}
+
+fn count(n: usize, what: &str) -> String {
+    let s = if n == 1 { "" } else { "s" };
+    format!("{n} {what}{s}")
+}
+
+fn shown<T: serde::Serialize>(names: &[T]) -> Value {
+    let mut shown: Vec<_> = names.iter().take(NAMED).map(|name| json!(name)).collect();
+    if let Some(more) = names.len().checked_sub(NAMED + 1) {
+        shown.push(json!(format!("and {} more", more + 1)));
+    }
+    shown.into()
 }
 
 /// The last request, if Lattice ended before it was through, with what the files
