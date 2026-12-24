@@ -31,7 +31,9 @@ use crate::contracts::component::{
 use crate::contracts::core_events as ce;
 use crate::contracts::event::{EventDraft, EventEnvelope, EventTypeDecl};
 use crate::kernel::host::{Component, Ctx};
+use crate::kernel::log::LogReader;
 
+use super::model_common::{answer_index, is_chosen_answer};
 use super::place::{Project, Walk};
 
 pub const CONSUMER: &str = "skill-consumer";
@@ -171,7 +173,8 @@ pub fn consumer_manifest() -> ComponentManifest {
             "description": "Load a skill by name: returns the skill's full \
                 instructions (its SKILL.md body). Pass `file` to fetch a bundled \
                 file from the same skill's folder instead (a reference document, \
-                a template). The result carries `dir`, the skill's directory — \
+                a template). A skill whose instructions you can still read in this \
+                conversation is not repeated. The result carries `dir`, the skill's directory — \
                 use it as the path prefix when running the skill's bundled \
                 scripts, if this assembly provides an execution tool. Loading \
                 a skill does not grant execution or installation capabilities.",
@@ -544,7 +547,9 @@ impl SkillConsumer {
 
     // ── LoadSkill ───────────────────────────────────────
 
-    fn load(&self, arguments: &Value) -> Value {
+    /// `can_read` tells whether the model still has this very result in front of
+    /// it, from an earlier call.
+    fn load(&self, arguments: &Value, can_read: impl Fn(&Value) -> bool) -> Value {
         let Some(name) = arguments["name"].as_str() else {
             return error(
                 "skill.bad_request",
@@ -582,15 +587,25 @@ impl SkillConsumer {
         };
         let digest = sha256_hex(body.as_bytes());
 
-        // Ledger history does not prove that the body is still in the model's
-        // active context. Every explicit request returns usable content.
-
-        json!({"status": "ok", "result": {
+        let result = json!({
             "skill": name,
             "dir": dir_display,
             "sha256": digest,
             "content": self.truncate(body),
-        }})
+        });
+        if can_read(&result) {
+            // Its next request may leave out what this one had, so the way back
+            // is said as well
+            return json!({"status": "ok", "result": {
+                "skill": name,
+                "dir": dir_display,
+                "sha256": digest,
+                "text": "This skill is loaded already, and it has not changed. Its instructions \
+                         are in the earlier result of LoadSkill in this conversation: follow \
+                         them. If you cannot see them any more, load it again.",
+            }});
+        }
+        json!({"status": "ok", "result": result})
     }
 
     /// Fetch a bundled file, confined to the skill's directory: no absolute
@@ -870,7 +885,7 @@ impl Component for SkillConsumer {
         }
         let arguments = &event.payload["arguments"];
         let mut payload = match tool {
-            "LoadSkill" => self.load(arguments),
+            "LoadSkill" => self.load(arguments, |result| can_read(ctx, event, result)),
             other => error("tool.unknown", &format!("unknown tool: {other}"), "request"),
         };
         payload["call"] = event.payload["call"].clone();
@@ -894,6 +909,71 @@ impl Component for SkillConsumer {
 }
 
 // ── Helpers ─────────────────────────────────────────────
+
+/// Whether the model that makes this call still has just this result in front of
+/// it, in full, and will have it beside the answer.
+///
+/// That something is on the ledger does not mean that the model can read it: a
+/// summary may have taken its place, or a line that says there was a result.
+/// The request that the call answers names all that the model was given, and
+/// what is there in full is there under its own id. Where that cannot be told,
+/// the answer is no.
+fn can_read(ctx: &Ctx, call: &EventEnvelope, result: &Value) -> bool {
+    still_there(ctx.log(), ctx.source(), call, result).unwrap_or(false)
+}
+
+fn still_there(log: &LogReader, us: &str, call: &EventEnvelope, result: &Value) -> Option<bool> {
+    let (numbers, request) = answered(log, call)?;
+    let parts = request.payload["input"]["parts"].as_array()?;
+    // From the newest: "the earlier result" is the last one that the model saw
+    for (at, part) in parts.iter().enumerate().rev() {
+        let Some(id) = part["event"].as_str() else {
+            continue;
+        };
+        let header = log.header(id).ok()??;
+        if header.event_type != ce::TOOL_EXEC_COMPLETED || header.source != us {
+            continue;
+        }
+        let earlier = log.get(id).ok()??.payload;
+        // With a digest it is a whole skill, and not a file of one
+        let whole = &earlier["result"];
+        if whole["skill"] != result["skill"]
+            || !(whole["content"].is_string() && whole["sha256"].is_string())
+        {
+            continue;
+        }
+        // Some services number their calls anew in each reply. A call has one
+        // answer in a request, the newest, so an older one is left out when a
+        // later call has its number, as any call of this reply may.
+        let answers = answer_index(parts, log).ok()?;
+        let number = earlier["call"].as_str().map(str::to_string);
+        let stays = is_chosen_answer(&answers, parts, at, log).ok()? && !numbers.contains(&number);
+        return Some(stays && whole == result);
+    }
+    Some(false)
+}
+
+/// The numbers of the calls in the reply that made this one, and the request
+/// that it answers: back over the gates that passed the call on.
+fn answered(log: &LogReader, call: &EventEnvelope) -> Option<(Vec<Option<String>>, EventEnvelope)> {
+    let mut ahead = std::collections::VecDeque::from(call.causes.clone());
+    while let Some(id) = ahead.pop_front() {
+        let header = log.header(&id).ok()??;
+        match header.event_type.as_str() {
+            ce::TOOL_EXEC_STARTED => ahead.extend(header.causes),
+            // Its cause is the request as the model got it. The one that the
+            // loop had made, before a gate shortened it, is further back.
+            ce::MODEL_CALL_COMPLETED => {
+                let requests = header.causes.iter().map(|id| log.get(id).ok().flatten());
+                let mut requests = requests.flatten();
+                let request = requests.find(|event| event.event_type == ce::MODEL_CALL_STARTED)?;
+                return Some((header.tool_calls, request));
+            }
+            _ => {}
+        }
+    }
+    None
+}
 
 /// Somebody else's text as a part of one line, without what cannot be seen in
 /// it. What joins letters and symbols stays: some languages are spelled with it.

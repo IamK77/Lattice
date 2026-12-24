@@ -7,6 +7,11 @@ release. Published artifacts and their publication dates are recorded in
 
 ## [Unreleased]
 
+### Changed
+
+- The model can load a skill at once. `LoadSkill` was among the tools that it has to look up first, although the system prompt tells it to call it, so the first use in each conversation cost one more request.
+- A skill that the model loads again is not repeated while its instructions are unchanged and still in the conversation as the model sees it. When a compaction has taken them away, or the skill has changed, they come in full.
+
 ### Fixed
 
 - Saving a model or a preference is no longer refused with `is being edited` when nobody edits it. This happened when Lattice started a program at the same moment.

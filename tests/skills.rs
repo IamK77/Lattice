@@ -255,7 +255,7 @@ fn allowed_tools_accepts_host_list_syntax_without_changing_tool_authority() {
 // ── Loading ─────────────────────────────────────────────
 
 #[test]
-fn loading_returns_the_body_on_every_explicit_request() {
+fn loading_returns_the_body_and_does_not_repeat_it() {
     let root = tempfile::tempdir().unwrap();
     write_skill(
         root.path(),
@@ -263,18 +263,15 @@ fn loading_returns_the_body_on_every_explicit_request() {
         "name: release-dance\ndescription: How to cut a release.\n",
         "Step 1: run the tests.\nStep 2: tag.\n",
     );
-    let events = run_scripted(
-        root.path(),
-        json!({"script": [
-            {"status": "ok", "toolCalls": [
-                {"id": "t1", "tool": "LoadSkill", "arguments": {"name": "release-dance"}}]},
-            {"status": "ok", "toolCalls": [
-                {"id": "t2", "tool": "LoadSkill", "arguments": {"name": "release-dance"}}]},
-            {"status": "ok", "text": "done"},
-        ]}),
-    );
+    let load = |id: &str| {
+        json!({"status": "ok", "toolCalls": [
+            {"id": id, "tool": "LoadSkill", "arguments": {"name": "release-dance"}}]})
+    };
+    let done = json!({"status": "ok", "text": "done"});
+    let script = json!({"script": [load("t1"), load("t2"), load("t3"), done]});
+    let events = run_scripted(root.path(), script);
     let completions = skill_completions(&events);
-    assert_eq!(completions.len(), 2);
+    assert_eq!(completions.len(), 3);
 
     let first = &completions[0].payload;
     assert_eq!(first["status"], "ok");
@@ -289,10 +286,166 @@ fn loading_returns_the_body_on_every_explicit_request() {
         .is_some_and(|d| !d.is_empty()));
     assert!(!completions[0].causes.is_empty());
 
-    let second = &completions[1].payload;
-    assert_eq!(second["status"], "ok");
-    assert_eq!(second["result"]["content"], first["result"]["content"]);
-    assert!(second["result"]["note"].is_null());
+    for again in &completions[1..] {
+        let again = &again.payload;
+        assert_eq!(again["status"], "ok");
+        let text = again["result"]["text"].as_str().unwrap();
+        assert!(text.contains("loaded already"), "{again}");
+        assert!(!again.to_string().contains("Step 1"), "{again}");
+        for same in ["skill", "dir", "sha256"] {
+            assert_eq!(again["result"][same], first["result"][same]);
+        }
+    }
+}
+
+/// What the model was given last decides, and nothing else.
+#[test]
+fn a_skill_is_repeated_when_the_model_cannot_read_it_any_more() {
+    struct Quiet;
+    impl lattice::Component for Quiet {
+        fn handle(&mut self, _: &str, _: &EventEnvelope, _: &mut lattice::Ctx) {}
+    }
+    let root = tempfile::tempdir().unwrap();
+    let write = |name: &str, body: &str| {
+        let front = format!("name: {name}\ndescription: x\n");
+        write_skill(root.path(), name, &front, body);
+    };
+    write("dance", "Step 1.\n");
+    write("other", "Step 1.\n");
+    let library = skill_library::consumer_manifest();
+    let name = library.name.clone();
+    let driver = lattice::ComponentManifest {
+        name: "driver".into(),
+        outputs: vec![
+            lattice::PortDecl::new("asks", &[ce::MODEL_CALL_STARTED]),
+            lattice::PortDecl::new("answers", &[ce::MODEL_CALL_COMPLETED]),
+            lattice::PortDecl::new("calls", &[ce::TOOL_EXEC_STARTED]),
+        ],
+        ..Default::default()
+    };
+    let mut factories: HashMap<String, Factory> = HashMap::new();
+    factories.insert("driver".into(), Box::new(|_| Box::new(Quiet)));
+    factories.insert(
+        name.clone(),
+        Box::new(|c| Box::new(skill_library::SkillConsumer::from_config(c))),
+    );
+    let config = json!({"dirs": [root.path()]});
+    let assembly = AssemblyManifest {
+        instances: [
+            ("driver".into(), ComponentInstance::new("driver", None)),
+            ("skills".into(), ComponentInstance::new(&name, Some(config))),
+        ]
+        .into(),
+        wires: vec![Wire::new("driver.calls", "skills.execute")],
+    };
+    let registry = [("driver".into(), driver), (name, library)].into();
+    let options = KernelOptions::default();
+    let mut kernel = Kernel::start(&assembly, &registry, &mut factories, options).unwrap();
+
+    let mut emit = |port: &str, event_type: &str, causes: &[&str], payload: Value| {
+        let draft = EventDraft::new(event_type, causes, payload);
+        kernel.injector("driver").emit(port, draft);
+        kernel.run_until_quiescent().unwrap();
+        kernel.log().replay(1).unwrap()
+    };
+    let newest = |events: &[EventEnvelope], event_type: &str| {
+        let mut events = events.iter().rev();
+        let found = events.find(|e| e.event_type == event_type);
+        found.expect("it was just made").clone()
+    };
+    // The answer to loading a skill, by a model that was given these parts and
+    // makes these calls. The loop asked with everything there ever was. As with
+    // gates in between, the request and the call are passed on.
+    let mut answers: Vec<Value> = Vec::new();
+    let mut load = |parts: Option<Value>, arguments: Value, numbers: &[&str]| {
+        let mut causes = Vec::new();
+        if let Some(parts) = parts {
+            let ask =
+                |parts: Value| json!({"model": "m", "input": {"parts": parts, "fingerprint": "f"}});
+            let events = emit("asks", ce::MODEL_CALL_STARTED, &[], ask(json!(answers)));
+            let first = newest(&events, ce::MODEL_CALL_STARTED).id;
+            let events = emit("asks", ce::MODEL_CALL_STARTED, &[&first], ask(parts));
+            let asked = newest(&events, ce::MODEL_CALL_STARTED).id;
+            let calls: Vec<_> = numbers
+                .iter()
+                .map(|number| json!({"id": number, "tool": "LoadSkill", "arguments": {}}))
+                .collect();
+            let answer = json!({"status": "ok", "toolCalls": calls});
+            let events = emit("answers", ce::MODEL_CALL_COMPLETED, &[&asked], answer);
+            causes.push(newest(&events, ce::MODEL_CALL_COMPLETED).id);
+        }
+        let call = json!({"call": numbers[0], "tool": "none", "arguments": arguments});
+        let causes: Vec<_> = causes.iter().map(String::as_str).collect();
+        let events = emit("calls", ce::TOOL_EXEC_STARTED, &causes, call.clone());
+        let before = newest(&events, ce::TOOL_EXEC_STARTED).id;
+        let mut call = call;
+        call["tool"] = json!("LoadSkill");
+        let events = emit("calls", ce::TOOL_EXEC_STARTED, &[&before], call);
+        let answer = newest(&events, ce::TOOL_EXEC_COMPLETED);
+        answers.push(json!({"event": answer.id}));
+        answer
+    };
+    let is_whole = |answer: &EventEnvelope| {
+        let result = &answer.payload["result"];
+        if let Some(text) = result["text"].as_str() {
+            // The next request can be without it, and this is the way back
+            assert!(text.contains("If you cannot see them any more, load it again"));
+        }
+        assert_ne!(result["content"].is_string(), result["text"].is_string());
+        result["content"].is_string()
+    };
+    let there = |answers: &[&EventEnvelope]| {
+        let parts = answers.iter().map(|answer| json!({"event": answer.id}));
+        Some(parts.collect::<Value>())
+    };
+
+    let dance = || json!({"name": "dance"});
+    let other_one = || json!({"name": "other"});
+    let first = load(None, dance(), &["1"]);
+    assert!(is_whole(&first));
+    let again = load(there(&[&first]), dance(), &["2"]);
+    assert!(!is_whole(&again));
+    assert!(!is_whole(&load(there(&[&first, &again]), dance(), &["3"])));
+
+    let summary = json!([{"digest": {"of": "ev_1", "text": "They loaded dance: Step 1."}}]);
+    let shortened = json!([{"digest": {"of": first.id, "text": "LoadSkill gave 90 bytes"}}]);
+    let only_the_note = json!([{"event": again.id}]);
+    let mentioned = json!([{"inline": {"role": "user", "content": first.id}}]);
+    for gone in [json!([]), summary, shortened, only_the_note, mentioned] {
+        let answer = load(Some(gone.clone()), dance(), &["4"]);
+        assert!(is_whole(&answer), "{gone}");
+    }
+    let unknown = load(None, dance(), &["5"]);
+    assert!(is_whole(&unknown), "nobody knows who asks");
+    let other = load(there(&[&first]), other_one(), &["6"]);
+    assert!(is_whole(&other));
+
+    // The model is given one answer for each number, the newest
+    let same = load(there(&[&first]), dance(), &["1"]);
+    assert!(is_whole(&same), "this answer would take its place");
+    let beside = load(there(&[&first]), dance(), &["7", "1"]);
+    assert!(is_whole(&beside), "the answer beside it would");
+    let mut other_with_its_number = other.clone();
+    other_with_its_number.id = load(there(&[]), other_one(), &["1"]).id;
+    let displaced = load(there(&[&first, &other_with_its_number]), dance(), &["8"]);
+    assert!(is_whole(&displaced), "another answer has taken it");
+
+    // Another text, and then the first one again
+    write("dance", "Step 1. Step 2.\n");
+    let second = load(there(&[&first]), dance(), &["9"]);
+    assert!(is_whole(&second));
+    write("dance", "Step 1.\n");
+    assert!(!is_whole(&load(there(&[&first]), dance(), &["10"])));
+    let back = load(there(&[&first, &second]), dance(), &["11"]);
+    assert!(is_whole(&back), "the last one it saw says something else");
+
+    // A file of the skill is not the skill
+    std::fs::write(root.path().join("dance/notes"), "Step 1.\n").unwrap();
+    let notes = json!({"name": "dance", "file": "notes"});
+    let file = load(there(&[&first]), notes, &["12"]);
+    assert_eq!(file.payload["result"]["content"], "Step 1.\n");
+    assert!(is_whole(&load(there(&[&file]), dance(), &["13"])));
+    assert!(!is_whole(&load(there(&[&first, &file]), dance(), &["14"])));
 }
 
 #[test]

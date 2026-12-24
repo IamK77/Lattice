@@ -327,7 +327,8 @@ pub const FRAGMENTS_HEADING: &str = "# Your setup";
 /// components that provide them, so the list lives here. Read, write, edit,
 /// run, find and grep stay resident: they are what a coding agent reaches for
 /// in almost every turn, and making it search for those would trade a real
-/// cost for an imagined one. The rest are occasional — and the agent can
+/// cost for an imagined one. `LoadSkill` stays because the prompt tells the model
+/// to call it before anything else. The rest are occasional — and the agent can
 /// install more of its own at any time, which is exactly why the list must not
 /// be allowed to grow without bound inside the cached prefix.
 pub const DEFERRED_TOOLS: &[&str] = &[
@@ -346,7 +347,6 @@ pub const DEFERRED_TOOLS: &[&str] = &[
     "Unschedule",
     "Watch",
     "Unwatch",
-    "LoadSkill",
     "InstallSkill",
     "InstallComponent",
     "InstallComponentFrom",
