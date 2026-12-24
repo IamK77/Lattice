@@ -282,6 +282,9 @@ fn duplicate_answers_and_answers_after_cancellation_do_not_execute_again() {
         EventDraft::new(ce::INTERRUPTED, &[], json!({"by":"user"})),
     );
     settle(&mut kernel);
+    let ended = latest(&kernel, ce::INTERRUPTED);
+    assert_eq!(ended.payload["call"], "cancelled");
+    assert_eq!(ended.payload["details"]["mayHaveRun"], false);
     answer(&mut kernel, &question, true, "flow");
     assert_eq!(executed(&kernel), ["once"]);
     assert!(kernel

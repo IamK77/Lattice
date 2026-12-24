@@ -2,7 +2,7 @@
 //! state. Historical reads materialize cards; they never replay UI actions.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::ops::Range;
 
@@ -24,7 +24,8 @@ mod tests;
 const CONSUMER: &str = "view-cards";
 // Pending visibility includes the recorded activity before each input.
 // An answer that broke off has a card for the text and one for the error.
-const VERSION: u32 = 8;
+// An interruption ends the cards of the calls it names.
+const VERSION: u32 = 9;
 const CHECKPOINT_EVERY: u64 = 256;
 
 #[derive(Default, Serialize, Deserialize)]
@@ -33,6 +34,7 @@ struct State {
     pages: Vec<Slot>,
     count: usize,
     running: BTreeMap<usize, Option<String>>,
+    interrupted: BTreeSet<usize>,
     pending: super::pending::PendingInputs,
     has_user: bool,
     last_handled: bool,
@@ -53,6 +55,9 @@ pub struct History {
     base: Option<ClearBoundary>,
     pages: Pages<Record>,
     running: BTreeMap<usize, Option<String>>,
+    /// Cards that an interruption ended. A tool can still say afterwards what
+    /// it managed to do, and that counts for more.
+    interrupted: BTreeSet<usize>,
     pending: super::pending::PendingInputs,
     has_user: bool,
     last_handled: bool,
@@ -152,12 +157,16 @@ impl History {
             .filter(|path| path.is_dir())
             .map(ToOwned::to_owned);
         let mut running = state.running;
+        let mut interrupted = state.interrupted;
         let mut pending = state.pending;
         let mut has_user = state.has_user;
         let mut last_handled = state.last_handled;
         let pages = match Pages::open(root.clone(), state.pages, state.count) {
             Ok(pages)
-                if running.keys().all(|index| *index < pages.len())
+                if running
+                    .keys()
+                    .chain(&interrupted)
+                    .all(|index| *index < pages.len())
                     && pending.valid(pages.len()) =>
             {
                 pages
@@ -169,6 +178,7 @@ impl History {
                 });
                 boundary = base.as_ref().map_or(0, |base| base.through);
                 running.clear();
+                interrupted.clear();
                 pending = base
                     .as_ref()
                     .map(|base| base.pending.clone())
@@ -183,6 +193,7 @@ impl History {
             base,
             pages,
             running,
+            interrupted,
             pending,
             has_user,
             last_handled,
@@ -336,10 +347,20 @@ impl History {
                     }
                 }
             }
+            if let (None, Some(chain)) = (target, &chain) {
+                for index in self.interrupted.iter().rev() {
+                    let record = self.pages.get(*index)?;
+                    if chain.contains(&record.source) && record.identity.call.as_deref() == call {
+                        target = Some(*index);
+                        break;
+                    }
+                }
+            }
             let Some(index) = target else {
                 return Ok(false);
             };
             let mut record = self.pages.get(index)?;
+            record.completion = None;
             let mut entries = vec![self.materialize(&record)?];
             if !ingest(&mut entries, event) || entries.len() != 1 {
                 return Err(invalid("running card does not accept its completion"));
@@ -347,7 +368,25 @@ impl History {
             record.completion = Some(event.id.clone());
             self.pages.replace(index, record)?;
             self.running.remove(&index);
+            self.interrupted.remove(&index);
             return Ok(true);
+        }
+        if event.event_type == ce::INTERRUPTED {
+            let Some(ended) = correlation::update_chain(&self.reader, event)? else {
+                return Ok(false);
+            };
+            let mut handled = false;
+            for index in self.running.keys().copied().collect::<Vec<_>>() {
+                let mut record = self.pages.get(index)?;
+                if ended.contains(&record.source) {
+                    record.completion = Some(event.id.clone());
+                    self.pages.replace(index, record)?;
+                    self.running.remove(&index);
+                    self.interrupted.insert(index);
+                    handled = true;
+                }
+            }
+            return Ok(handled);
         }
         if event.event_type == ce::WAKE {
             if let Some(job) = command_job(&event.payload) {
@@ -375,6 +414,7 @@ impl History {
                     record.wake = Some(event.id.clone());
                     self.pages.replace(index, record)?;
                     self.running.remove(&index);
+                    self.interrupted.remove(&index);
                     return Ok(true);
                 }
             }
@@ -487,6 +527,7 @@ impl History {
             pages: self.pages.directory()?,
             count: self.pages.len(),
             running: self.running.clone(),
+            interrupted: self.interrupted.clone(),
             pending: self.pending.clone(),
             has_user: self.has_user,
             last_handled: self.last_handled,

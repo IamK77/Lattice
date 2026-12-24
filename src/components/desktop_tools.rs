@@ -204,7 +204,7 @@ impl Component for DesktopTools {
                 EventDraft::new(
                     ce::INTERRUPTED,
                     &[&event.id],
-                    json!({"by":"user","call":event.payload["call"]}),
+                    super::interruption::not_run("user", event),
                 ),
             );
             return;

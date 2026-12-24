@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{core_events as ce, EventEnvelope};
 
-use super::super::{command_job, ingest, Entry};
+use super::super::{command_job, ingest, interrupt, Entry};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(in crate::view) enum Kind {
@@ -47,6 +47,7 @@ pub(in crate::view) struct Record {
     pub source: String,
     pub ordinal: usize,
     pub identity: Identity,
+    /// How the call ended: with a result, or with an interruption.
     pub completion: Option<String>,
     pub wake: Option<String>,
 }
@@ -97,19 +98,28 @@ impl Record {
         let mut entries = vec![entry];
         let mut previous_seq = source.seq;
         drop(source);
-        for (id, event_type) in [
-            (&self.completion, ce::TOOL_EXEC_COMPLETED),
-            (&self.wake, ce::WAKE),
+        for (id, event_types) in [
+            (
+                &self.completion,
+                &[ce::TOOL_EXEC_COMPLETED, ce::INTERRUPTED][..],
+            ),
+            (&self.wake, &[ce::WAKE][..]),
         ] {
             let Some(id) = id else { continue };
             let event = get(id)?;
-            if event.id != *id || event.event_type != event_type || event.seq <= previous_seq {
+            let event_type = event.event_type.as_str();
+            if event.id != *id || !event_types.contains(&event_type) || event.seq <= previous_seq {
                 return Err(invalid("card update identity, type or order mismatch"));
             }
             if event_type == ce::WAKE && command_job(&event.payload).is_none() {
                 return Err(invalid("card wake is not a command completion"));
             }
-            if !ingest(&mut entries, &event)
+            if event_type == ce::INTERRUPTED {
+                let [Entry::Tool(card)] = &mut entries[..] else {
+                    return Err(invalid("card interruption does not address a tool"));
+                };
+                interrupt(card, &event);
+            } else if !ingest(&mut entries, &event)
                 || entries.len() != 1
                 || Identity::of(&entries[0]) != self.identity
             {
