@@ -141,6 +141,12 @@ impl ModelControls {
             form.values[form.at].pop();
         }
     }
+    pub fn clear_field(&mut self) {
+        if let Some(form) = self.form.as_mut().filter(|form| form.at != FORMAT) {
+            form.values[form.at].clear();
+            form.problem = None;
+        }
+    }
     pub fn type_character(&mut self, character: char) {
         if let Some(form) = self.form.as_mut().filter(|form| form.at != FORMAT) {
             form.values[form.at].push(character);

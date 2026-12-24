@@ -17,6 +17,50 @@ fn expert_completion_uses_exp_without_taking_the_existing_ex_exit_prefix() {
 }
 
 #[test]
+fn ctrl_u_clears_an_expert_field_and_no_other_letter_with_ctrl_is_typed() {
+    let mut ui = Ui::replayed(&[]);
+    run_slash(&mut ui, "/experts", None);
+    let press = |ui: &mut Ui, code, modifiers| {
+        assert!(!on_key(
+            ui,
+            None,
+            KeyEvent::new(code, modifiers),
+            &Hit::default()
+        ));
+    };
+    press(&mut ui, KeyCode::Char('n'), KeyModifiers::NONE);
+    let form = |ui: &Ui| match ui.experts.display().mode {
+        lattice::view::expert_panel::Mode::Form { values, active, .. } => (values, active),
+        _ => panic!("the form is closed"),
+    };
+    let mut texts = 0;
+    for _ in 0..7 {
+        let (before, at) = form(&ui);
+        ui.experts.paste("ab");
+        let text = form(&ui).0 != before;
+        press(&mut ui, KeyCode::Left, KeyModifiers::NONE);
+        let shown = form(&ui).0;
+        for letter in ('a'..='z').chain([' ']).filter(|letter| *letter != 'u') {
+            press(&mut ui, KeyCode::Char(letter), KeyModifiers::CONTROL);
+        }
+        assert_eq!(form(&ui).0, shown, "{at}");
+        press(&mut ui, KeyCode::Char('u'), KeyModifiers::CONTROL);
+        if text {
+            texts += 1;
+            assert_eq!(form(&ui).0[at], "");
+            // The caret went along.
+            press(&mut ui, KeyCode::Char('u'), KeyModifiers::NONE);
+            assert_eq!(form(&ui).0[at], "u");
+        } else {
+            assert_eq!(form(&ui).0, shown, "{at}: chosen, not typed");
+        }
+        press(&mut ui, KeyCode::Tab, KeyModifiers::NONE);
+    }
+    assert_eq!(texts, 4);
+    assert!(ui.draft.editor().text().is_empty());
+}
+
+#[test]
 fn expert_panel_keyboard_and_multiline_render_preserve_the_conversation_draft() {
     let mut ui = Ui::replayed(&[]);
     ui.draft.edit().set("unsent conversation");

@@ -69,8 +69,12 @@ impl Form {
         lattice::experts::Definition::parse(&serde_json::to_vec(&definition).unwrap())?;
         Ok(definition)
     }
+    /// The others are chosen with the arrow keys.
+    fn takes_text(&self) -> bool {
+        !matches!(self.at, 0 | 4 | 5)
+    }
     fn insert(&mut self, text: &str) -> Result<(), String> {
-        if matches!(self.at, 0 | 4 | 5) {
+        if !self.takes_text() {
             return Err("Use the arrow keys to select a value for this field".into());
         }
         if text
@@ -233,6 +237,18 @@ impl ExpertControls {
                 self.pending = None;
                 self.notice = "Expert management needs a live session".into();
             }
+        }
+    }
+    pub fn has_form(&self) -> bool {
+        self.form.is_some()
+    }
+    pub fn clear_field(&mut self) {
+        if self.pending.is_some() {
+            return;
+        }
+        if let Some(form) = self.form.as_mut().filter(|form| form.takes_text()) {
+            form.values[form.at].clear();
+            form.cursor = 0;
         }
     }
     pub fn paste(&mut self, text: &str) {

@@ -135,6 +135,7 @@ pub(crate) fn keys(view: &dyn View) -> &'static [&'static str] {
         Some(Mode::Form { .. }) => &[
             "F2 save",
             "Tab/Shift-Tab field",
+            "Ctrl-U clear",
             "PgUp/PgDn scroll",
             "Esc discard",
         ],

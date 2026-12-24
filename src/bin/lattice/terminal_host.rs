@@ -1416,6 +1416,30 @@ fn fold_render(ui: &mut Ui, render: RenderEvent) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Ctrl+U clears a field of a form, as in setup. Any other letter with Ctrl does
+/// nothing there: typed into a masked key, nobody would notice it.
+fn form_shortcut(ui: &mut Ui, key: ratatui::crossterm::event::KeyEvent) -> bool {
+    let KeyCode::Char(letter) = key.code else {
+        return false;
+    };
+    // AltGr arrives as Ctrl and Alt together and does type a character.
+    if !key.modifiers.contains(KeyModifiers::CONTROL) || key.modifiers.contains(KeyModifiers::ALT) {
+        return false;
+    }
+    let experts = ui.panel.active() == Some(panels::AT_EXPERTS) && ui.experts.has_form();
+    if !experts && ui.controls.form().is_none() {
+        return false;
+    }
+    // Nothing is cleared where nobody sees it: another tab can be in front.
+    match ui.panel.active() {
+        _ if letter != 'u' => {}
+        Some(panels::AT_EXPERTS) if experts => ui.experts.clear_field(),
+        Some(AT_MODELS) => ui.controls.clear_field(),
+        _ => {}
+    }
+    true
+}
+
 fn route_modal(ui: &mut Ui, session: Option<&Session>, key: KeyCode) -> bool {
     if ui.panel.active() == Some(panels::AT_GRANTS) && ui.grants.key(key, session) {
         if matches!(
@@ -1549,6 +1573,7 @@ fn on_key(
         KeyCode::PageDown if ctrl => ui.navigation = Some(tabs::Navigation::Next),
         KeyCode::PageUp if ctrl => ui.navigation = Some(tabs::Navigation::Previous),
         _ if ui.panel.active() == Some(panels::AT_GRANTS) && !key.modifiers.is_empty() => {}
+        _ if form_shortcut(ui, key) => {}
         _ if route_modal(ui, session, key.code) => {}
         // Forms keep their backwards-field navigation; the composer and
         // authorization cards use Shift+Tab without consuming the draft.
