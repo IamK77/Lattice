@@ -167,12 +167,6 @@ fn a_skill(request: &mut AuthorizationRequest, payload: &Value) {
     request.subject = "Install only what you trust: the model will do what it says, with \
                        everything that Lattice may do."
         .into();
-    request.subject += &format!("\nFrom {}", argument(&payload["source"]));
-    for (key, what) in [("path", "folder "), ("ref", ""), ("commit", "commit ")] {
-        if payload[key].is_string() {
-            request.subject += &format!(", {what}{}", argument(&payload[key]));
-        }
-    }
     let texts = |key: &str| -> Vec<String> {
         let all = payload[key].as_array().into_iter().flatten();
         all.filter_map(Value::as_str).map(one_line).collect()
@@ -197,7 +191,19 @@ fn a_skill(request: &mut AuthorizationRequest, payload: &Value) {
         let note = "Its SKILL.md cannot be read here, so it cannot be installed.";
         request.notes.push(note.into());
     }
-    let mut say = |about: String, text: String| request.passages.push(Passage { about, text });
+    let mut passages = Vec::new();
+    let mut say = |about: &str, text: String| {
+        let about = about.into();
+        passages.push(Passage { about, text });
+    };
+    // Even the name of a folder is somebody else's choice
+    let mut from = one_line(payload["source"].as_str().unwrap_or("?"));
+    for (key, what) in [("path", "folder"), ("ref", "at"), ("commit", "commit")] {
+        if let Some(value) = payload[key].as_str() {
+            from += &format!("\n{what} {}", one_line(value));
+        }
+    }
+    say("From:", from);
     let files = payload["files"].as_array().into_iter().flatten();
     let mut others: Vec<_> = files.filter(|file| file["path"] != "SKILL.md").collect();
     if !others.is_empty() {
@@ -214,16 +220,18 @@ fn a_skill(request: &mut AuthorizationRequest, payload: &Value) {
         if let Some(rest @ 1..) = others.len().checked_sub(NAMED) {
             names.push(format!("and {rest} more"));
         }
-        let folder = payload["folder"].as_str().unwrap_or("?");
-        let about = match others.len() {
-            1 => format!("1 other file{scripts}, which you can look at now in {folder}:"),
-            many => format!("{many} other files{scripts}, which you can look at now in {folder}:"),
+        let many = match others.len() {
+            1 => "1 other file".to_string(),
+            many => format!("{many} other files"),
         };
-        say(about, names.join("\n"));
+        let folder = payload["folder"].as_str().unwrap_or("?");
+        let note = format!("It has {many}{scripts}. You can look at them now in {folder}");
+        request.notes.push(note);
+        say("The other files:", names.join("\n"));
     }
     if let Some(what) = payload["leftOut"].as_str() {
         // With names out of the source
-        say("Not complete:".into(), what.into());
+        say("Not complete:", what.into());
     }
     let mut unsupported = texts("unsupported");
     if !unsupported.is_empty() {
@@ -232,17 +240,18 @@ fn a_skill(request: &mut AuthorizationRequest, payload: &Value) {
             unsupported.push(format!("and {rest} more"));
         }
         let about = "Lattice does not support these parts of it:";
-        say(about.into(), unsupported.join("\n"));
+        say(about, unsupported.join("\n"));
     }
     if let Some(reason) = payload["reason"].as_str() {
         let words: Vec<_> = reason.split_whitespace().collect();
-        say("Why the model asks:".into(), words.join(" "));
+        say("Why the model asks:", words.join(" "));
     }
     if let Some(text) = payload["instructions"].as_str() {
         // Of a line that ends as in Windows, the end is not worth a mark
         let text = text.replace("\r\n", "\n");
-        say("All of its SKILL.md:".into(), text);
+        say("All of its SKILL.md:", text);
     }
+    request.passages = passages;
 }
 
 fn a_file(file: &Value) -> String {

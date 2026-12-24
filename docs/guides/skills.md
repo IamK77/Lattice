@@ -71,7 +71,7 @@ For what else Lattice understands of the format, see [Skill compatibility](skill
 
 You can ask for it in a conversation: "find a skill for code reviews and install it". Lattice fetches the skill first and runs nothing of it. Then a card asks you. It has the same as `lattice skill add` shows: where the skill is from, the other files with those that look like scripts, what Lattice does not support, and the whole `SKILL.md`. Page through it with PgUp and PgDn. What the skill or the model says stands behind a bar, `│`; the rest is from Lattice.
 
-- **Yes** installs exactly what the card shows, in `~/.lattice/skills`. The model can use it at once.
+- **Yes** installs exactly what the card shows, in `~/.lattice/skills`. The model can use it at once, unless the skill says that only you start it.
 - **No**, an interruption, or the end of Lattice leaves nothing but the record in the conversation. After a restart you are not asked again. If Lattice is killed, what it fetched stays in a hidden folder in `~/.lattice/skills` until something is installed later. No skill is loaded from there.
 - You are asked about each skill. `/permission on` does not answer for you, and you cannot allow it for the whole conversation.
 - A skill that you have already is not replaced. Use `lattice skill update`.

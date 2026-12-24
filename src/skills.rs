@@ -339,14 +339,20 @@ fn not_placed(name: &str, error: NotPlaced) -> String {
 
 /// Whether what is about to be installed is still what was shown.
 fn unchanged(installed: &Installed, fetched: &Fetched) -> Result<(), String> {
-    if !fetched.folder().is_dir() {
-        return Err("it waited too long for the answer, and was cleared away. Try again".into());
+    let changed = "its files have changed since they were shown. Nothing was installed";
+    match fetched.folder().symlink_metadata() {
+        Err(_) => {
+            return Err("it waited too long for the answer, and was cleared away. Try again".into())
+        }
+        // Not a link: what is behind it would be cleared
+        Ok(about) if !about.is_dir() => return Err(changed.into()),
+        Ok(_) => {}
     }
     // None was fetched, but whoever looked at the files may have left some
     clear_byproducts(&fetched.folder()).map_err(|error| error.to_string())?;
     match fingerprints(&fetched.folder())? == installed.files {
         true => Ok(()),
-        false => Err("its files have changed since they were shown. Nothing was installed".into()),
+        false => Err(changed.into()),
     }
 }
 

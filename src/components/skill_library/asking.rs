@@ -7,6 +7,7 @@
 //! end of Lattice takes it away.
 
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
 
 use serde_json::{json, Value};
 
@@ -15,7 +16,7 @@ use crate::contracts::component::{ComponentManifest, PortDecl};
 use crate::contracts::core_events as ce;
 use crate::contracts::event::{EventDraft, EventEnvelope, EventTypeDecl};
 use crate::kernel::host::Ctx;
-use crate::skills::{self, Candidate, Place, Reach, Sought};
+use crate::skills::{self, Candidate, Origin, Place, Reach, Sought};
 
 use super::{error, installer_manifest, SKILL_INSTALLED};
 
@@ -45,6 +46,7 @@ pub fn asking_manifest() -> ComponentManifest {
         PortDecl::new("interrupted", &[ce::INTERRUPTED]),
     ]);
     manifest.events.extend(declarations());
+    let text = |about: &str| json!({"type": "string", "maxLength": LONGEST, "description": about});
     manifest.tools = vec![json!({
         "name": "InstallSkill",
         "description": "Install a skill for all projects of the user, from a folder on this \
@@ -54,10 +56,10 @@ pub fn asking_manifest() -> ComponentManifest {
         "parameters": {
             "type": "object",
             "properties": {
-                "source": {"type": "string"},
-                "path": {"type": "string", "description": "the folder of the skill in the source"},
-                "ref": {"type": "string", "description": "a branch, a tag or a commit"},
-                "reason": {"type": "string", "description": "what the user needs it for"},
+                "source": text("a folder, or an address"),
+                "path": text("the folder of the skill in the source"),
+                "ref": text("a branch, a tag or a commit"),
+                "reason": text("what the user needs it for, in a sentence"),
             },
             "required": ["source", "reason"],
         },
@@ -212,22 +214,8 @@ impl Asking {
         let source = text("source")?.ok_or_else(|| bad("InstallSkill requires a `source`"))?;
         text("reason")?.ok_or_else(|| bad("InstallSkill requires a `reason`, for the user"))?;
         let (path, reference) = (text("path")?, text("ref")?);
-        if let Some(root) = self.root.as_deref().filter(|_| !source.contains("://")) {
-            let is_within = |root: std::path::PathBuf| {
-                let place = std::path::Path::new(source).canonicalize();
-                place.is_ok_and(|place| place.starts_with(root))
-            };
-            if !std::path::Path::new(root)
-                .canonicalize()
-                .is_ok_and(is_within)
-            {
-                let why = format!(
-                    "there is no such folder in {root}, which you are kept to. The user can \
-                     install one from elsewhere with `lattice skill add`"
-                );
-                return Err(bad(&why));
-            }
-        }
+        let place = self.place_of(source).map_err(|why| bad(&why))?;
+        let source = place.as_deref().unwrap_or(source);
         if self.open.len() >= OPEN {
             let why = "the user has not answered about the skills before this one. Wait for that";
             return Err(error("skill.too_many", why, "request"));
@@ -254,6 +242,15 @@ impl Asking {
             }
             Ok(Sought::One(candidate)) => *candidate,
         };
+        // As it will be shown: an address can become longer than it was written,
+        // and the folder may be one that the source chose
+        let Origin { source, path, .. } = &candidate.origin;
+        for shown in [Some(source), path.as_ref()].into_iter().flatten() {
+            if shown.chars().count() > LONGEST {
+                let why = "its address or its folder is too long to be shown to the user";
+                return Err(error("skill.invalid", why, "request"));
+            }
+        }
         if library.join(&candidate.name).symlink_metadata().is_ok() {
             let why = format!(
                 "the user has a skill {} already, and it was not touched. They can use `lattice \
@@ -263,6 +260,25 @@ impl Asking {
             return Err(error("skill.exists", &why, "request"));
         }
         Ok(candidate)
+    }
+
+    /// Where a source on this machine is, if the tools for files are kept to a
+    /// folder. They begin there with a path that is not absolute, and so does this.
+    fn place_of(&self, source: &str) -> Result<Option<String>, String> {
+        let root = self.root.as_deref().filter(|_| !source.contains("://"));
+        let Some(root) = root.map(Path::new) else {
+            return Ok(None);
+        };
+        let place = root.join(source);
+        let real = root.canonicalize().ok().zip(place.canonicalize().ok());
+        match (real, place.to_str()) {
+            (Some((root, real)), Some(place)) if real.starts_with(&root) => Ok(Some(place.into())),
+            _ => Err(format!(
+                "there is no such folder in {}, which you are kept to. The user can install one \
+                 from elsewhere with `lattice skill add`",
+                root.display()
+            )),
+        }
     }
 
     /// An answer of the person, if it is to one of these questions.

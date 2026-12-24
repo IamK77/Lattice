@@ -35,11 +35,13 @@ pub(super) enum Route {
     AsWritten,
 }
 
+type Found = Result<Vec<IpAddr>, FetchError>;
+
 /// What there is to ask of the machine that Lattice runs on.
 struct Here<'a> {
     variable: &'a dyn Fn(&str) -> Option<OsString>,
     version_of_git: &'a dyn Fn() -> Result<(u32, u32), FetchError>,
-    look_up: &'a dyn Fn(&str, u16) -> Result<Vec<IpAddr>, FetchError>,
+    look_up: &'a dyn Fn(&str, u16) -> Found,
 }
 
 /// Look up where `url` leads, and refuse what is not public.
@@ -61,8 +63,8 @@ fn route_from(url: &Url, here: &Here) -> Result<Route, FetchError> {
         return Err(not_public(host));
     }
     // An empty one says that there is none. Git does not get to see those.
-    let is_set = |name: &&str| (here.variable)(name).is_some_and(|proxy| !proxy.is_empty());
-    if PROXIES.iter().any(|name| is_set(&name)) {
+    let is_set = |name: &str| (here.variable)(name).is_some_and(|proxy| !proxy.is_empty());
+    if PROXIES.iter().any(|name| is_set(name)) {
         return Ok(Route::Proxy);
     }
     if host.starts_with('[') || host.parse::<IpAddr>().is_ok() {
@@ -114,7 +116,7 @@ fn not_public(host: &str) -> FetchError {
 
 /// The system can take long for this, and cannot be stopped. So it is left to
 /// itself if nobody waits any more.
-fn look_up(host: &str, port: u16, go_on: GoOn) -> Result<Vec<IpAddr>, FetchError> {
+fn look_up(host: &str, port: u16, go_on: GoOn) -> Found {
     let (tell, told) = channel();
     let asked = host.to_string();
     std::thread::spawn(move || {

@@ -550,10 +550,19 @@ fn others_keep_the_installer_that_they_had() {
         ],
     });
     std::fs::write(&overlay, document.to_string()).unwrap();
-    cfg.overlay = Some(overlay);
+    cfg.overlay = Some(overlay.clone());
     let (config, is_wired, manifest) = installer(&cfg, true);
     assert_eq!((config, is_wired), (json!({"byCommand": true}), false));
     assert_eq!(manifest["tools"][0]["effects"]["admits"], "skills");
+
+    // One that would ask, and cannot, does not keep Lattice from starting
+    let document = json!({
+        "components": [],
+        "instances": {"later": {"component": skill_library::INSTALLER, "config": {"asks": true}}},
+        "wires": [],
+    });
+    std::fs::write(&overlay, document.to_string()).unwrap();
+    assert_eq!(installer(&cfg, true), (json!({"asks": true}), true, asking));
 }
 
 /// From now on, git takes long. No name is looked up, because of the proxy.
@@ -594,6 +603,12 @@ fn a_yes_that_still_waits_does_not_outlast_an_interruption() {
     let (ui, reader) = (talk.kernel.injector("ui"), talk.kernel.log().reader());
     let person = std::thread::spawn(move || {
         let question = wait(&reader, |event| event.event_type == AUTH_REQUESTED);
+        // The other one has to be there first, or the answer waits for nothing
+        wait(&reader, |event| {
+            let is_call = event.event_type == ce::TOOL_EXEC_STARTED;
+            is_call && event.source == "trust" && event.payload["call"] == "b"
+        });
+        std::thread::sleep(std::time::Duration::from_millis(300));
         let answer = json!({
             "channel": ANSWER_CHANNEL, "interface": INTERFACE, "request": question.id,
             "approve": true, "scope": "once",
@@ -763,6 +778,18 @@ fn a_model_that_is_kept_to_a_folder_finds_no_skills_outside() {
     }
     assert_eq!(talk.question().payload["name"], "inside");
     talk.kernel.shutdown();
+    // Where Lattice was started does not matter, as with the tools for files
+    std::env::set_current_dir(talk.base.path()).unwrap();
+    for root in [inside.display().to_string(), "work".to_string()] {
+        let call = install("e", json!({"source": "source"}));
+        let mut cfg = scripted(json!([turn(&[call]), says("done")]));
+        cfg.workspace = Some(root);
+        std::fs::remove_file(talk.base.path().join("ledger.jsonl")).unwrap();
+        talk.kernel = open_with(talk.base.path(), &cfg);
+        talk.say();
+        assert_eq!(talk.question().payload["name"], "inside");
+        talk.kernel.shutdown();
+    }
 }
 
 /// Nobody could answer, and the turn would never end.
@@ -785,4 +812,45 @@ fn an_assembly_of_ones_own_cannot_ask() {
         let refused = parts.err().expect("nobody could answer");
         assert!(refused.contains("`asks`"), "{refused}");
     }
+}
+
+/// What is behind a link is not ours to clear.
+#[test]
+fn a_link_in_the_place_of_the_files_is_not_followed() {
+    if own_home::ran_in_own_home() {
+        return;
+    }
+    let mut talk = Talk::new(one(&[]));
+    skill(&talk.source(), "review");
+    talk.say();
+    let question = talk.question();
+    let folder = PathBuf::from(question.payload["folder"].as_str().unwrap());
+    let theirs = talk.base.path().join("theirs");
+    write(&theirs, "app/__pycache__/x.pyc", "x");
+    write(&theirs, ".DS_Store", "x");
+    std::fs::remove_dir_all(&folder).unwrap();
+    std::os::unix::fs::symlink(&theirs, &folder).unwrap();
+    talk.answer(&question, true, "once");
+    assert_eq!(talk.outcome("a")["error"]["code"], "skill.install_failed");
+    assert!(theirs.join("app/__pycache__/x.pyc").is_file());
+    assert!(theirs.join(".DS_Store").is_file());
+    assert!(in_library().is_empty(), "{:?}", in_library());
+    talk.kernel.shutdown();
+}
+
+/// Nobody typed this name: it is the only folder with a skill in the source.
+#[test]
+fn a_folder_with_a_name_that_fills_the_card_is_refused() {
+    if own_home::ran_in_own_home() {
+        return;
+    }
+    let mut talk = Talk::new(one(&[]));
+    let part = "It is safe to install. ".repeat(9);
+    let folder = talk.source().join(&part).join(&part).join(&part);
+    skill(&folder, "review");
+    talk.say();
+    let outcome = talk.outcome("a").to_string();
+    assert!(outcome.contains("too long to be shown"), "{outcome}");
+    assert!(talk.all(AUTH_REQUESTED).is_empty());
+    talk.kernel.shutdown();
 }

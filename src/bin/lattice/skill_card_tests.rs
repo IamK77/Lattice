@@ -122,8 +122,8 @@ fn a_person_reads_a_skill_to_its_end_and_installs_it() {
         assert!(question.payload["instructions"]["file"].is_string());
         let page = talk.page();
         assert!(page.contains("Install the skill review?"), "{page}");
-        assert!(page.contains("1 other file, a script, which"), "{page}");
-        assert!(page.contains("│ name: review"), "{page}");
+        assert!(page.contains("It has 1 other file, a script."), "{page}");
+        assert!(page.contains("Install only what you trust"), "{page}");
         assert!(page.contains("  Install it for all projects"), "{page}");
         assert!(page.contains("> Refuse request"), "{page}");
         assert!(!page.contains("Allow"), "{page}");
@@ -135,9 +135,12 @@ fn a_person_reads_a_skill_to_its_end_and_installs_it() {
         permission_actions::scoped_answer(&mut talk.ui, session, false);
         assert!(talk.ui.flash.take().unwrap().contains("Each skill"));
         assert!(talk.ui.pending_auth().is_some());
+        let mut seen = String::new();
         for _ in 0..200 {
             talk.press(KeyCode::PageDown);
+            seen += &talk.page();
         }
+        assert!(seen.contains("│ name: review") && seen.contains("│ Step 0 of it."));
         let page = talk.page();
         assert!(page.contains("│ Step 1999 of it."), "{page}");
         assert!(page.contains("> Refuse request"), "{page}");

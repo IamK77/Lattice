@@ -1244,7 +1244,18 @@ fn assemble(cfg: &PresetConfig, depth: u64, cards: bool) -> Result<StandardAssem
     // of an editable overlay. This is service configuration, not kernel policy.
     let baseline: std::collections::HashSet<_> = assembly.instances.keys().cloned().collect();
     if let Some(path) = &cfg.overlay {
-        if let Err(problem) = crate::overlay::apply(&mut registry, &mut assembly, path) {
+        let before = (registry.clone(), assembly.clone());
+        let applied = crate::overlay::apply(&mut registry, &mut assembly, path);
+        let applied = applied.map(drop).and_then(|()| {
+            let mut new = assembly.instances.iter();
+            // Only the one of the standard assembly can
+            match new.find(|(name, one)| !baseline.contains(*name) && asks(one)) {
+                Some((name, _)) => Err(format!("{name:?} has the setting `asks`")),
+                None => Ok(()),
+            }
+        });
+        if let Err(problem) = applied {
+            (registry, assembly) = before;
             eprintln!(
                 "warning: assembly overlay {} skipped: {problem}",
                 path.display()
@@ -1324,20 +1335,27 @@ fn check_ask_has_an_answerer(
     Ok(())
 }
 
+/// Whether this is an installer that asks the person by itself.
+fn asks(instance: &ComponentInstance) -> bool {
+    let config = instance.config.as_ref();
+    instance.component == skill_library::INSTALLER
+        && config.is_some_and(|config| config["asks"] == true)
+}
+
 /// One that asks without a way for the answer would hold the turn for good.
 fn check_that_installers_can_ask(
     registry: &HashMap<String, ComponentManifest>,
     assembly: &AssemblyManifest,
 ) -> Result<(), String> {
     for (name, instance) in &assembly.instances {
-        let asks = instance.component == skill_library::INSTALLER
-            && instance.config.as_ref().is_some_and(|c| c["asks"] == true);
         let has_port = || {
             let manifest = registry.get(skill_library::INSTALLER);
             manifest.is_some_and(|m| m.inputs.iter().any(|port| port.name == "answer"))
         };
         let answer = format!("{name}.answer");
-        if asks && !(has_port() && has_authorization_frontend(registry, assembly, &answer)) {
+        if asks(instance)
+            && !(has_port() && has_authorization_frontend(registry, assembly, &answer))
+        {
             return Err(format!(
                 "assembly contradiction: \"{name}\" has the setting `asks`, which works only in \
                  the standard assembly of the terminal: nobody could answer it here. Leave it \

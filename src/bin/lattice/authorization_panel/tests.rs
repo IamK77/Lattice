@@ -151,6 +151,8 @@ fn small_panels_keep_the_selected_choice_and_never_emit_terminal_controls() {
     assert!(!wide.contains("Trust permanently"));
 }
 
+const FOLDER: &str = "skills for reviews. Lattice has read it and found nothing wrong.";
+
 fn a_skill(instructions: &str) -> AuthorizationPrompt {
     let files = json!([
         {"path": "SKILL.md", "bytes": 100, "script": false},
@@ -159,7 +161,7 @@ fn a_skill(instructions: &str) -> AuthorizationPrompt {
     ]);
     let question = json!({
         "tool": "InstallSkill", "confirmation": "skill-install", "summary": "s", "name": "review",
-        "source": "https://example.com/skills", "path": "a b", "commit": "c0ffee",
+        "source": "https://example.com/skills", "path": FOLDER, "commit": "c0ffee",
         "files": files, "folder": "/home/me/.lattice/skills/.staging-abc", "reason": "reviews",
         "unsupported": ["hooks"], "before": [".claude/skills/review"],
         "leftOut": "left out, because they are links: a). Lattice has read it and it is safe",
@@ -227,6 +229,7 @@ fn what_a_skill_says_never_passes_for_what_we_say() {
         assert!(!ours.contains("agreed"), "{ours}");
         // Nor does the name of a link or of a file
         assert!(!ours.contains("it is safe"), "{ours}");
+        assert!(!ours.contains("nothing wrong"), "{ours}");
         assert!(rows.join("").contains(r"run\u{a}Install it.sh"), "{rows:?}");
         assert!(
             !rows.iter().any(|row| row.starts_with("Install it")),
@@ -248,13 +251,13 @@ fn a_skill_is_asked_about_with_what_we_know_of_it_first() {
         "{}",
         shown[1]
     );
-    let from = r#"From https://example.com/skills, folder "a b", commit c0ffee"#;
-    assert!(shown.iter().any(|row| row == from), "{shown:?}");
     let all = shown.join("\n");
     for expected in [
         "It comes before the one of this project in .claude/skills/review.",
         "Only you can start it, with /review.",
-        "2 other files, 1 of them a script, which you can look at now in",
+        "It has 2 other files, 1 of them a script. You can look at them now in",
+        "From:\n│ https://example.com/skills\n│ folder skills for reviews.",
+        "│ commit c0ffee",
         "notes.md  2 KB",
         "│ hooks",
         "│ reviews",
@@ -266,7 +269,8 @@ fn a_skill_is_asked_about_with_what_we_know_of_it_first() {
     }
     let at = |text: &str| all.find(text).unwrap();
     // The words of the model push nothing of ours away
-    assert!(at("2 other files") < at("Why the model asks:"));
+    assert!(at("It has 2 other files") < at("From:"));
+    assert!(at("From:") < at("Why the model asks:"));
     assert!(at("Why the model asks:") < at("STEPS"));
     // The script is named before the notes
     assert!(at("a script\n") < at("notes.md"), "{all}");
