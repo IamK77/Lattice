@@ -528,6 +528,11 @@ fn others_keep_the_installer_that_they_had() {
     assert_eq!((config, is_wired), (json!({"asks": true}), true));
     assert!(asking.to_string().contains(AUTH_REQUESTED));
     assert!(!standard.to_string().contains(AUTH_REQUESTED));
+    // An expert, whose questions nobody sees
+    let (registry, _, assembly) = preset::standard_at_depth(&cfg, 1).unwrap();
+    let config = assembly.instances["skill-installer"].config.clone();
+    assert_eq!(config, Some(json!({"byCommand": true})));
+    assert_eq!(json!(registry[skill_library::INSTALLER]), standard);
 
     // An assembly of the person's own
     let (_, _, own) = preset::standard(&cfg).unwrap();
