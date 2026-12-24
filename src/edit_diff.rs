@@ -8,6 +8,18 @@ const CONTEXT: usize = 3;
 const MAX_LINES: usize = 512;
 const MAX_BYTES: usize = 65_536;
 
+/// Two texts as one, for people: `-` before a line that is gone, `+` before a
+/// new one, and `@@` where lines that are the same were left out.
+pub fn unified(old: &str, new: &str) -> String {
+    let diff = TextDiff::configure()
+        .timeout(Duration::from_secs(2))
+        .diff_lines(old, new);
+    let mut diff = diff.unified_diff();
+    diff.context_radius(CONTEXT)
+        .missing_newline_hint(false)
+        .to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct EditDiff {
     pub hunks: Vec<DiffHunk>,

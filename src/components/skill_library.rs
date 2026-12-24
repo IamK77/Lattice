@@ -19,6 +19,7 @@
 //! The separate installer fetches from a folder or an https:// address of a Git
 //! repository, validates before landing, records a decision, and notifies connected consumers.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -32,6 +33,7 @@ use crate::contracts::core_events as ce;
 use crate::contracts::event::{EventDraft, EventEnvelope, EventTypeDecl};
 use crate::kernel::host::{Component, Ctx};
 use crate::kernel::log::LogReader;
+use crate::skills::{self, Differences, Place};
 
 use super::model_common::{answer_index, is_chosen_answer};
 use super::place::{Project, Walk};
@@ -267,24 +269,7 @@ fn split_frontmatter(text: &str) -> Option<(&str, &str)> {
 /// one, per the specification.
 /// Returns (frontmatter, body) or the reason the skill is unusable.
 fn read_skill_text(text: &str, dir_name: &str) -> Result<(Value, String), Unusable> {
-    let (yaml, body) = split_frontmatter(text)
-        .ok_or_else(|| Unusable::because("SKILL.md has no YAML frontmatter"))?;
-    let mut front: Value = serde_saphyr::from_str_with_options(
-        yaml,
-        serde_saphyr::options! {
-            with_snippet: false,
-            strict_booleans: true,
-            duplicate_keys: serde_saphyr::DuplicateKeyPolicy::Error,
-            merge_keys: serde_saphyr::MergeKeyPolicy::AsOrdinary,
-            reject_unsupported_tags: true,
-            non_finite_float_policy: serde_saphyr::NonFiniteFloatPolicy::Reject,
-            budget: serde_saphyr::budget! { max_documents: 1 },
-        },
-    )
-    .map_err(|e| Unusable::in_detail("frontmatter is not valid YAML", e))?;
-    if !front.is_object() {
-        return Err(Unusable::because("frontmatter is not a YAML mapping"));
-    }
+    let (mut front, body) = parsed(text)?;
     if front.get("name").is_none() {
         front["name"] = json!(dir_name);
     }
@@ -304,7 +289,42 @@ fn read_skill_text(text: &str, dir_name: &str) -> Result<(Value, String), Unusab
             format!("{} in {dir_name:?}", front["name"]),
         ));
     }
+    Ok((front, body))
+}
+
+/// The frontmatter as it stands, whether or not it keeps to the rules, and the
+/// body.
+fn parsed(text: &str) -> Result<(Value, String), Unusable> {
+    let (yaml, body) = split_frontmatter(text)
+        .ok_or_else(|| Unusable::because("SKILL.md has no YAML frontmatter"))?;
+    let front: Value = serde_saphyr::from_str_with_options(
+        yaml,
+        serde_saphyr::options! {
+            with_snippet: false,
+            strict_booleans: true,
+            duplicate_keys: serde_saphyr::DuplicateKeyPolicy::Error,
+            merge_keys: serde_saphyr::MergeKeyPolicy::AsOrdinary,
+            reject_unsupported_tags: true,
+            non_finite_float_policy: serde_saphyr::NonFiniteFloatPolicy::Reject,
+            budget: serde_saphyr::budget! { max_documents: 1 },
+        },
+    )
+    .map_err(|e| Unusable::in_detail("frontmatter is not valid YAML", e))?;
+    if !front.is_object() {
+        return Err(Unusable::because("frontmatter is not a YAML mapping"));
+    }
     Ok((front, body.to_string()))
+}
+
+/// The name of a skill that is not in a library yet, which is its own if it has
+/// one and that of its folder otherwise, and its frontmatter.
+pub(crate) fn identify(text: &str, folder: &str) -> Result<(String, Value), String> {
+    let own = parsed(text)
+        .ok()
+        .and_then(|(front, _)| front["name"].as_str().map(str::to_string));
+    let name = own.unwrap_or_else(|| folder.to_string());
+    let (front, _) = read_skill_text(text, &name).map_err(|why| why.in_full())?;
+    Ok((name, front))
 }
 
 fn read_skill_dir(library: &str, dir: &Path) -> Result<(Value, String), Unusable> {
@@ -346,9 +366,141 @@ fn instructions(library: &str, dir: &Path) -> Result<PathBuf, String> {
 
 // ── Listing ─────────────────────────────────────────────
 
+/// The skills that the person installed, as one look at the record says.
+///
+/// The library that they are in has a record of what was in each when the
+/// person agreed to it. What is different now is not used, and what has no
+/// record is the person's own.
+struct Installed {
+    /// The library that the record is about, without links. It may be gone.
+    folder: Option<PathBuf>,
+    records: Result<BTreeMap<String, skills::Installed>, String>,
+}
+
+fn without_links(library: &Path) -> Option<PathBuf> {
+    library.canonicalize().ok().or_else(|| {
+        let above = library.parent()?.canonicalize().ok()?;
+        Some(above.join(library.file_name()?))
+    })
+}
+
+impl Installed {
+    fn read(own: &Place) -> Self {
+        Self {
+            folder: without_links(&own.skills()),
+            records: skills::installed(own),
+        }
+    }
+
+    /// Whether the record is about this library, however an assembly names it.
+    fn is_about(&self, library: &str) -> bool {
+        self.folder.is_some() && without_links(Path::new(library)) == self.folder
+    }
+
+    /// The record of the skill at `dir` in `library`. The error says that
+    /// nobody knows.
+    fn of(&self, library: &str, dir: &Path) -> Result<Option<&skills::Installed>, Unusable> {
+        if !self.is_about(library) {
+            return Ok(None);
+        }
+        let name = dir.file_name().and_then(|name| name.to_str());
+        match &self.records {
+            Ok(records) => Ok(name.and_then(|name| records.get(name))),
+            Err(why) => Err(Unusable::in_detail(
+                "the record of installed skills cannot be read",
+                why,
+            )),
+        }
+    }
+
+    /// Those with a record that are not there. Their names stay taken, or a project's
+    /// skill would get the place of one that is only waiting to be repaired.
+    fn missing(&self, library: &str) -> Vec<&str> {
+        let records = self
+            .records
+            .as_ref()
+            .ok()
+            .filter(|_| self.is_about(library));
+        let names = records.into_iter().flat_map(BTreeMap::keys);
+        names
+            .filter(|name| !Path::new(library).join(name).join("SKILL.md").is_file())
+            .map(String::as_str)
+            .collect()
+    }
+
+    /// Whether all of a skill is as it was agreed to.
+    fn check(&self, library: &str, dir: &Path) -> Result<(), Unusable> {
+        let Some(record) = self.of(library, dir)? else {
+            return Ok(());
+        };
+        if !dir.join("SKILL.md").is_file() {
+            return Err(Unusable::because(MISSING));
+        }
+        let now = skills::fingerprints(dir);
+        let now = now.map_err(|why| Unusable::in_detail(CHANGED, why))?;
+        let different = Differences::between(&record.files, &now);
+        if different.is_empty() {
+            return Ok(());
+        }
+        let mut files = [different.changed, different.new, different.gone].concat();
+        files.truncate(5);
+        let files: Vec<_> = files.iter().map(|file| one_line(file)).collect();
+        Err(Unusable::in_detail(CHANGED, files.join(", ")))
+    }
+
+    /// The same for its instructions alone, which is all that the list needs.
+    fn check_instructions(&self, library: &str, dir: &Path) -> Result<(), Unusable> {
+        let Some(record) = self.of(library, dir)? else {
+            return Ok(());
+        };
+        let text = std::fs::read(dir.join("SKILL.md")).unwrap_or_default();
+        let agreed = record
+            .files
+            .get("SKILL.md")
+            .map(|file| file.sha256.as_str());
+        match agreed == Some(sha256_hex(&text).as_str()) {
+            true => Ok(()),
+            false => Err(Unusable::because(CHANGED)),
+        }
+    }
+}
+
+const MISSING: &str = "its SKILL.md is not there. The user can run `lattice skill update` or \
+                       `lattice skill remove` with its name";
+
+const CHANGED: &str = "it has changed since it was installed, so it is not used. The user can \
+                       run `lattice skill update` or `lattice skill remove` with its name";
+
+/// Who may start a skill. Its author can keep one from the model, such as one
+/// that deploys, or from the person, such as one that is only background.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Starts {
+    pub model: bool,
+    pub person: bool,
+}
+
+impl Starts {
+    pub(crate) fn read(front: &Value) -> Self {
+        let no = |value: &Value| match value {
+            Value::Bool(yes) => !yes,
+            Value::String(word) => {
+                ["false", "no", "off"].contains(&word.to_ascii_lowercase().as_str())
+            }
+            _ => false,
+        };
+        // What is not clearly "no" keeps the model from it
+        let kept = &front["disable-model-invocation"];
+        Self {
+            model: kept.is_null() || no(kept),
+            person: !no(&front["user-invocable"]),
+        }
+    }
+}
+
 /// One entry discovered by a directory scan.
 struct Discovered {
     name: String,
+    starts: Starts,
     /// Ok(description) or Err(why this skill is unusable, in our words) —
     /// surfaced in the listing rather than silently dropped, so a broken skill
     /// is a visible problem, not a ghost.
@@ -356,35 +508,47 @@ struct Discovered {
 }
 
 /// Scan the directories in priority order; first occurrence of a name wins.
-fn scan(dirs: &[String]) -> Vec<Discovered> {
+fn scan(own: &Place, dirs: &[String]) -> Vec<Discovered> {
+    let installed = Installed::read(own);
     let mut found: Vec<Discovered> = Vec::new();
     for dir in dirs {
-        let Ok(entries) = std::fs::read_dir(dir) else {
-            continue; // a missing directory is not an error, just empty
-        };
-        let mut names: Vec<PathBuf> = entries
-            .filter_map(|e| e.ok().map(|e| e.path()))
-            .filter(|p| p.is_dir() && p.join("SKILL.md").is_file())
-            .collect();
-        names.sort();
-        for path in names {
+        // A missing directory is not an error, just empty
+        for path in folders(dir) {
             let Some(name) = path.file_name().and_then(|n| n.to_str()).map(String::from) else {
                 continue;
             };
-            if name.starts_with('.') {
-                continue; // hidden, or left from an installation
-            }
             if found.iter().any(|s| s.name == name) {
                 continue; // shadowed by an earlier directory
             }
-            let description = read_skill_dir(dir, &path)
-                .map(|(front, _)| front["description"].as_str().unwrap_or("").to_string())
+            let front = installed
+                .check_instructions(dir, &path)
+                .and_then(|()| read_skill_dir(dir, &path))
+                .map(|(front, _)| front);
+            let starts = Starts::read(front.as_ref().unwrap_or(&Value::Null));
+            let description = front
+                .map(|front| front["description"].as_str().unwrap_or("").to_string())
                 .map_err(|unusable| unusable.what);
-            found.push(Discovered { name, description });
+            found.push(Discovered {
+                name,
+                starts,
+                description,
+            });
+        }
+        for name in installed.missing(dir) {
+            if found.iter().all(|other| other.name != name) {
+                found.push(Discovered {
+                    name: name.to_string(),
+                    starts: Starts::read(&Value::Null),
+                    description: Err(MISSING.to_string()),
+                });
+            }
         }
     }
     found
 }
+
+/// From so many characters on, the list has only names.
+const LONGEST_LIST: usize = 8000;
 
 /// The resident listing: one line per skill, computed by the assembly
 /// generator at startup and carried as the skill-consumer instance's prompt
@@ -393,7 +557,14 @@ fn scan(dirs: &[String]) -> Vec<Discovered> {
 /// A skill has its one line here and cannot begin another, so none can pass
 /// for a part of the prompt that is Lattice's own.
 pub fn listing_prompt(dirs: &[String]) -> Option<String> {
-    let found = scan(dirs);
+    listing_prompt_for(&Place::of_person(), dirs)
+}
+
+/// The same for the person whose directory for Lattice this is.
+pub fn listing_prompt_for(own: &Place, dirs: &[String]) -> Option<String> {
+    let mut found = scan(own, dirs);
+    // The model does not hear of what only the person may start
+    found.retain(|skill| skill.starts.model);
     if found.is_empty() {
         return None;
     }
@@ -403,6 +574,11 @@ pub fn listing_prompt(dirs: &[String]) -> Option<String> {
          and follow the loaded instructions:\n",
     );
     for skill in &found {
+        // Each request pays for this
+        if text.chars().count() > LONGEST_LIST && is_skill_name(&skill.name) {
+            text.push_str(&format!("- {}\n", skill.name));
+            continue;
+        }
         match &skill.description {
             _ if !is_skill_name(&skill.name) => {
                 text.push_str("- (a folder whose name cannot be that of a skill)\n");
@@ -418,12 +594,87 @@ pub fn listing_prompt(dirs: &[String]) -> Option<String> {
     Some(text)
 }
 
+/// One skill, for the person who asks what there is.
+pub struct Listed {
+    pub name: String,
+    /// The folder that it is in
+    pub library: String,
+    /// In the person's own folder, and not in the project's
+    pub yours: bool,
+    /// Where it was installed from
+    pub origin: Option<skills::Origin>,
+    /// Why it is not used
+    pub problem: Option<String>,
+    /// The folder with another of its name, which comes first
+    pub hidden_by: Option<String>,
+}
+
+/// Every skill that is there, used or not, the person's own first.
+pub fn list(own: &Place) -> Result<Vec<Listed>, String> {
+    let mut records = skills::installed(own)?;
+    let installed = Installed::read(own);
+    let mut listed: Vec<Listed> = Vec::new();
+    let mine = own.skills().display().to_string();
+    // In the home directory the two are one
+    let others = default_dirs().into_iter();
+    let others = others.filter(|library| !installed.is_about(library));
+    for library in std::iter::once(mine.clone()).chain(others) {
+        let yours = library == mine;
+        for path in folders(&library) {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            let problem = installed
+                .check(&library, &path)
+                .and_then(|()| read_skill_dir(&library, &path).map(drop));
+            let before = listed.iter().find(|other| other.name == name);
+            listed.push(Listed {
+                hidden_by: before.map(|other| other.library.clone()),
+                origin: yours
+                    .then(|| records.remove(&*name).map(|record| record.origin))
+                    .flatten(),
+                name: name.into_owned(),
+                library: library.clone(),
+                yours,
+                problem: problem.err().map(|why| why.in_full()),
+            });
+        }
+        // Those that are not there keep their names from the project's
+        for (name, record) in std::mem::take(&mut records) {
+            listed.push(Listed {
+                name,
+                library: library.clone(),
+                yours,
+                origin: Some(record.origin),
+                problem: Some(MISSING.to_string()),
+                hidden_by: None,
+            });
+        }
+    }
+    Ok(listed)
+}
+
+/// The folders with a `SKILL.md` in a library, but for hidden ones and what is
+/// left from an installation.
+fn folders(library: &str) -> Vec<PathBuf> {
+    let entries = std::fs::read_dir(library).into_iter().flatten().flatten();
+    let hidden = |path: &Path| {
+        let name = path.file_name().map(|name| name.to_string_lossy());
+        name.is_none_or(|name| name.starts_with('.'))
+    };
+    let mut folders: Vec<_> = entries
+        .map(|entry| entry.path())
+        .filter(|path| !hidden(path) && path.is_dir() && path.join("SKILL.md").is_file())
+        .collect();
+    folders.sort();
+    folders
+}
+
 /// The invokable menu as the listing event's payload: usable skills only
 /// (a broken skill cannot be meaningfully invoked; it stays visible in the
 /// resident prompt listing instead).
-fn menu_payload(dirs: &[String]) -> Value {
-    let skills: Vec<Value> = scan(dirs)
+fn menu_payload(own: &Place, dirs: &[String]) -> Value {
+    let skills: Vec<Value> = scan(own, dirs)
         .into_iter()
+        .filter(|skill| skill.starts.person)
         .filter_map(|s| {
             s.description
                 .ok()
@@ -437,6 +688,8 @@ fn menu_payload(dirs: &[String]) -> Value {
 
 pub struct SkillConsumer {
     dirs: Vec<String>,
+    /// Whose installed skills may be in one of them
+    own: Place,
     max_bytes: usize,
     exclusive: bool,
 }
@@ -459,6 +712,7 @@ impl SkillConsumer {
         let get = |key: &str| config.and_then(|c| c.get(key));
         Self {
             dirs: configured_dirs(config),
+            own: Place::of_person(),
             max_bytes: get("maxBytes").and_then(Value::as_u64).unwrap_or(262_144) as usize,
             exclusive: get("exclusive").and_then(Value::as_bool).unwrap_or(false),
         }
@@ -477,9 +731,10 @@ impl SkillConsumer {
         if !is_skill_name(name) {
             return None; // not a name at all — certainly not one of ours
         }
+        let installed = self.installed();
         for dir in &self.dirs {
             let path = Path::new(dir).join(name);
-            if path.join("SKILL.md").is_file() {
+            if path.join("SKILL.md").is_file() || installed.missing(dir).contains(&name) {
                 return Some((dir, path));
             }
         }
@@ -492,7 +747,7 @@ impl SkillConsumer {
     /// process-hosted library sees an empty ledger and honestly
     /// re-announces a non-empty menu each boot.)
     fn announce_listing(&self, ctx: &mut Ctx, causes: &[&str]) -> Result<(), String> {
-        let payload = menu_payload(&self.dirs);
+        let payload = menu_payload(&self.own, &self.dirs);
         let last_skills = ctx
             .log()
             .scan_back_types(&[SKILL_LISTING], |event, _| {
@@ -522,7 +777,25 @@ impl SkillConsumer {
             return None;
         }
         let (library, dir) = self.resolve(name)?;
-        let (_, body) = read_skill_dir(library, &dir).ok()?;
+        let read = self
+            .installed()
+            .check(library, &dir)
+            .and_then(|()| read_skill_dir(library, &dir));
+        let (front, body) = match read {
+            Ok(skill) => skill,
+            // Or the person would wait for a skill that nobody has loaded
+            Err(why) => {
+                return Some(format!(
+                    "{text}\n\n[Lattice did not load the skill {name}: {}. Tell the user, and do \
+                     not go on as if you had it.]",
+                    // In our words only: this stands for Lattice
+                    why.what
+                ));
+            }
+        };
+        if !Starts::read(&front).person {
+            return None;
+        }
         let body = self.truncate(body);
         Some(if body.contains("$ARGUMENTS") {
             body.replace("$ARGUMENTS", args)
@@ -531,6 +804,10 @@ impl SkillConsumer {
         } else {
             format!("{body}\n\nARGUMENTS: {args}")
         })
+    }
+
+    fn installed(&self) -> Installed {
+        Installed::read(&self.own)
     }
 
     fn truncate(&self, mut content: String) -> String {
@@ -565,8 +842,15 @@ impl SkillConsumer {
             );
         };
         let dir_display = dir.display().to_string();
+        if let Err(why) = self.installed().check(library, &dir) {
+            return unusable(name, &why.in_full());
+        }
 
-        if let Some(file) = arguments["file"].as_str() {
+        // By any name for it, the instructions are the skill itself
+        let main = dir.join("SKILL.md").canonicalize().ok();
+        let is_main = |file: &&str| main.is_some() && dir.join(file).canonicalize().ok() == main;
+        let file = arguments["file"].as_str();
+        if let Some(file) = file.filter(|file| !is_main(file)) {
             if let Err(why) = instructions(library, &dir) {
                 return unusable(name, &why);
             }
@@ -581,10 +865,20 @@ impl SkillConsumer {
             };
         }
 
-        let (_, body) = match read_skill_dir(library, &dir) {
+        let (front, body) = match read_skill_dir(library, &dir) {
             Ok(parsed) => parsed,
             Err(why) => return unusable(name, &why.in_full()),
         };
+        if !Starts::read(&front).model {
+            return error(
+                "skill.not_for_the_model",
+                &format!(
+                    "only the user starts the skill {name:?}, by typing /{name}. Tell them if it \
+                     fits the task"
+                ),
+                "request",
+            );
+        }
         let digest = sha256_hex(body.as_bytes());
 
         let result = json!({
@@ -625,12 +919,24 @@ impl SkillConsumer {
             ));
         }
         let target = dir.join(relative);
-        let confined = target
-            .canonicalize()
-            .ok()
-            .zip(dir.canonicalize().ok())
-            .is_some_and(|(target, root)| target.starts_with(root));
-        if !confined {
+        let within = target.canonicalize().ok();
+        let within = within.zip(dir.canonicalize().ok());
+        let within = within.and_then(|(target, root)| {
+            let within = target.strip_prefix(root).ok()?;
+            Some(within.to_path_buf())
+        });
+        // Nobody looks at what is in a cache, so nobody has agreed to it
+        if within
+            .as_ref()
+            .is_some_and(|path| path.iter().any(crate::fetch::may_be_byproduct))
+        {
+            return Err(error(
+                "skill.invalid_path",
+                "this is a cache or a file of the system, and no part of the skill",
+                "request",
+            ));
+        }
+        if within.is_none() {
             return Err(error(
                 "skill.invalid_path",
                 "the file does not exist or resolves outside the skill folder",
@@ -647,7 +953,53 @@ impl SkillConsumer {
     }
 }
 
+/// What `InstallSkill` is where nobody can be shown what is in a skill: it
+/// names the command that does show it. It changes nothing, so nobody is asked.
+pub fn command_decl() -> Value {
+    json!({
+        "name": "InstallSkill",
+        "description": "Get the command that installs a skill from a local directory or the \
+            https:// address of a git repository. The user has to run it: it shows them what is \
+            in the skill, and asks them. Do not install skills in another way.",
+        "parameters": {
+            "type": "object",
+            "properties": {"source": {"type": "string"}, "reason": {"type": "string"}},
+            "required": ["source"],
+        },
+        "effects": {"reversible": true},
+    })
+}
+
+fn command_for(source: &str) -> Value {
+    let known = |c: char| c.is_ascii_alphanumeric() || "_./:-=+@%,~".contains(c);
+    let begins = source.starts_with(|c: char| c.is_ascii_alphanumeric() || "./~".contains(c));
+    // Shells do not agree on what ends a quotation, so nothing that could
+    let quotable = !source.contains(['\'', '\\']) && one_line(source) == source;
+    // In a quotation, the home directory has to stay outside
+    let (home, rest) = match source.strip_prefix("~/") {
+        Some(rest) => ("~/", rest),
+        None => ("", source),
+    };
+    let (source, note) = match begins && quotable && !rest.starts_with('~') {
+        true if source.chars().all(known) => (source.to_string(), ""),
+        true => (format!("{home}'{rest}'"), ""),
+        false => (
+            "SOURCE".to_string(),
+            "\n\nSOURCE stands for the folder or the https:// address, which has to be typed by \
+             hand here.",
+        ),
+    };
+    json!({"status": "ok", "result": {
+        "text": format!(
+            "Nothing was installed. Ask the user to run this in a terminal. It shows them what \
+             is in the skill before it installs it:\n\nlattice skill add {source}{note}"
+        ),
+    }})
+}
+
 pub struct SkillInstaller {
+    /// Only say how a person installs a skill, see [`command_decl`]
+    by_command: bool,
     install_dir: String,
     exclusive: bool,
 }
@@ -656,6 +1008,7 @@ impl SkillInstaller {
     pub fn from_config(config: Option<&Value>) -> Self {
         let get = |key: &str| config.and_then(|c| c.get(key));
         Self {
+            by_command: get("byCommand").and_then(Value::as_bool).unwrap_or(false),
             install_dir: get("installDir")
                 .and_then(Value::as_str)
                 .map(String::from)
@@ -689,7 +1042,7 @@ impl SkillInstaller {
             );
         }
 
-        let library = match self.library() {
+        let library = match library(Path::new(&self.install_dir)) {
             Ok(library) => library,
             Err(why) => return (error("skill.install_failed", &why, "environment"), None),
         };
@@ -772,29 +1125,33 @@ impl SkillInstaller {
         }
         (payload, Some((name, digest)))
     }
+}
 
-    /// Where skills are installed, ready to take one.
-    ///
-    /// The same rule as for reading them (see [`instructions`]): a repository
-    /// can make a link of the project's own library, and what somebody agreed
-    /// to install here would change a folder somewhere else.
-    fn library(&self) -> Result<PathBuf, String> {
-        let named = Path::new(&self.install_dir);
-        let here = std::env::current_dir()
-            .and_then(|here| here.canonicalize())
-            .map_err(|e| format!("the working directory is unavailable: {e}"))?;
-        let project = Project::around(&here);
-        let real = Walk::along(named)?.end;
-        if project.names(&here, named) && !project.owns(&real) {
-            return Err(format!(
-                "{} is a link that leads outside this project, so nothing was installed",
-                named.display()
-            ));
-        }
-        std::fs::create_dir_all(&real)
-            .map_err(|e| format!("cannot create the install directory: {e}"))?;
-        Ok(real)
+/// Where a project keeps its skills, ready to take one.
+pub fn project_library() -> Result<PathBuf, String> {
+    library(Path::new(&default_dirs()[0]))
+}
+
+/// A library to install into, which is made if need be.
+///
+/// The same rule as for reading them (see [`instructions`]): a repository can
+/// make a link of the project's own library, and what somebody agreed to
+/// install here would change a folder somewhere else.
+fn library(named: &Path) -> Result<PathBuf, String> {
+    let here = std::env::current_dir()
+        .and_then(|here| here.canonicalize())
+        .map_err(|e| format!("the working directory is unavailable: {e}"))?;
+    let project = Project::around(&here);
+    let real = Walk::along(named)?.end;
+    if project.names(&here, named) && !project.owns(&real) {
+        return Err(format!(
+            "{} is a link that leads outside this project, so nothing was installed",
+            named.display()
+        ));
     }
+    std::fs::create_dir_all(&real)
+        .map_err(|e| format!("cannot create the install directory: {e}"))?;
+    Ok(real)
 }
 
 impl Component for SkillInstaller {
@@ -804,7 +1161,10 @@ impl Component for SkillInstaller {
             return;
         }
         let arguments = &event.payload["arguments"];
-        let (mut payload, installed) = if tool == "InstallSkill" {
+        let (mut payload, installed) = if tool == "InstallSkill" && self.by_command {
+            let source = arguments["source"].as_str().unwrap_or("SOURCE");
+            (command_for(source), None)
+        } else if tool == "InstallSkill" {
             self.install(arguments, ctx)
         } else {
             (
@@ -875,7 +1235,7 @@ impl Component for SkillConsumer {
                 ctx.fail("refresh skill listing", error, &[]);
                 return;
             }
-            ctx.set_prompt(listing_prompt(&self.dirs));
+            ctx.set_prompt(listing_prompt_for(&self.own, &self.dirs));
             return;
         }
         let tool = event.payload["tool"].as_str().unwrap_or("");
@@ -904,7 +1264,7 @@ impl Component for SkillConsumer {
             ctx.fail("refresh skill listing", error, &[]);
             return;
         }
-        ctx.set_prompt(listing_prompt(&self.dirs));
+        ctx.set_prompt(listing_prompt_for(&self.own, &self.dirs));
     }
 }
 

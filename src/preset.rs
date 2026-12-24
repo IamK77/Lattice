@@ -635,6 +635,31 @@ fn validate_model_endpoint(adapter: &str, model: &str, base_url: &str) -> Result
     Ok(())
 }
 
+/// Where `InstallSkill` only names a command, it is offered as that, and nobody
+/// is asked about it. One that installs for real keeps its declaration, which
+/// is what makes the gate ask: in an assembly of the person's own, and in a
+/// recipe that was captured earlier.
+pub(crate) fn offer_the_command(
+    registry: &mut HashMap<String, ComponentManifest>,
+    assembly: &AssemblyManifest,
+) {
+    let installers: Vec<_> = assembly
+        .instances
+        .values()
+        .filter(|instance| instance.component == skill_library::INSTALLER)
+        .collect();
+    let names_a_command = |instance: &ComponentInstance| {
+        let config = instance.config.as_ref();
+        config.is_some_and(|config| config["byCommand"] == true)
+    };
+    if installers.is_empty() || !installers.into_iter().all(names_a_command) {
+        return;
+    }
+    if let Some(manifest) = registry.get_mut(skill_library::INSTALLER) {
+        manifest.tools = vec![skill_library::command_decl()];
+    }
+}
+
 /// Local implementations, without consulting mutable product configuration.
 /// Captured assemblies use these factories without rebuilding their recipe.
 pub(crate) fn builtin_implementations(
@@ -920,7 +945,11 @@ pub fn standard_at_depth(cfg: &PresetConfig, depth: u64) -> Result<StandardAssem
     // The resident skill listing is computed here, at assembly time, and
     // carried as the instance's prompt override; a restart re-scans. No
     // skills = no fragment = zero resident cost.
-    let skill_dirs = skill_library::default_dirs();
+    // The person's own come first, so that no project can put another in the
+    // place of one that is in use
+    let own = crate::skills::Place::of_person();
+    let mut skill_dirs = vec![own.skills().display().to_string()];
+    skill_dirs.extend(skill_library::default_dirs());
     let mut skills_config = json!({"dirs": skill_dirs});
     if let Some(listing) = skill_library::listing_prompt(&skill_dirs) {
         skills_config["prompt"] = json!(listing);
@@ -1096,7 +1125,7 @@ pub fn standard_at_depth(cfg: &PresetConfig, depth: u64) -> Result<StandardAssem
             ),
             (
                 "skill-installer".to_string(),
-                instance(skill_library::INSTALLER, Some(json!({"dirs": skill_dirs})), TOOLS),
+                instance(skill_library::INSTALLER, Some(json!({"byCommand": true})), TOOLS),
             ),
         ]
         .into(),
@@ -1144,6 +1173,9 @@ pub fn standard_at_depth(cfg: &PresetConfig, depth: u64) -> Result<StandardAssem
             );
         }
     }
+
+    // After the last instance has come
+    offer_the_command(&mut registry, &assembly);
 
     let installed: Vec<_> = assembly
         .instances
@@ -1425,7 +1457,7 @@ pub const EXPERTS: &[Expert<'static>] = &[
         name: "worker",
         description: "Reads, searches, and runs commands. Use when the work needs doing, \
                       not just finding out — but you will not see the steps.",
-        tools: &["fs", "fs-write", "search", "shell", "skill-installer"],
+        tools: &["fs", "fs-write", "search", "shell"],
         prompt: "You are a worker. You were sent one job and you do it. Whoever sent you \
                  will see only your final reply, so it must say what you actually changed \
                  — which files, what happened — and say plainly what you did not finish.",

@@ -12,13 +12,11 @@ use lattice::view::printable;
 use lattice::CancellationToken;
 use serde_json::{json, Map, Value};
 
-#[path = "mcp_commands/terminal.rs"]
-mod terminal;
 #[cfg(test)]
 #[path = "mcp_commands/tests.rs"]
 mod tests;
 
-use terminal::Terminal;
+use crate::terminal::{self, barred, quoted, Terminal};
 
 const USAGE: &str = "\
 usage: lattice mcp add NAME [--env NAME=VALUE]... [--cwd DIR] -- COMMAND [ARGUMENT]...
@@ -401,19 +399,6 @@ fn program(files: &Files, name: &str, launch: &Launch) -> String {
     text
 }
 
-/// One word as a shell would need it, so that its ends can be seen.
-fn quoted(word: &str) -> String {
-    let plain = |c: char| c.is_ascii_alphanumeric() || "_./:-=+@%,".contains(c);
-    match !word.is_empty() && word.chars().all(plain) {
-        true => word.into(),
-        false => {
-            // In one line, so that no part of it looks like one of ours
-            let word = printable(&word.replace('\'', r"'\''")).replace('\n', r"\u{a}");
-            format!("'{word}'")
-        }
-    }
-}
-
 /// Everything the server says about itself and its tools. Its own text stands
 /// behind a bar, so that none of it can pass for ours. Outside of it, a tool
 /// has the name that Lattice gives it, which is made of known letters.
@@ -527,36 +512,6 @@ fn earlier(old: &ConfirmedTool, now: &ConfirmedTool, width: usize) -> String {
     text += &barred(&printable(description), width);
     text += &barred(&printable(&format!("parameters: {parameters}")), width);
     text
-}
-
-/// The lines are broken here and not by the terminal, which would go on without
-/// a bar.
-fn barred(text: &str, width: usize) -> String {
-    const BAR: &str = "    | ";
-    let room = width.saturating_sub(BAR.len() + 1).max(20);
-    let mut shown = String::new();
-    for line in text.split('\n') {
-        shown += BAR;
-        let mut used = 0;
-        let mut rest = line.chars().peekable();
-        while let Some(c) = rest.next() {
-            // The selector takes no place, and makes the symbol before it wide
-            let columns = match (c, rest.peek()) {
-                ('\u{fe0f}', _) => 0,
-                (c, Some('\u{fe0f}')) => 1 + lattice::wrap::char_cols(c),
-                (c, _) => lattice::wrap::char_cols(c),
-            };
-            if used + columns > room {
-                shown.push('\n');
-                shown += BAR;
-                used = 0;
-            }
-            shown.push(c);
-            used += columns;
-        }
-        shown.push('\n');
-    }
-    shown
 }
 
 fn agreement(server: &Server, confirmed: &Confirmed) -> String {

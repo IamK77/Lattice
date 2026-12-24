@@ -24,6 +24,8 @@ const ENTRIES: &[&str] = &[
     "expert-activations",
     "mcp.json",
     "mcp.lock.json",
+    "skills",
+    "skills.lock.json",
 ];
 
 /// Whether writing to `path` would change one of Lattice's own settings.
@@ -106,6 +108,8 @@ mod tests {
             "home/.lattice",
             "home/.lattice/trust.json",
             "home/.lattice/prompts/deeper/still.md",
+            "home/.lattice/skills/review/SKILL.md",
+            "home/.lattice/skills.lock.json",
             "project/../home/.lattice/trust.json",
             "project/missing/../../home/.lattice/trust.json",
             "project/directory/trust.json",

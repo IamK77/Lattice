@@ -16,6 +16,8 @@ use crate::view::printable;
 
 mod copy;
 mod git;
+
+pub(crate) use copy::{is_byproduct, may_be_byproduct, Most};
 #[cfg(test)]
 mod tests;
 
@@ -45,6 +47,18 @@ fn failed(why: impl Into<String>) -> FetchError {
     FetchError::Failed(why.into())
 }
 
+/// A source that is here, with nothing chosen from it yet. Dropping it takes
+/// away what was fetched.
+#[derive(Debug)]
+pub(crate) struct Obtained {
+    room: tempfile::TempDir,
+    library: PathBuf,
+    root: PathBuf,
+    begun: Instant,
+    /// Which one it is, if it came from a repository
+    pub commit: Option<String>,
+}
+
 /// What was fetched, still in a folder of its own within the library. Dropping
 /// it takes everything away that has not been put in place.
 #[derive(Debug)]
@@ -64,6 +78,21 @@ pub(crate) enum NotPlaced {
 impl Fetched {
     pub fn folder(&self) -> PathBuf {
         self.room.path().join("content")
+    }
+
+    /// The folder of its own that all of it is in.
+    pub fn room(&self) -> PathBuf {
+        self.room.path().to_path_buf()
+    }
+
+    /// Take what has this name in the library out of the way. It goes when this
+    /// is dropped.
+    pub fn set_aside(&self, name: &str) -> std::io::Result<()> {
+        let old = self.room.path().join("old");
+        match std::fs::rename(self.library.join(name), old) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            moved => moved,
+        }
     }
 
     /// Put it into the library under this name, whole or not at all.
@@ -128,9 +157,10 @@ impl Source {
         }
         if !url.username().is_empty() || url.password().is_some() {
             return Err(
-                "the address holds a name or a password. The record of this conversation has \
-                 it now, so change the password if it is a real one. Then clone the repository \
-                 yourself and give the folder"
+                "the address holds a name or a password. It stays wherever the address was \
+                 written: in the record of a conversation, or in the history of your shell. \
+                 Change the password if it is a real one, clone the repository yourself, and \
+                 give the folder"
                     .to_string(),
             );
         }
@@ -138,34 +168,57 @@ impl Source {
     }
 }
 
-/// Fetch `source` into a new folder within `library`, which has to exist.
+/// Fetch all of `source` into a new folder within `library`, which has to exist.
 pub(crate) fn fetch(
     source: &str,
     library: &Path,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<Fetched, FetchError> {
-    let source = Source::read(source).map_err(failed)?;
-    fetch_from(&source, "https", library, TIME, cancelled)
+    obtain(source, None, library, cancelled)?.take(None, &copy::MOST, cancelled)
 }
 
-/// `protocol` is the one that git may speak. Tests have no `https` server.
-fn fetch_from(
-    source: &Source,
-    protocol: &str,
+/// Get `source`, for a repository at `reference`: a branch, a tag or a commit.
+pub(crate) fn obtain(
+    source: &str,
+    reference: Option<&str>,
     library: &Path,
-    time: Duration,
     cancelled: &dyn Fn() -> bool,
-) -> Result<Fetched, FetchError> {
-    let begun = Instant::now();
-    let go_on = || match (cancelled(), begun.elapsed() > time) {
+) -> Result<Obtained, FetchError> {
+    let source = Source::read(source).map_err(failed)?;
+    obtain_from(&source, reference, "https", library, TIME, cancelled)
+}
+
+/// Whether a source is a repository, whatever is at its address.
+pub(crate) fn is_repository(source: &str) -> bool {
+    matches!(Source::read(source), Ok(Source::Repository(_)))
+}
+
+fn no_room(error: std::io::Error) -> FetchError {
+    failed(format!("cannot prepare the installation: {error}"))
+}
+
+/// Whether to go on, for what has begun at `begun` and may take `time`.
+fn go_on(begun: Instant, time: Duration, cancelled: &dyn Fn() -> bool) -> Result<(), FetchError> {
+    match (cancelled(), begun.elapsed() > time) {
         (true, _) => Err(FetchError::Cancelled),
         (_, true) => Err(failed(format!(
             "the source was not here after {} seconds",
             time.as_secs()
         ))),
         _ => Ok(()),
-    };
-    let no_room = |e: std::io::Error| failed(format!("cannot prepare the installation: {e}"));
+    }
+}
+
+/// `protocol` is the one that git may speak. Tests have no `https` server.
+fn obtain_from(
+    source: &Source,
+    reference: Option<&str>,
+    protocol: &str,
+    library: &Path,
+    time: Duration,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Obtained, FetchError> {
+    let begun = Instant::now();
     // Without links, for git, which runs somewhere else
     let library = library.canonicalize().map_err(no_room)?;
     clear(&library);
@@ -173,8 +226,7 @@ fn fetch_from(
         .prefix(&format!("{ROOM}-"))
         .tempdir_in(&library)
         .map_err(no_room)?;
-    let content = room.path().join("content");
-    let left_out = match source {
+    let (root, commit) = match source {
         // It would arrive as Git's own files, and not as those that are in it
         Source::Folder(folder)
             if folder.join("HEAD").is_file()
@@ -186,20 +238,69 @@ fn fetch_from(
                 "this is a Git repository without a working folder. Clone it and give the folder",
             ))
         }
-        Source::Folder(folder) => copy::folder(folder, &content, room.path(), &copy::MOST, &go_on)?,
+        Source::Folder(_) if reference.is_some() => {
+            return Err(failed(
+                "a folder has no branches or tags to choose from. It is taken as it is",
+            ))
+        }
+        Source::Folder(folder) if !folder.is_dir() => {
+            return Err(failed(format!(
+                "there is no folder {}: {FOLDER_OR_ADDRESS}",
+                quoted(&folder.display().to_string(), 200),
+            )))
+        }
+        Source::Folder(folder) => (folder.canonicalize().map_err(no_room)?, None),
         Source::Repository(url) => {
             let home = room.path().join("home");
             std::fs::create_dir(&home).map_err(no_room)?;
             let clone = room.path().join("clone");
-            git::clone(url.as_str(), protocol, &clone, &home, &go_on)?;
-            copy::folder(&clone, &content, room.path(), &copy::MOST, &go_on)?
+            let git = git::Git {
+                protocol,
+                home: &home,
+                go_on: &|| go_on(begun, time, cancelled),
+            };
+            let commit = git.clone(url.as_str(), reference, &clone)?;
+            (clone, Some(commit))
         }
     };
-    Ok(Fetched {
+    Ok(Obtained {
         room,
         library,
-        left_out,
+        root,
+        begun,
+        commit,
     })
+}
+
+impl Obtained {
+    /// The folders in it that have a file of this name, from the top, each as
+    /// its path in it. No more than `most`.
+    pub fn folders_with(&self, file: &str, most: usize) -> Vec<PathBuf> {
+        copy::folders_with(&self.root, file, most)
+    }
+
+    /// Copy one folder of it, or all of it, to where it can be put in place.
+    pub fn take(
+        self,
+        folder: Option<&Path>,
+        most: &Most,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Fetched, FetchError> {
+        let from = match folder {
+            None => self.root.clone(),
+            Some(folder) => copy::within(&self.root, folder).map_err(failed)?,
+        };
+        let content = self.room.path().join("content");
+        let begun = self.begun;
+        let left_out = copy::folder(&from, &content, self.room.path(), most, &|| {
+            go_on(begun, TIME, cancelled)
+        })?;
+        Ok(Fetched {
+            room: self.room,
+            library: self.library,
+            left_out,
+        })
+    }
 }
 
 /// Take away what fetches left here that were killed.

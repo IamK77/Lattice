@@ -11,11 +11,15 @@ release. Published artifacts and their publication dates are recorded in
 
 - `lattice --resume` opens a conversation that branches from another one (`EventLog::fork` in `lattice-core`), and `lattice -c` finds it like any other. What the first conversation has running or allowed stays there: a branch starts without its permissions for the conversation, timers, watches, background commands and experts, and the model is told so with your next message.
 - Before `Write` or `Edit` changes a file, Lattice keeps what was in it, in a folder of the conversation that only you can read, and records which file changes and how. Nothing uses this yet. It is there so that a later version can take back changes, including those made from now on. What was overwritten may hold secrets, such as an old `.env`. Not kept are files larger than 8 MiB, what commands change, and anything in a conversation that is one `.jsonl` file.
+- `lattice skill add` installs a skill for all of your projects, from a folder or an `https://` address of a Git repository. It shows the whole `SKILL.md`, the other files, and where it is from before it asks. `lattice skill list`, `update` and `remove` do the rest. A skill that has changed since it was installed is not used until you update or remove it. See [Skills](docs/guides/skills.md).
+- Skills in `~/.lattice/skills` are there in every project, also for `lattice -p` and experts, and come before those of the project. A folder of that name that you had already is used from now on.
+- A skill with `disable-model-invocation: true` is there for you only, with `/name`, and one with `user-invocable: false` for the model only.
 
 ### Changed
 
 - In the Terminal that comes with macOS, Lattice calls you with a system notification as well as the bell, which nobody notices when its sound is off. macOS shows it under the name of Script Editor, whose notifications have to be allowed; see [Getting started](docs/guides/getting-started.md). Lattice starts `/usr/bin/osascript` for that, with nothing but the fixed text and the name of the project directory. In tmux, in screen, and over ssh, only the bell rings, as before.
 - In a terminal inside Neovim, Vim or Emacs, Lattice no longer takes it for the one around it, where it could stay silent. The bell rings; Neovim passes it on only after `set belloff=`. In the Terminal of macOS the notification appears there, too.
+- `InstallSkill`, which the model calls, no longer installs from an address that is all you got to see. It gives the model the `lattice skill add` command for you to run. The expert `worker` can no longer install skills. An assembly of your own keeps the tool as it was.
 - The model can load a skill at once. `LoadSkill` was among the tools that it has to look up first, although the system prompt tells it to call it, so the first use in each conversation cost one more request.
 - A skill that the model loads again is not repeated while its instructions are unchanged and still in the conversation as the model sees it. When a compaction has taken them away, or the skill has changed, they come in full.
 

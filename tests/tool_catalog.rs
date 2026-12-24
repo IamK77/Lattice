@@ -367,3 +367,109 @@ fn nothing_deferred_means_nothing_said() {
         "an assembly that hides nothing should not explain how to find nothing"
     );
 }
+
+/// Nothing here can show the person what is in a skill, so the model gets the
+/// command that does, and nobody is asked.
+#[test]
+fn installing_a_skill_is_a_command_for_the_person() {
+    if own_home::ran_in_own_home() {
+        return;
+    }
+    let calls = json!([
+        {"id": "1", "tool": "InstallSkill",
+         "arguments": {"source": "https://example.com/skills", "reason": "r"}},
+        {"id": "2", "tool": "UseDeferredTool",
+         "arguments": {"tool": "InstallSkill", "arguments": {"source": "./my skills/a"}}},
+        {"id": "3", "tool": "InstallSkill", "arguments": {"source": "~/skills/a"}},
+        {"id": "6", "tool": "InstallSkill", "arguments": {"source": "~/my skills/a"}},
+        {"id": "7", "tool": "InstallSkill", "arguments": {"source": "~else/my skills"}},
+        {"id": "4", "tool": "InstallSkill", "arguments": {"source": "\\'; touch no; #"}},
+        {"id": "5", "tool": "InstallSkill", "arguments": {"source": "--project"}},
+    ]);
+    let script = json!({"script": [
+        {"status": "ok", "toolCalls": calls},
+        {"status": "ok", "text": "done"},
+    ]});
+    let events = run(&scripted(script), "install it");
+    let text = |call: &str| {
+        let answer = events
+            .iter()
+            .find(|e| e.event_type == ce::TOOL_EXEC_COMPLETED && e.payload["call"] == call);
+        let answer = answer.expect("an answer").payload.clone();
+        assert_eq!(answer["status"], "ok", "{answer}");
+        answer["result"]["text"].as_str().unwrap().to_string()
+    };
+    assert!(text("1").ends_with("\n\nlattice skill add https://example.com/skills"));
+    assert!(text("2").ends_with("\n\nlattice skill add './my skills/a'"));
+    assert!(text("3").ends_with("\n\nlattice skill add ~/skills/a"));
+    assert!(text("6").ends_with("\n\nlattice skill add ~/'my skills/a'"));
+    for odd in ["4", "5", "7"] {
+        let text = text(odd);
+        assert!(text.contains("\n\nlattice skill add SOURCE\n\n"), "{text}");
+        assert!(!text.contains("touch") && !text.contains("--"), "{text}");
+    }
+    assert!(!events
+        .iter()
+        .any(|e| e.event_type.contains("authorization_requested")));
+    assert!(!events.iter().any(|e| e.event_type == "skill.installed"));
+}
+
+/// One that installs for real keeps the declaration that makes the gate ask,
+/// however it came into the assembly.
+#[test]
+fn an_installer_of_the_persons_own_is_still_asked_about() {
+    if own_home::ran_in_own_home() {
+        return;
+    }
+    use lattice::components::skill_library;
+    use lattice::ComponentInstance;
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = scripted(json!({"script": []}));
+    let admits = |cfg: &PresetConfig| {
+        let (registry, _, assembly) = preset::standard(cfg).unwrap();
+        assert!(assembly
+            .instances
+            .values()
+            .any(|i| i.component == skill_library::INSTALLER));
+        let tool = &registry[skill_library::INSTALLER].tools[0];
+        tool["effects"]["admits"] == "skills"
+    };
+    assert!(!admits(&cfg), "the standard one names a command");
+
+    // In an assembly of their own
+    let (_, _, standard) = preset::standard(&cfg).unwrap();
+    let mut own = standard.clone();
+    let installer = own.instances.get_mut("skill-installer").unwrap();
+    installer.config = Some(json!({"dirs": [dir.path()]}));
+    let path = dir.path().join("own.json");
+    let write = |assembly: &lattice::AssemblyManifest| {
+        let slots = ["model", "cmodel", "ctx"];
+        let document = json!({"components": [], "assembly": assembly, "runtimeSlots": slots});
+        std::fs::write(&path, document.to_string()).unwrap();
+    };
+    write(&own);
+    cfg.assembly = Some(path.clone());
+    assert!(admits(&cfg));
+
+    // One that has none, and gets it from what was installed later
+    let mut without = standard;
+    without.instances.remove("skill-installer");
+    let is_about = |end: &str| end.starts_with("skill-installer.");
+    without
+        .wires
+        .retain(|wire| !is_about(&wire.from) && !is_about(&wire.to));
+    write(&without);
+    let overlay = dir.path().join("overlay.json");
+    let instance = ComponentInstance::new(skill_library::INSTALLER, Some(json!({"dirs": []})));
+    let document = json!({
+        "components": [],
+        "instances": {"later": instance},
+        "wires": [
+            {"from": "trust.forward", "to": "later.execute"},
+            {"from": "later.outcome", "to": "loop.tools"},
+        ],
+    });
+    std::fs::write(&overlay, document.to_string()).unwrap();
+    cfg.overlay = Some(overlay);
+    assert!(admits(&cfg));
+}

@@ -12,8 +12,10 @@ not retained as compatibility aliases. Existing ledgers are not rewritten.
 | `skill-library` | `skill-consumer` | `LoadSkill`, slash expansion, listing and refresh |
 | `skill-library` | `skill-installer` | `InstallSkill` |
 
-The standard assembly and worker include both file providers and both skill
-providers. Explorer includes the reader, search tools and skill consumer;
+The standard assembly includes both file providers and both skill providers.
+Its installer has `"byCommand": true`: it gives the model a command for the
+person and installs nothing. Worker includes both file providers and the skill
+consumer. Explorer includes the reader, search tools and skill consumer;
 researcher includes web tools and the skill consumer. Neither read-only expert
 has an installation or user-file mutation tool. Their deferred tool catalogs
 are filtered against the declarations of their actual assembled instances.

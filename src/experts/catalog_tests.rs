@@ -7,11 +7,15 @@ use crate::preset::PresetConfig;
 use serde_json::json;
 
 pub(super) fn setup() -> (tempfile::TempDir, Catalog, Candidate, Activation) {
+    setup_with(definition())
+}
+
+fn setup_with(definition: Definition) -> (tempfile::TempDir, Catalog, Candidate, Activation) {
     let (directory, definitions) = fixture();
     put(
         &definitions,
         Scope::Project,
-        &serde_json::to_vec(&definition()).unwrap(),
+        &serde_json::to_vec(&definition).unwrap(),
     );
     let candidate = definitions.read(Scope::Project, "reviewer").unwrap();
     let ledger = directory.path().join("approval.jsonl");
@@ -309,4 +313,46 @@ fn invalid_activation_is_rejected_before_a_human_question_is_needed() {
         .contains("Read and report evidence."));
     args["definition"]["instructions"] = json!("Replaced after inspection");
     assert!(catalog.review(&args).is_err());
+}
+
+/// It gets the command that installs a skill. A recipe from before that
+/// installs for real, starts as well, and is still asked about.
+#[test]
+fn an_expert_that_may_install_skills_starts_now_and_as_it_was() {
+    if crate::own_home::ran_in_own_home() {
+        return;
+    }
+    use crate::components::skill_library::{installer_manifest, INSTALLER};
+    let mut definition = definition();
+    definition.capabilities = vec![Capability::Read, Capability::SkillInstall];
+    let (_directory, catalog, candidate, activation) = setup_with(definition);
+    let model = crate::models::Entry {
+        id: candidate.definition.model.clone(),
+        adapter: "scripted".into(),
+        model: "m".into(),
+        base_url: String::new(),
+        key_env: String::new(),
+        profile: None,
+    };
+    let defaults = &catalog.config.defaults;
+    let mut recipe = Execution::capture(&candidate, &activation, &model, defaults).unwrap();
+    let admits = |recipe: &Execution| {
+        let template = recipe.template().unwrap();
+        template.registry[INSTALLER].tools[0]["effects"]["admits"] == "skills"
+    };
+    assert!(!admits(&recipe));
+    let installer = recipe
+        .assembly
+        .instances
+        .get_mut("skill-installer")
+        .unwrap();
+    installer.config = Some(json!({"dirs": ["./.lattice/skills"]}));
+    recipe
+        .components
+        .insert(INSTALLER.into(), installer_manifest());
+    assert!(admits(&recipe));
+    // Not one that says it only names the command, and installs
+    let harmless = vec![crate::components::skill_library::command_decl()];
+    recipe.components.get_mut(INSTALLER).unwrap().tools = harmless;
+    assert!(recipe.template().is_err());
 }

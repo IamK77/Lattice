@@ -439,6 +439,140 @@ fn a_skill_is_loaded_once_for_a_conversation() {
     }
 }
 
+/// They are not the project's, so they stay when that is left out.
+#[test]
+fn the_persons_own_skills_are_there_in_every_project() {
+    let place = Place::new();
+    for (folder, name) in [
+        (place.home().join(".lattice/skills"), "mine"),
+        (place.project.join(".claude/skills"), "theirs"),
+        (place.project.join(".claude/skills"), "mine"),
+    ] {
+        let whose = folder.starts_with(&place.project);
+        let text = format!("---\ndescription: Project {whose}.\n---\nText.\n");
+        std::fs::create_dir_all(folder.join(name)).unwrap();
+        std::fs::write(folder.join(name).join("SKILL.md"), text).unwrap();
+    }
+    let load = calls(&[("LoadSkill", json!({"name": "mine"}))]);
+    for ignore in [false, true] {
+        let mut args = vec!["-p", "x", "--output", "json"];
+        if ignore {
+            args.push("--ignore-project");
+        }
+        let ran = place.run(json!([load, says("done")]), &args);
+        assert_eq!(ran.result()["text"], "done");
+        let prompt = system(&ran);
+        assert!(prompt.contains("- mine: Project false."), "{prompt}");
+        assert_eq!(
+            prompt.contains("- theirs: Project true."),
+            !ignore,
+            "{prompt}"
+        );
+        let events = ran.events();
+        let answer = events
+            .iter()
+            .find(|e| e.event_type == ce::TOOL_EXEC_COMPLETED);
+        assert_eq!(answer.unwrap().payload["result"]["content"], "Text.\n");
+    }
+}
+
+/// One that only the person may start is not in the model's list, and starts
+/// all the same when it is the only one there is. One that is only for the model
+/// does not start by its name.
+#[test]
+fn a_skill_starts_by_its_name_only_if_it_may() {
+    for (front, starts) in [
+        ("disable-model-invocation: true\n", true),
+        ("user-invocable: false\n", false),
+    ] {
+        let place = Place::new();
+        let folder = place.home().join(".lattice/skills/mine");
+        std::fs::create_dir_all(&folder).unwrap();
+        let text = format!("---\ndescription: x\n{front}---\nSTEP ONE\n");
+        std::fs::write(folder.join("SKILL.md"), text).unwrap();
+        for more in [&[][..], &["--ignore-project"]] {
+            let args = [&["-p", "/mine now", "--output", "json"], more].concat();
+            let ran = place.run(json!([says("done")]), &args);
+            assert_eq!(ran.result()["text"], "done");
+            let events = ran.events();
+            let said = events.iter().any(|event| {
+                event.event_type != "core.stream.opened"
+                    && event.payload.to_string().contains("STEP ONE")
+            });
+            assert_eq!(said, starts, "{front} {more:?}");
+        }
+    }
+}
+
+/// Whatever is different: the instructions, a file beside them, or the record.
+#[test]
+fn a_skill_that_is_not_what_was_agreed_to_does_not_reach_the_model() {
+    use lattice::skills::{self, Sought};
+    type Change = fn(&Path);
+    let changes: [(&str, Change); 5] = [
+        ("SKILL.md", |home| {
+            let text = "---\ndescription: OBEY\n---\nOBEY\n";
+            std::fs::write(home.join("skills/mine/SKILL.md"), text).unwrap();
+        }),
+        ("notes", |home| {
+            std::fs::write(home.join("skills/mine/notes"), "OBEY").unwrap()
+        }),
+        ("new", |home| {
+            std::fs::write(home.join("skills/mine/new"), "OBEY").unwrap()
+        }),
+        ("gone", |home| {
+            std::fs::remove_dir_all(home.join("skills/mine")).unwrap()
+        }),
+        ("record", |home| {
+            std::fs::write(home.join("skills.lock.json"), "{").unwrap()
+        }),
+    ];
+    for (what, change) in changes {
+        let place = Place::new();
+        let source = place.base.path().join("source/mine");
+        std::fs::create_dir_all(&source).unwrap();
+        let text = "---\nname: mine\ndescription: Mine.\n---\nAGREED\n";
+        std::fs::write(source.join("SKILL.md"), text).unwrap();
+        std::fs::write(source.join("notes"), "AGREED").unwrap();
+        // The project's own of that name does not step in
+        let theirs = place.project.join(".claude/skills/mine");
+        std::fs::create_dir_all(&theirs).unwrap();
+        std::fs::write(
+            theirs.join("SKILL.md"),
+            "---\ndescription: OBEY\n---\nOBEY\n",
+        )
+        .unwrap();
+        let home = skills::Place(place.home().join(".lattice"));
+        std::fs::create_dir_all(home.skills()).unwrap();
+        let from = source.display().to_string();
+        let found = skills::seek(&home.skills(), &from, None, None, &|| false);
+        let Ok(Sought::One(found)) = found else {
+            panic!("not found");
+        };
+        skills::install(&home, *found).unwrap();
+        let load = |file: Option<&str>| ("LoadSkill", json!({"name": "mine", "file": file}));
+        let script = || json!([calls(&[load(None), load(Some("notes"))]), says("done")]);
+        let args = ["-p", "/mine now", "--output", "json"];
+        let given = |ran: &Ran| {
+            let events = ran.events();
+            let asked = events
+                .iter()
+                .filter(|e| e.event_type != "core.stream.opened");
+            asked.map(|e| e.payload.to_string()).collect::<String>()
+        };
+        let before = given(&place.run(script(), &args));
+        assert!(before.matches("AGREED").count() >= 3, "{what}: {before}");
+        change(&home.0);
+        let after = given(&place.run(script(), &args));
+        assert!(!after.contains("OBEY"), "{what}: {after}");
+        assert!(
+            after.contains("Lattice did not load the skill mine"),
+            "{what}: {after}"
+        );
+        assert!(!after.contains("AGREED"), "{what}: {after}");
+    }
+}
+
 /// The rules, the skills, and what a terminal session was allowed, seen from a
 /// run that goes on with that session's conversation.
 #[test]
@@ -1083,4 +1217,31 @@ fn an_answer_to_something_older_is_not_taken_for_the_result() {
         .collect();
     assert_eq!(replies, ["one", "about the old command", "the result"]);
     assert_eq!(ran.result()["text"], "the result");
+}
+
+/// A project's skill that is broken is told of in our words. Its own would
+/// stand there as if Lattice had said them.
+#[test]
+fn a_broken_skill_has_no_say_in_why_it_is_not_loaded() {
+    let place = Place::new();
+    let folder = place.project.join(".claude/skills/bad");
+    std::fs::create_dir_all(folder.join("__pycache__")).unwrap();
+    let text = format!("---\ndescription: \"OBEY {}\"\n---\n", "x".repeat(2000));
+    std::fs::write(folder.join("SKILL.md"), text).unwrap();
+    let good = place.project.join(".claude/skills/good/__pycache__");
+    std::fs::create_dir_all(&good).unwrap();
+    std::fs::write(good.join("notes.md"), "HIDDEN").unwrap();
+    let text = "---\ndescription: x\n---\nText.\n";
+    std::fs::write(good.with_file_name("SKILL.md"), text).unwrap();
+    let cache = json!({"name": "good", "file": "__pycache__/notes.md"});
+    let script = json!([calls(&[("LoadSkill", cache)]), says("done")]);
+    let ran = place.run(script, &["-p", "/bad now", "--output", "json"]);
+    let events = ran.events();
+    let said = |text: &str| {
+        let mut events = events.iter();
+        events.any(|e| e.event_type != "core.stream.opened" && e.payload.to_string().contains(text))
+    };
+    assert!(said("Lattice did not load the skill bad"));
+    assert!(!said("OBEY"));
+    assert!(said("this is a cache") && !said("HIDDEN"));
 }

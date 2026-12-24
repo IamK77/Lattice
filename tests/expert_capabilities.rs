@@ -67,8 +67,11 @@ fn run_form(
     }
     assembly.instances.get_mut("skills").unwrap().config =
         Some(json!({"dirs":[root.join("skills")]}));
+    // The standard assembly only names a command. This one installs.
     if let Some(installer) = assembly.instances.get_mut("skill-installer") {
         installer.config = Some(json!({"dirs":[root.join("skills")]}));
+        let manifest = registry.get_mut(skill_library::INSTALLER).unwrap();
+        manifest.tools = skill_library::installer_manifest().tools;
     }
     assembly.instances.get_mut("trust").unwrap().config = Some(json!({
         "stance":"deny", "grants":root.join("grants.json")
@@ -209,11 +212,11 @@ fn install_fixture(root: &Path) -> Value {
 }
 
 #[test]
-fn read_only_experts_cannot_install_even_with_a_grant() {
+fn experts_cannot_install_even_with_a_grant() {
     if own_home::ran_in_own_home() {
         return;
     }
-    for role in ["explorer", "researcher"] {
+    for role in ["explorer", "researcher", "worker"] {
         let dir = tempfile::tempdir().unwrap();
         let args = install_fixture(dir.path());
         let events = run(
@@ -241,35 +244,33 @@ fn read_only_experts_cannot_install_even_with_a_grant() {
 }
 
 #[test]
-fn main_and_worker_install_and_refresh_with_a_causal_notification() {
+fn an_installation_refreshes_with_a_causal_notification() {
     if own_home::ran_in_own_home() {
         return;
     }
-    for role in ["main", "worker"] {
-        let dir = tempfile::tempdir().unwrap();
-        let args = install_fixture(dir.path());
-        let events = run(
-            dir.path(),
-            role,
-            json!([{"id":"install","tool":"InstallSkill","arguments":args}]),
-            "Install fixture.",
-        );
-        assert_eq!(result(&events, "install")["status"], "ok");
-        assert!(dir.path().join("skills/example/SKILL.md").exists());
-        let wake = events
+    let dir = tempfile::tempdir().unwrap();
+    let args = install_fixture(dir.path());
+    let events = run(
+        dir.path(),
+        "main",
+        json!([{"id":"install","tool":"InstallSkill","arguments":args}]),
+        "Install fixture.",
+    );
+    assert_eq!(result(&events, "install")["status"], "ok");
+    assert!(dir.path().join("skills/example/SKILL.md").exists());
+    let wake = events
+        .iter()
+        .find(|e| e.event_type == ce::WAKE && e.source == "skill-installer")
+        .unwrap();
+    assert!(events.iter().any(|e| e.event_type == skill_library::SKILL_LISTING && e.causes.contains(&wake.id)), "explicit notification must refresh the menu even when the directory did not exist at restore");
+    assert_eq!(
+        events
             .iter()
-            .find(|e| e.event_type == ce::WAKE && e.source == "skill-installer")
-            .unwrap();
-        assert!(events.iter().any(|e| e.event_type == skill_library::SKILL_LISTING && e.causes.contains(&wake.id)), "explicit notification must refresh the menu even when the directory did not exist at restore");
-        assert_eq!(
-            events
-                .iter()
-                .filter(|e| e.event_type == ce::MODEL_CALL_COMPLETED)
-                .count(),
-            2,
-            "refresh must not start an extra model turn"
-        );
-    }
+            .filter(|e| e.event_type == ce::MODEL_CALL_COMPLETED)
+            .count(),
+        2,
+        "refresh must not start an extra model turn"
+    );
 }
 
 #[test]
@@ -339,9 +340,10 @@ fn expert_catalogs_only_advertise_active_instances() {
                 );
             }
         }
-        for name in ["Write", "Edit", "InstallSkill"] {
+        for name in ["Write", "Edit"] {
             assert_eq!(available.contains(&name), expert.name == "worker");
         }
+        assert!(!available.contains(&"InstallSkill"));
         assert!(!registry.contains_key("fs-tools"));
         assert!(!registry.contains_key("skill-library"));
     }
@@ -357,7 +359,7 @@ fn split_providers_work_across_the_process_bridge() {
     std::fs::write(dir.path().join("probe.txt"), "original").unwrap();
     let events = run_form(
         dir.path(),
-        "worker",
+        "main",
         json!([
             {"id":"read","tool":"Read","arguments":{"path":"probe.txt"}},
             {"id":"write","tool":"Write","arguments":{"path":"new.txt","content":"new"}},
@@ -421,7 +423,7 @@ fn failed_installs_do_not_announce_a_change() {
     .unwrap();
     let events = run(
         dir.path(),
-        "worker",
+        "main",
         json!([{"id":"install","tool":"InstallSkill","arguments":args}]),
         "Try the invalid fixture.",
     );

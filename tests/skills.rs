@@ -1645,3 +1645,112 @@ fn a_source_that_is_neither_a_folder_nor_an_https_address_is_refused() {
         assert!(std::fs::read_dir(library.path()).unwrap().next().is_none());
     }
 }
+
+// ── Who may start a skill, and who installs one ─────────
+
+#[test]
+fn a_skill_says_who_may_start_it() {
+    let root = tempfile::tempdir().unwrap();
+    for (name, front) in [
+        (
+            "both",
+            "disable-model-invocation: false\nuser-invocable: true\n",
+        ),
+        ("person", "disable-model-invocation: true\n"),
+        ("word", "disable-model-invocation: \"yes\"\n"),
+        ("model", "user-invocable: false\n"),
+    ] {
+        let front = format!("description: About {name}.\n{front}");
+        write_skill(root.path(), name, &front, "Text.\n");
+        std::fs::write(root.path().join(name).join("notes"), "notes").unwrap();
+    }
+    let dirs = [root.path().display().to_string()];
+    let listing = skill_library::listing_prompt(&dirs).unwrap();
+    for (name, listed) in [
+        ("both", true),
+        ("person", false),
+        ("word", false),
+        ("model", true),
+    ] {
+        assert_eq!(
+            listing.contains(&format!("- {name}: ")),
+            listed,
+            "{listing}"
+        );
+    }
+    let load = |id: &str, name: &str, file: Option<&str>| json!({"id": id, "tool": "LoadSkill", "arguments": {"name": name, "file": file}});
+    let calls = [
+        load("1", "both", None),
+        load("2", "person", None),
+        load("3", "person", Some("./SKILL.md")),
+        load("4", "person", Some("notes")),
+        load("5", "model", None),
+    ];
+    let script = json!({"script": [
+        {"status": "ok", "toolCalls": calls},
+        {"status": "ok", "text": "done"},
+    ]});
+    let events = run_scripted(root.path(), script);
+    let answer = |id: &str| {
+        let answers = skill_completions(&events);
+        let answer = answers.into_iter().find(|e| e.payload["call"] == id);
+        answer.unwrap().payload.clone()
+    };
+    for (id, status) in [
+        ("1", "ok"),
+        ("2", "error"),
+        ("3", "error"),
+        ("4", "ok"),
+        ("5", "ok"),
+    ] {
+        assert_eq!(answer(id)["status"], status, "{id}");
+    }
+    assert!(answer("2")["error"]["message"]
+        .to_string()
+        .contains("/person"));
+    // By another way to its instructions, on a disk that ignores letter case too
+    let script = json!({"script": [
+        {"status": "ok", "toolCalls": [
+            load("1", "person", Some("skill.md")),
+            load("2", "person", Some("docs/../SKILL.md")),
+            load("3", "both", Some("docs/SKILL.md")),
+        ]},
+        {"status": "ok", "text": "done"},
+    ]});
+    let docs = root.path().join("both/docs");
+    std::fs::create_dir(&docs).unwrap();
+    std::fs::write(docs.join("SKILL.md"), "Another file.").unwrap();
+    std::fs::create_dir(root.path().join("person/docs")).unwrap();
+    let others = run_scripted(root.path(), script);
+    for answer in skill_completions(&others) {
+        match answer.payload["call"] == "3" {
+            true => assert_eq!(answer.payload["result"]["content"], "Another file."),
+            false => assert_eq!(answer.payload["status"], "error"),
+        }
+    }
+
+    let menu = events
+        .iter()
+        .find(|e| e.event_type == skill_library::SKILL_LISTING);
+    let menu = menu.unwrap().payload["skills"].as_array().unwrap().clone();
+    let names: Vec<_> = menu.iter().map(|skill| &skill["name"]).collect();
+    assert_eq!(names, ["both", "person", "word"]);
+}
+
+/// Each request pays for the list, so many skills do not make it grow without
+/// an end. The model still knows that they are there.
+#[test]
+fn a_long_list_goes_on_with_names_alone() {
+    let root = tempfile::tempdir().unwrap();
+    let about = "Ein Text für jeden. ".repeat(20);
+    for n in 0..60 {
+        let front = format!("description: {about}\n");
+        write_skill(root.path(), &format!("skill-{n:02}"), &front, "Text.\n");
+    }
+    let dirs = [root.path().display().to_string()];
+    let listing = skill_library::listing_prompt(&dirs).unwrap();
+    assert!(listing.contains("- skill-00: Ein Text"), "{listing}");
+    assert!(listing.ends_with("- skill-58\n- skill-59\n"), "{listing}");
+    let length = listing.chars().count();
+    assert!((8000..10_000).contains(&length), "{length}");
+}
