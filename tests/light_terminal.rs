@@ -7,8 +7,8 @@ use std::{
     fs::File,
     io::{Read, Write},
     num::NonZeroU16,
-    os::fd::FromRawFd,
-    os::unix::process::CommandExt,
+    os::fd::{AsRawFd, FromRawFd},
+    os::unix::process::{CommandExt, ExitStatusExt},
     process::{Child, Command, Stdio},
     sync::mpsc,
     time::{Duration, Instant},
@@ -144,6 +144,16 @@ impl Terminal {
             .flat_map(|row| (0..COLS).map(move |col| screen.cell(row, col).unwrap()))
             .filter(|cell| !cell.is_wide_continuation() && cell.bgcolor() == vt100::Color::Default)
             .count()
+    }
+
+    /// Whether the terminal handles lines and shows what is typed, as a shell
+    /// expects it.
+    fn is_cooked(&self) -> bool {
+        let mut now = unsafe { std::mem::zeroed::<libc::termios>() };
+        let read = unsafe { libc::tcgetattr(self.keyboard.as_raw_fd(), &mut now) };
+        assert_eq!(read, 0);
+        let cooked = libc::ICANON | libc::ECHO;
+        now.c_lflag & cooked == cooked
     }
 
     fn quit(mut self) -> Vec<u8> {
@@ -313,4 +323,36 @@ fn the_terminal_reports_its_focus_only_while_lattice_runs() {
     let last = |sent: &str| bytes.rfind(sent).unwrap();
     assert!(last("\x1b[?1004l") > last("\x1b[?1004h"));
     assert!(last("\x1b[?1004l") < last("\x1b[?1049l"));
+}
+
+/// This works without the interface, which could be stuck.
+#[test]
+fn a_signal_ends_lattice_and_gives_the_terminal_back() {
+    for signal in [libc::SIGTERM, libc::SIGHUP] {
+        let home = tempfile::tempdir().unwrap();
+        let mut terminal = Terminal::asked(home.path());
+        terminal.send(WHITE);
+        terminal.wait("backdrop", |t| t.bare_cells() == 0);
+        assert!(!terminal.is_cooked());
+        assert_eq!(unsafe { libc::kill(terminal.child.id() as i32, signal) }, 0);
+        let status = terminal.child.wait().unwrap();
+        assert_eq!(status.signal(), Some(signal), "the shell learns the reason");
+        assert!(terminal.is_cooked());
+        while let Ok(next) = terminal.output.recv() {
+            terminal.bytes.extend_from_slice(&next);
+        }
+        let bytes = String::from_utf8_lossy(&terminal.bytes);
+        // The cursor color, the reports of the focus, the mouse and of pastes,
+        // and the screen.
+        for (on, off) in [
+            ("\x1b]12;#", "\x1b]112\x1b\\"),
+            ("\x1b[?1004h", "\x1b[?1004l"),
+            ("\x1b[?1000h", "\x1b[?1000l"),
+            ("\x1b[?2004h", "\x1b[?2004l"),
+            ("\x1b[?1049h", "\x1b[?1049l"),
+        ] {
+            let last = |sent: &str| bytes.rfind(sent).unwrap_or_else(|| panic!("no {sent:?}"));
+            assert!(last(off) > last(on), "{signal}: {on:?} stayed");
+        }
+    }
 }

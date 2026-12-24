@@ -1161,12 +1161,16 @@ fn tui_loop(
     mut startup: Option<StartupTrace>,
     initial: initialization::Main,
     diagnostics: &mut diagnostics::Capture,
-) -> (std::io::Result<()>, tabs::Shutdown, shutdown::Trace) {
+) -> (
+    std::thread::Result<std::io::Result<()>>,
+    tabs::Shutdown,
+    shutdown::Trace,
+) {
     let (mut ui, tab_config, main_ledger) = match initial.install(session, &mut startup) {
         Ok(initial) => initial,
         Err(error) => {
             return (
-                Err(error),
+                Ok(Err(error)),
                 tabs::Shutdown::default(),
                 shutdown::Trace::start(),
             )
@@ -1187,7 +1191,9 @@ fn tui_loop(
     let way = notify::Way::of(|name| std::env::var(name).ok());
     let mut watch = notify::Watch::new(way, std::time::Instant::now());
 
-    let result = (|| {
+    // After a panic the terminal must not wait for the conversations to end,
+    // which it would if they were dropped on the way out of here.
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         input.settle()?;
         loop {
             ui.tick = ui.tick.wrapping_add(1);
@@ -1285,7 +1291,7 @@ fn tui_loop(
                 redraw = true;
             }
         }
-    })();
+    }));
     let trace = shutdown::Trace::start();
     (result, tabs.release_sessions(), trace)
 }
