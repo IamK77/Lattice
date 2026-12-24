@@ -126,10 +126,29 @@ pub(super) fn experts_dir() -> Option<PathBuf> {
 /// shared ledger index handles empty files and all supported layouts. Project
 /// selection uses the process directory, not the tool confinement setting.
 fn past_ledgers(home: &Path) -> Vec<PathBuf> {
-    match std::env::current_dir() {
+    let mut ledgers = match std::env::current_dir() {
         Ok(cwd) => lattice::ledgers::here(home, &cwd),
         Err(_) => lattice::ledgers::all(home),
-    }
+    };
+    ledgers.retain(|ledger| !is_unseen(ledger));
+    ledgers
+}
+
+/// In a conversation that is made while the person is in another one, until
+/// they are in it. If Lattice ends before that, nobody knows of it, and going on
+/// with the newest one must not lead there.
+const UNSEEN: &str = "unseen";
+
+pub(super) fn nobody_has_seen(ledger: &Path) -> std::io::Result<()> {
+    std::fs::write(ledger.join(UNSEEN), "")
+}
+
+pub(super) fn has_been_seen(ledger: &Path) -> std::io::Result<()> {
+    std::fs::remove_file(ledger.join(UNSEEN))
+}
+
+fn is_unseen(ledger: &Path) -> bool {
+    ledger.join(UNSEEN).exists()
 }
 
 /// The host that `lattice -p` records, also in the names of its ledgers.
@@ -154,7 +173,7 @@ fn latest(home: &Path, scripted: bool) -> Option<PathBuf> {
     };
     // Looking at every conversation takes longer, and is seldom needed
     newest
-        .filter(|ledger| is_scripted(ledger) == scripted)
+        .filter(|ledger| is_scripted(ledger) == scripted && !is_unseen(ledger))
         .or_else(|| {
             past_ledgers(home)
                 .into_iter()

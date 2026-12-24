@@ -10,6 +10,8 @@ mod tests;
 
 #[path = "panels/background.rs"]
 pub(super) mod background;
+#[path = "panels/canvas.rs"]
+mod canvas;
 #[path = "panels/components.rs"]
 pub(super) mod components;
 #[path = "panels/compose.rs"]
@@ -28,6 +30,8 @@ pub(super) mod models;
 pub(super) mod navigation;
 #[path = "panels/reference.rs"]
 pub(super) mod reference;
+#[path = "panels/undo.rs"]
+pub(super) mod undo;
 #[path = "panels/usage.rs"]
 pub(super) mod usage;
 
@@ -38,6 +42,7 @@ pub(super) const PANELS: &[(&str, &[&str])] = &[
     ("setup", &["Session", "Config", "Models", "Components"]),
     ("work", &["Background", "Experts"]),
     ("grants", &["Grants"]),
+    ("undo", &["Undo"]),
 ];
 pub(super) const AT_COMMANDS: (usize, usize) = (0, 0);
 pub(super) const AT_CONTEXT: (usize, usize) = (1, 0);
@@ -50,6 +55,7 @@ pub(super) const AT_COMPONENTS: (usize, usize) = (2, 3);
 pub(super) const AT_BACKGROUND: (usize, usize) = (3, 0);
 pub(super) const AT_EXPERTS: (usize, usize) = (3, 1);
 pub(super) const AT_GRANTS: (usize, usize) = (4, 0);
+pub(super) const AT_UNDO: (usize, usize) = (5, 0);
 
 pub(super) fn panel_tabs(panel: usize) -> &'static [&'static str] {
     PANELS.get(panel).map(|(_, t)| *t).unwrap_or(&[])

@@ -13,7 +13,7 @@ use std::path::PathBuf;
 use serde_json::{json, Value};
 
 use crate::components::{
-    anthropic_model, context_gate, environment, fs_tools, fs_watch, interactions_model,
+    anthropic_model, context_gate, environment, file_undo, fs_tools, fs_watch, interactions_model,
     minimal_loop, net_tools, openai_model, project_rules, responses_model, scripted_model,
     search_tools, shell_tools, silent_ui, skill_library, subagent, timer_tools, tool_catalog,
     trust_policy, web_search, workshop_sink,
@@ -684,6 +684,7 @@ pub(crate) fn builtin_implementations(
         (scripted_model::NAME, scripted_model::manifest()),
         (fs_tools::READER, fs_tools::reader_manifest()),
         (fs_tools::WRITER, fs_tools::writer_manifest()),
+        (file_undo::NAME, file_undo::manifest()),
         (
             crate::components::browser_tools::NAME,
             crate::components::browser_tools::manifest(),
@@ -806,6 +807,10 @@ pub(crate) fn builtin_implementations(
     factories.insert(
         fs_tools::WRITER.to_string(),
         Box::new(|c| Box::new(fs_tools::FsWriter::from_config(c))),
+    );
+    factories.insert(
+        file_undo::NAME.to_string(),
+        Box::new(|c| Box::new(file_undo::FileUndo::from_config(c))),
     );
     factories.insert(
         search_tools::NAME.to_string(),
@@ -1043,6 +1048,10 @@ pub fn standard_at_depth(cfg: &PresetConfig, depth: u64) -> Result<StandardAssem
             (
                 "fs-write".to_string(),
                 instance(fs_tools::WRITER, confine("root"), TOOLS),
+            ),
+            (
+                "undo".to_string(),
+                instance(file_undo::NAME, None, &[]),
             ),
             (
                 // Looking costs only reading here — the same questions asked
@@ -1402,6 +1411,9 @@ fn standard_wires() -> Vec<Wire> {
         Wire::new("ui.answer", "shell.answer"),
         // Background command finishes → wakes the loop as fresh input
         Wire::new("shell.wake", "loop.input"),
+        // The person takes changes back; the model hears of it at its next turn
+        Wire::new("ui.answer", "undo.request"),
+        Wire::new("undo.wake", "loop.input"),
         Wire::new("trust.forward", "net.execute"),
         Wire::new("trust.forward", "search-web.execute"),
         Wire::new("search-web.outcome", "loop.tools"),
