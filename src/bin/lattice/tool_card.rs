@@ -149,7 +149,8 @@ pub(super) fn render(
     let worth_showing = expanded
         || card.status == ToolStatus::Failed
         || card.changed.is_some()
-        || card.name == "Run";
+        || card.name == "Run"
+        || card.is_sent_off();
     if !worth_showing && out.len() > 1 {
         lines.push((
             Line::from(vec![

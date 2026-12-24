@@ -1,27 +1,42 @@
-//! The commands a conversation is waiting for, folded from its ledger.
+//! The commands and experts a conversation is waiting for, folded from its
+//! ledger.
 //!
 //! A command is listed from the moment the shell says that its process runs
 //! until its call has an outcome. A request for a command is not enough: a gate
-//! may be holding it, and nothing runs yet.
+//! may be holding it, and nothing runs yet. An expert is listed from the moment
+//! it is sent, even if it waits for others to be done first.
 
 use std::collections::HashMap;
 use std::io;
 
 use crate::components::shell_tools::{COMMAND_STARTED, MOVE_CHANNEL};
+use crate::components::subagent::{STREAM_BEGAN, STREAM_REQUESTED};
 use crate::{core_events as ce, EventEnvelope, LogReader};
 
 #[cfg(test)]
 #[path = "commands/tests.rs"]
 mod tests;
 
+/// What it is that the conversation waits for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Command,
+    /// An expert, which has begun, or waits for others to be done.
+    Expert {
+        began: bool,
+    },
+}
+
+/// A command, or an expert, that the conversation waits for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Command {
+    pub kind: Kind,
     /// The request it runs for. This is what identifies it, here and to
     /// [`Session::move_to_background`](crate::Session::move_to_background).
     pub started: String,
-    /// The command, on one line
+    /// The command, or the name of the expert and its task, on one line
     pub summary: String,
-    /// When its process started, in epoch milliseconds
+    /// When its process started or it was sent, in epoch milliseconds
     pub since: Option<i64>,
     /// Somebody asked for it to go on in the background, and it has not been
     /// settled yet whether it does.
@@ -30,7 +45,10 @@ pub struct Command {
     asked: u64,
 }
 
-/// Why a command is not waited for any more.
+/// As much as anybody reads on one line. The task of an expert may be pages long.
+const LINE_CHARS: usize = 400;
+
+/// Why something is not waited for any more.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Ending {
     /// It goes on in the background.
@@ -81,7 +99,7 @@ impl Commands {
         &self.waiting
     }
 
-    /// Take in the next event, and say which commands it settled.
+    /// Take in the next event, and say what it settled.
     pub fn observe(&mut self, event: &EventEnvelope) -> Vec<(Command, Ending)> {
         match event.event_type.as_str() {
             // The process that waited for them is gone.
@@ -95,19 +113,24 @@ impl Commands {
             }
             // The agent does not wait for what it put in the background itself.
             COMMAND_STARTED if event.payload["background"] != true => {
-                if let Some(started) = event.causes.first() {
-                    let command = event.payload["commandPreview"].as_str().unwrap_or_default();
-                    let call = event.payload["call"].as_str().unwrap_or_default();
-                    let asked = self.asked.get(call).copied().unwrap_or(event.seq);
-                    let at = self.waiting.partition_point(|other| other.asked <= asked);
-                    let command = Command {
-                        started: started.clone(),
-                        summary: command.split_whitespace().collect::<Vec<_>>().join(" "),
-                        since: crate::timestamp::parse_millis(&event.time),
-                        moving: false,
-                        asked,
-                    };
-                    self.waiting.insert(at, command);
+                let command = event.payload["commandPreview"].as_str().unwrap_or_default();
+                self.wait_for(event, Kind::Command, one_line(command));
+            }
+            STREAM_REQUESTED if event.payload["background"] == false => {
+                let expert = event.payload["expert"].as_str().unwrap_or("expert");
+                let task = event.payload["prompt"].as_str().unwrap_or_default();
+                let mut summary = one_line(expert);
+                let task = one_line(task);
+                if !task.is_empty() {
+                    summary.push_str(&format!(" · {task}"));
+                }
+                self.wait_for(event, Kind::Expert { began: false }, summary);
+            }
+            STREAM_BEGAN => {
+                for expert in &mut self.waiting {
+                    if event.causes.contains(&expert.started) {
+                        expert.kind = Kind::Expert { began: true };
+                    }
                 }
             }
             ce::EXTERNAL_INPUT if event.payload["channel"] == MOVE_CHANNEL => {
@@ -137,10 +160,46 @@ impl Commands {
         Vec::new()
     }
 
-    /// Note a request to move a command, before the ledger shows it.
+    /// List what runs for the request that `event` names as its first cause.
+    fn wait_for(&mut self, event: &EventEnvelope, kind: Kind, summary: String) {
+        let Some(started) = event.causes.first() else {
+            return;
+        };
+        let call = event.payload["call"].as_str().unwrap_or_default();
+        let asked = self.asked.get(call).copied().unwrap_or(event.seq);
+        let at = self.waiting.partition_point(|other| other.asked <= asked);
+        let command = Command {
+            kind,
+            started: started.clone(),
+            summary,
+            since: crate::timestamp::parse_millis(&event.time),
+            moving: false,
+            asked,
+        };
+        self.waiting.insert(at, command);
+    }
+
+    /// Note a request to move one of them, before the ledger shows it.
     pub fn expect_move(&mut self, started: &str) {
         for command in &mut self.waiting {
             command.moving |= command.started == started;
         }
     }
+}
+
+/// The words of `text`, without anything that is not text.
+fn one_line(text: &str) -> String {
+    let words = text.split(|c: char| c.is_whitespace() || c.is_control());
+    let mut line = String::new();
+    for word in words.filter(|word| !word.is_empty()) {
+        if !line.is_empty() {
+            line.push(' ');
+        }
+        let room = LINE_CHARS.saturating_sub(line.chars().count());
+        if room == 0 {
+            break;
+        }
+        line.extend(word.chars().take(room));
+    }
+    line
 }

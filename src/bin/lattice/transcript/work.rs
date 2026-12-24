@@ -55,8 +55,10 @@ pub(crate) fn folded_work(group: &[Entry], folded: bool) -> Line<'static> {
         .count();
     let plural = if steps == 1 { "step" } else { "steps" };
     // Only a call with a result can say so. One that was cut off, or goes on,
-    // may have changed something without a word.
-    let over = |c: &&ToolCard| matches!(c.status, ToolStatus::Ok | ToolStatus::Failed);
+    // may have changed something without a word. So may an expert that was left
+    // to work: its call is over, and it is not.
+    let over =
+        |c: &&ToolCard| matches!(c.status, ToolStatus::Ok | ToolStatus::Failed) && !c.is_sent_off();
     let tail = match changed.len() {
         0 if cards.iter().all(over) => " and changed nothing".to_string(),
         0 => String::new(),
@@ -80,12 +82,16 @@ pub(crate) fn folded_work(group: &[Entry], folded: bool) -> Line<'static> {
             Style::default().fg(ERR),
         ));
     }
-    for (status, label) in [
-        (ToolStatus::Cancelled, "stopped"),
-        (ToolStatus::Background, "running in background"),
-        (ToolStatus::Unknown, "outcome unknown"),
+    let with = |status| cards.iter().filter(|c| c.status == status).count();
+    for (count, label) in [
+        (with(ToolStatus::Cancelled), "stopped"),
+        (with(ToolStatus::Background), "running in background"),
+        (
+            cards.iter().filter(|c| c.is_sent_off()).count(),
+            "sent to background",
+        ),
+        (with(ToolStatus::Unknown), "outcome unknown"),
     ] {
-        let count = cards.iter().filter(|card| card.status == status).count();
         if count > 0 {
             spans.push(Span::styled(
                 format!(" · {count} {label}"),
@@ -185,5 +191,13 @@ mod tests {
             let expected = format!("ran 2 steps and changed a.rs{label}  (Ctrl-O)");
             assert_eq!(folded, expected);
         }
+        // No card is ever told that such an expert is done.
+        let mut expert = card(Some("b"), ToolStatus::Ok, None);
+        if let Entry::Tool(card) = &mut expert {
+            card.name = "AskExpert".into();
+            card.output = vec!["Moved to the background".into()];
+        }
+        let folded = said(&[done(), expert]);
+        assert_eq!(folded, "ran 2 steps · 1 sent to background  (Ctrl-O)");
     }
 }

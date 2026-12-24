@@ -24,7 +24,7 @@ pub(crate) fn keys() -> Vec<(String, String)> {
         ("Tab", "complete a /command"),
         ("wheel / PgUp/PgDn", "scroll the transcript"),
         ("Ctrl-O / click", "fold or unfold a tool's output"),
-        ("Ctrl-B", "move a running command to the background"),
+        ("Ctrl-B", "move a command or an expert to the background"),
         ("Esc", "interrupt · back to the bottom"),
         ("Ctrl-C", "clear the input line (interrupt when busy)"),
         ("Ctrl-L", "clear the screen (the log keeps it)"),
