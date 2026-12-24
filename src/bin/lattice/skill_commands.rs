@@ -169,7 +169,7 @@ fn add(place: &Place, wanted: &Wanted) -> Result<(), String> {
     }
     let hidden = match wanted.project {
         true => Vec::new(),
-        false => hidden_by(&name),
+        false => skill_library::in_project(&name),
     };
     let mut text = shown(&found, &hidden, terminal.width());
     if wanted.project && skills_of(place, &name) {
@@ -458,16 +458,6 @@ fn several(folders: &[String], more: bool) -> String {
         "it has several skills. Choose one of them:\n{}{more}",
         folders.join("\n")
     )
-}
-
-/// The folders of this project with a skill of the name, which a skill of the
-/// person's own comes before.
-fn hidden_by(name: &str) -> Vec<String> {
-    let there = skill_library::default_dirs().into_iter();
-    there
-        .map(|library| format!("{}/{name}", library.trim_start_matches("./")))
-        .filter(|folder| Path::new(folder).join("SKILL.md").is_file())
-        .collect()
 }
 
 fn from(origin: &Origin) -> String {

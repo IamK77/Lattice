@@ -37,6 +37,9 @@ use crate::skills::{self, Differences, Place};
 
 use super::model_common::{answer_index, is_chosen_answer};
 use super::place::{Project, Walk};
+use super::settings::{self, NotOurs};
+
+pub mod asking;
 
 pub const CONSUMER: &str = "skill-consumer";
 pub const INSTALLER: &str = "skill-installer";
@@ -997,24 +1000,45 @@ fn command_for(source: &str) -> Value {
     }})
 }
 
-pub struct SkillInstaller {
+#[derive(Default, serde::Deserialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+struct InstallerSettings {
     /// Only say how a person installs a skill, see [`command_decl`]
     by_command: bool,
-    install_dir: String,
+    /// Show the person what is in a skill and ask, see [`asking`]
+    asks: bool,
+    install_dir: Option<String>,
+    /// Where skills are read from. The first is the one to install into.
+    dirs: Option<Vec<String>>,
     exclusive: bool,
+    /// Of the consumer, whose settings some assemblies give to this one as well
+    #[serde(rename = "maxBytes")]
+    _max_bytes: NotOurs,
+    #[serde(rename = "prompt")]
+    _prompt: NotOurs,
+}
+
+pub struct SkillInstaller {
+    settings: Result<InstallerSettings, String>,
+    install_dir: String,
+    asking: asking::Asking,
 }
 
 impl SkillInstaller {
     pub fn from_config(config: Option<&Value>) -> Self {
-        let get = |key: &str| config.and_then(|c| c.get(key));
+        let settings: Result<InstallerSettings, _> = settings::read(config);
+        let settings = settings.and_then(|settings| match settings.asks && settings.by_command {
+            true => Err("`asks` and `byCommand` exclude each other".to_string()),
+            false => Ok(settings),
+        });
+        let named = settings.as_ref().ok().and_then(|settings| {
+            let first = || settings.dirs.as_ref()?.first().cloned();
+            settings.install_dir.clone().or_else(first)
+        });
         Self {
-            by_command: get("byCommand").and_then(Value::as_bool).unwrap_or(false),
-            install_dir: get("installDir")
-                .and_then(Value::as_str)
-                .map(String::from)
-                .or_else(|| configured_dirs(config).first().cloned())
-                .unwrap_or_else(|| "./.lattice/skills".into()),
-            exclusive: get("exclusive").and_then(Value::as_bool).unwrap_or(false),
+            settings,
+            install_dir: named.unwrap_or_else(|| default_dirs()[0].clone()),
+            asking: asking::Asking::default(),
         }
     }
 
@@ -1127,6 +1151,16 @@ impl SkillInstaller {
     }
 }
 
+/// The folders of this project with a skill of the name, which a skill of the
+/// person's own comes before.
+pub fn in_project(name: &str) -> Vec<String> {
+    let there = default_dirs().into_iter();
+    there
+        .map(|library| format!("{}/{name}", library.trim_start_matches("./")))
+        .filter(|folder| Path::new(folder).join("SKILL.md").is_file())
+        .collect()
+}
+
 /// Where a project keeps its skills, ready to take one.
 pub fn project_library() -> Result<PathBuf, String> {
     library(Path::new(&default_dirs()[0]))
@@ -1155,13 +1189,53 @@ fn library(named: &Path) -> Result<PathBuf, String> {
 }
 
 impl Component for SkillInstaller {
+    fn restore(&mut self, ctx: &mut Ctx) {
+        if self.settings.as_ref().is_ok_and(|settings| settings.asks) {
+            if let Err(error) = self.asking.restore(ctx) {
+                ctx.fail("look for questions about skills", error.to_string(), &[]);
+            }
+        }
+    }
+
     fn handle(&mut self, _port: &str, event: &EventEnvelope, ctx: &mut Ctx) {
         let tool = event.payload["tool"].as_str().unwrap_or("");
-        if tool != "InstallSkill" && !self.exclusive {
+        let InstallerSettings {
+            by_command,
+            asks,
+            exclusive,
+            ..
+        } = match &self.settings {
+            Ok(settings) => settings,
+            Err(problem) => {
+                if event.event_type == ce::TOOL_EXEC_STARTED && tool == "InstallSkill" {
+                    let mut payload = settings::refusal(INSTALLER, problem);
+                    payload["call"] = event.payload["call"].clone();
+                    ctx.emit(
+                        "outcome",
+                        EventDraft::new(ce::TOOL_EXEC_COMPLETED, &[&event.id], payload),
+                    );
+                }
+                return;
+            }
+        };
+        let answered = match event.event_type.as_str() {
+            ce::EXTERNAL_INPUT => Some(self.asking.answer(event, ctx)),
+            ce::INTERRUPTED => Some(self.asking.stop(event, ctx)),
+            _ if *asks && tool == "InstallSkill" => Some(self.asking.begin(event, ctx)),
+            _ => None,
+        };
+        if let Some(answered) = answered {
+            if let Err(error) = answered {
+                let about = std::slice::from_ref(&event.id);
+                ctx.fail("ask about a skill", error, about);
+            }
+            return;
+        }
+        if tool != "InstallSkill" && !exclusive {
             return;
         }
         let arguments = &event.payload["arguments"];
-        let (mut payload, installed) = if tool == "InstallSkill" && self.by_command {
+        let (mut payload, installed) = if tool == "InstallSkill" && *by_command {
             let source = arguments["source"].as_str().unwrap_or("SOURCE");
             (command_for(source), None)
         } else if tool == "InstallSkill" {

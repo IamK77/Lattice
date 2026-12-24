@@ -606,6 +606,12 @@ pub fn standard(cfg: &PresetConfig) -> Result<StandardAssembly, String> {
     standard_at_depth(cfg, 0)
 }
 
+/// The same for a program that shows a person what is in a skill, and asks. An
+/// assembly of the person's own stays as it is.
+pub fn with_cards(cfg: &PresetConfig) -> Result<StandardAssembly, String> {
+    assemble(cfg, 0, cfg.assembly.is_none())
+}
+
 /// Export the selected baseline, excluding installation additions. Re-importing
 /// it with the same overlay must not turn installs into protected baseline slots.
 pub fn assembly_document(cfg: &PresetConfig) -> Result<Value, String> {
@@ -658,6 +664,56 @@ pub(crate) fn offer_the_command(
     if let Some(manifest) = registry.get_mut(skill_library::INSTALLER) {
         manifest.tools = vec![skill_library::command_decl()];
     }
+}
+
+/// The wires of an installer that asks, besides those of any installer.
+fn wires_to_ask() -> [Wire; 3] {
+    [
+        Wire::new("operations.answered", "skill-installer.answer"),
+        Wire::new("ui.interrupt", "skill-installer.control"),
+        Wire::new("skill-installer.interrupted", "loop.faults"),
+    ]
+}
+
+/// Declared only here, and not for every installer: an expert that was captured
+/// earlier starts only if the declarations of its components are as they were.
+fn let_the_installer_ask(
+    registry: &mut HashMap<String, ComponentManifest>,
+    assembly: &mut AssemblyManifest,
+) {
+    let Some(installer) = assembly.instances.get_mut("skill-installer") else {
+        return;
+    };
+    installer.config = Some(json!({"asks": true}));
+    assembly.wires.extend(wires_to_ask());
+    let asking = skill_library::asking::asking_manifest();
+    registry.insert(asking.name.clone(), asking);
+}
+
+/// An overlay can bring an installer that asks nobody. What makes the gate ask
+/// about that one is its declaration, and there is one for all of them. So the
+/// standard one goes back to naming the command.
+fn ask_only_if_all_do(
+    registry: &mut HashMap<String, ComponentManifest>,
+    assembly: &mut AssemblyManifest,
+) {
+    let mut installers = assembly
+        .instances
+        .iter()
+        .filter(|(_, instance)| instance.component == skill_library::INSTALLER);
+    if installers.all(|(name, _)| name == "skill-installer") {
+        return;
+    }
+    if let Some(installer) = assembly.instances.get_mut("skill-installer") {
+        installer.config = Some(json!({"byCommand": true}));
+    }
+    let asks = |wire: &Wire| {
+        let mut these = wires_to_ask().into_iter();
+        these.any(|other| other.from == wire.from && other.to == wire.to)
+    };
+    assembly.wires.retain(|wire| !asks(wire));
+    let plain = skill_library::installer_manifest();
+    registry.insert(plain.name.clone(), plain);
 }
 
 /// Local implementations, without consulting mutable product configuration.
@@ -893,6 +949,11 @@ pub(crate) fn builtin_implementations(
 
 /// Build the independent standard recipe at the requested delegation depth.
 pub fn standard_at_depth(cfg: &PresetConfig, depth: u64) -> Result<StandardAssembly, String> {
+    assemble(cfg, depth, false)
+}
+
+/// With `cards`, `InstallSkill` asks the person by itself.
+fn assemble(cfg: &PresetConfig, depth: u64, cards: bool) -> Result<StandardAssembly, String> {
     validate_model_endpoint(&cfg.adapter, &cfg.model, &cfg.base_url)?;
     let brain = brain_name(&cfg.adapter);
     let (registry, factories) = builtin_implementations();
@@ -1143,6 +1204,9 @@ pub fn standard_at_depth(cfg: &PresetConfig, depth: u64) -> Result<StandardAssem
 
     let mut registry = registry;
     let mut assembly = assembly;
+    if cards {
+        let_the_installer_ask(&mut registry, &mut assembly);
+    }
     if let Some(path) = &cfg.assembly {
         if cfg.overlay.as_ref().is_some_and(|overlay| {
             path == overlay
@@ -1184,6 +1248,9 @@ pub fn standard_at_depth(cfg: &PresetConfig, depth: u64) -> Result<StandardAssem
     }
 
     // After the last instance has come
+    if cards {
+        ask_only_if_all_do(&mut registry, &mut assembly);
+    }
     offer_the_command(&mut registry, &assembly);
 
     let installed: Vec<_> = assembly
