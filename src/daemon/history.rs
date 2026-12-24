@@ -1,4 +1,113 @@
 //! A bounded current-state projection, independent of display history pages.
+
+use super::protocol::{PendingAuthorization, StreamState};
+use crate::{core_events as ce, EventEnvelope, LogReader};
+use serde::{Deserialize, Serialize};
+use std::io;
+
+pub const CAPABILITY: &str = "history-pages";
+pub const PAGE_EVENTS: usize = 128;
+pub const PAGE_BYTES: u64 = 128 * 1024;
+
+#[derive(Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Projection {
+    pub through: u64,
+    pub state: StreamState,
+}
+
+impl Projection {
+    pub fn recover(reader: &LogReader) -> io::Result<Self> {
+        let end = reader.snapshot_end();
+        let checkpoint = reader.load_checkpoint::<Self>("daemon-current-state", 3, end)?;
+        let mut projection = checkpoint
+            .state
+            .filter(|state| state.through == checkpoint.through)
+            .unwrap_or_default();
+        if let Some(reason) = checkpoint.cold_reason {
+            eprintln!("slow recovery for daemon current state: {reason}");
+        }
+        reader.visit_range(projection.through + 1, end, |events| {
+            for event in events {
+                projection.observe(event)?;
+            }
+            Ok(())
+        })?;
+        projection.save(reader);
+        Ok(projection)
+    }
+
+    pub fn observe(&mut self, event: &EventEnvelope) -> io::Result<()> {
+        if event.seq != self.through + 1 {
+            return Err(io::Error::other(
+                "daemon state event is outside its next prefix",
+            ));
+        }
+        let phase = match event.event_type.as_str() {
+            ce::USER_MESSAGE if event.causes.is_empty() => Some(true),
+            ce::WAKE => (event.payload["quiet"] != true).then_some(true),
+            ce::MODEL_CALL_STARTED if event.payload.get("purpose").is_none() => Some(true),
+            "loop.waiting" | ce::TURN_COMPLETED | ce::STREAM_RESUMED => Some(false),
+            _ => None,
+        };
+        if let Some(busy) = phase {
+            self.state.busy = busy;
+            self.state.waiting = false;
+        }
+        if event.event_type == "loop.waiting" {
+            self.state.waiting = true;
+        }
+        match event.event_type.as_str() {
+            "operation.authorization_requested"
+            | "trust.authorization_requested"
+            | "browser.authorization_requested"
+            | "experts.authorization_requested" => {
+                if !self
+                    .state
+                    .pending_auth
+                    .iter()
+                    .any(|card| card.request == event.id)
+                {
+                    self.state.pending_auth.push(PendingAuthorization {
+                        request: event.id.clone(),
+                        held: event.payload["held"]
+                            .as_str()
+                            .map(str::to_owned)
+                            .or_else(|| event.causes.first().cloned()),
+                    });
+                }
+            }
+            "operation.authorization_decided"
+            | "trust.gate.decision"
+            | "browser.authorization_decided"
+            | "experts.authorization_decided"
+            | ce::INTERRUPTED
+            | ce::TOOL_EXEC_COMPLETED => {
+                self.state.pending_auth.retain(|card| {
+                    !card.held.as_ref().is_some_and(|held| {
+                        event.causes.contains(held) || event.payload["held"].as_str() == Some(held)
+                    })
+                });
+            }
+            "skill.listing" => {
+                self.state.skills = event.payload["skills"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default();
+            }
+            _ => {}
+        }
+        self.through = event.seq;
+        Ok(())
+    }
+
+    pub fn save(&self, reader: &LogReader) {
+        if let Err(error) = reader.save_checkpoint("daemon-current-state", 3, self.through, self) {
+            eprintln!("cannot save daemon current state: {error}");
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -118,113 +227,5 @@ mod tests {
         let tail = Projection::recover(&reader).unwrap();
         assert_eq!(tail.through, 301);
         assert!(!tail.state.busy);
-    }
-}
-
-use super::protocol::{PendingAuthorization, StreamState};
-use crate::{core_events as ce, EventEnvelope, LogReader};
-use serde::{Deserialize, Serialize};
-use std::io;
-
-pub const CAPABILITY: &str = "history-pages";
-pub const PAGE_EVENTS: usize = 128;
-pub const PAGE_BYTES: u64 = 128 * 1024;
-
-#[derive(Default, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Projection {
-    pub through: u64,
-    pub state: StreamState,
-}
-
-impl Projection {
-    pub fn recover(reader: &LogReader) -> io::Result<Self> {
-        let end = reader.snapshot_end();
-        let checkpoint = reader.load_checkpoint::<Self>("daemon-current-state", 3, end)?;
-        let mut projection = checkpoint
-            .state
-            .filter(|state| state.through == checkpoint.through)
-            .unwrap_or_default();
-        if let Some(reason) = checkpoint.cold_reason {
-            eprintln!("slow recovery for daemon current state: {reason}");
-        }
-        reader.visit_range(projection.through + 1, end, |events| {
-            for event in events {
-                projection.observe(event)?;
-            }
-            Ok(())
-        })?;
-        projection.save(reader);
-        Ok(projection)
-    }
-
-    pub fn observe(&mut self, event: &EventEnvelope) -> io::Result<()> {
-        if event.seq != self.through + 1 {
-            return Err(io::Error::other(
-                "daemon state event is outside its next prefix",
-            ));
-        }
-        let phase = match event.event_type.as_str() {
-            ce::USER_MESSAGE if event.causes.is_empty() => Some(true),
-            ce::WAKE => (event.payload["quiet"] != true).then_some(true),
-            ce::MODEL_CALL_STARTED if event.payload.get("purpose").is_none() => Some(true),
-            "loop.waiting" | ce::TURN_COMPLETED | ce::STREAM_RESUMED => Some(false),
-            _ => None,
-        };
-        if let Some(busy) = phase {
-            self.state.busy = busy;
-            self.state.waiting = false;
-        }
-        if event.event_type == "loop.waiting" {
-            self.state.waiting = true;
-        }
-        match event.event_type.as_str() {
-            "operation.authorization_requested"
-            | "trust.authorization_requested"
-            | "browser.authorization_requested"
-            | "experts.authorization_requested" => {
-                if !self
-                    .state
-                    .pending_auth
-                    .iter()
-                    .any(|card| card.request == event.id)
-                {
-                    self.state.pending_auth.push(PendingAuthorization {
-                        request: event.id.clone(),
-                        held: event.payload["held"]
-                            .as_str()
-                            .map(str::to_owned)
-                            .or_else(|| event.causes.first().cloned()),
-                    });
-                }
-            }
-            "operation.authorization_decided"
-            | "trust.gate.decision"
-            | "browser.authorization_decided"
-            | "experts.authorization_decided"
-            | ce::INTERRUPTED
-            | ce::TOOL_EXEC_COMPLETED => {
-                self.state.pending_auth.retain(|card| {
-                    !card.held.as_ref().is_some_and(|held| {
-                        event.causes.contains(held) || event.payload["held"].as_str() == Some(held)
-                    })
-                });
-            }
-            "skill.listing" => {
-                self.state.skills = event.payload["skills"]
-                    .as_array()
-                    .cloned()
-                    .unwrap_or_default();
-            }
-            _ => {}
-        }
-        self.through = event.seq;
-        Ok(())
-    }
-
-    pub fn save(&self, reader: &LogReader) {
-        if let Err(error) = reader.save_checkpoint("daemon-current-state", 3, self.through, self) {
-            eprintln!("cannot save daemon current state: {error}");
-        }
     }
 }
