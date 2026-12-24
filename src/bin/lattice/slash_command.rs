@@ -18,6 +18,7 @@ pub(super) enum Intent<'a> {
     Permission(&'a str),
     Notify(&'a str),
     Grants,
+    Undo,
     Revoke(&'a str),
     Uninstall(&'a str),
     Notice(String),
@@ -53,6 +54,8 @@ pub(super) fn parse(line: &str) -> Intent<'_> {
         "/grants" if rest.is_empty() => Intent::Grants,
         "/grants" => Intent::Notice("usage: /grants".into()),
         "/revoke" => Intent::Revoke(rest),
+        "/undo" if rest.is_empty() => Intent::Undo,
+        "/undo" => Intent::Notice("usage: /undo (it asks to where)".into()),
         "/uninstall" | "/remove" if rest.is_empty() => {
             Intent::Notice("usage: /uninstall <instance>  — the name an install gave it".into())
         }

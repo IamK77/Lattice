@@ -53,6 +53,7 @@ pub(super) fn panel(view: &dyn View) -> &'static [&'static str] {
                 ]
             }
         }
+        Some(panels::AT_UNDO) => panels::undo::keys(view),
         Some(panels::AT_MODELS) => panels::models::keys(view),
         Some(panels::AT_EXPERTS) => panels::experts::keys(view),
         _ => &["↑↓ PgUp/PgDn scroll", "← → tabs", "Esc close"],
