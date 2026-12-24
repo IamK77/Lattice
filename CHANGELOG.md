@@ -7,6 +7,16 @@ release. Published artifacts and their publication dates are recorded in
 
 ## [Unreleased]
 
+### Fixed
+
+- Saving a model or a preference is no longer refused with `is being edited` when nobody edits it. This happened when Lattice started a program at the same moment.
+- First-time setup refuses a paste of several lines. An address copied together with its key showed the key on the page and saved it as a part of the address. If that happened to you, look at `baseUrl` in `~/.lattice/models.json`. The line break at the end of a copied line does no harm. An address with a blank in it is refused, too.
+- Ctrl+U clears a field in the forms that add a model or an expert. Before, it typed the letter `u`, also into a key, where it cannot be seen.
+- When the model service fails in the middle of an answer, the text stays on the screen with the error below it. Before, depending on the failure, either the text or the reason was lost.
+- The card of a call that was interrupted says so, and that the outcome is unknown, or that it was not run. Before, it kept spinning, for example after you stopped a call to an MCP server. A folded group says `changed nothing` only if every call in it has a result, and counts the calls that were stopped.
+- After a crash of the interface, or a signal such as `TERM` or `HUP`, the terminal is as it was before Lattice. Before, it stayed in the mode of the interface until you typed `reset`. After a crash, Lattice ends the conversations as it does when you leave, so that a running command is stopped, and says where the message is.
+- The line that sums up a question about an installation says when a component is written by the model, and under which name it would be installed. Clients of `lattice serve` show it, and it is kept with the grant.
+
 ## [0.4.0]
 
 ### Added

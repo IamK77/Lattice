@@ -144,7 +144,7 @@ pub(crate) fn rows(view: &dyn View, width: usize, catalog_path: &str) -> Vec<(St
 
 pub(crate) fn keys(view: &dyn View) -> &'static [&'static str] {
     if view.model_form().is_some() {
-        &["↑↓/Tab field", "Enter add", "Esc cancel"]
+        &["↑↓/Tab field", "Enter add", "Ctrl-U clear", "Esc cancel"]
     } else if view.confirm_delete().is_some() {
         &["y delete", "any other key keeps it"]
     } else if view.models().rows.is_empty() {

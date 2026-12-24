@@ -9,6 +9,8 @@ mod print;
 mod process_commands;
 #[path = "lattice/setup.rs"]
 mod setup;
+#[path = "lattice/signals.rs"]
+mod signals;
 #[path = "lattice/startup.rs"]
 mod startup;
 #[path = "lattice/terminal_host.rs"]

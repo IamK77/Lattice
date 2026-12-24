@@ -11,6 +11,7 @@ pub(super) struct Capture {
     file: File,
     path: PathBuf,
     seen: u64,
+    told: bool,
 }
 
 fn duplicate_to(source: i32, destination: i32) -> io::Result<()> {
@@ -46,6 +47,7 @@ impl Capture {
             file,
             path,
             seen: 0,
+            told: false,
         })
     }
 
@@ -74,6 +76,19 @@ impl Capture {
         Ok(self.file.metadata()?.len() > 0)
     }
 
+    /// Say once, where the person reads it, what became of the interface. The
+    /// message of the panic itself went into the file.
+    pub fn crashed(&mut self) {
+        let Some(previous) = self.previous.as_ref().filter(|_| !self.told) else {
+            return;
+        };
+        self.told = true;
+        if let Ok(terminal) = previous.try_clone() {
+            let line = format!("Lattice crashed. {}\n", self.description());
+            let _ = File::from(terminal).write_all(line.as_bytes());
+        }
+    }
+
     pub fn restore(&mut self) -> io::Result<()> {
         if let Some(previous) = self.previous.as_ref() {
             let mut stderr = io::stderr().lock();
@@ -89,6 +104,9 @@ impl Drop for Capture {
     fn drop(&mut self) {
         // Also restore on early returns. Never print a restoration failure onto
         // an active screen; retain it in the same diagnostic file instead.
+        if std::thread::panicking() {
+            self.crashed();
+        }
         if let Err(error) = self.restore() {
             let _ = writeln!(self.file, "cannot restore terminal stderr: {error}");
         }

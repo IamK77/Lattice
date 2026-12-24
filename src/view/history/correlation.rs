@@ -51,6 +51,17 @@ pub(super) fn update_chain(
             _ => Ok(None),
         };
     }
+    if event.event_type == ce::INTERRUPTED {
+        // One interruption may end several requests, and other things as well.
+        let mut ended = HashSet::new();
+        for cause in &event.causes {
+            let header = reader.header(cause)?;
+            if header.is_some_and(|header| header.event_type == ce::TOOL_EXEC_STARTED) {
+                ended.extend(request_chain(reader, cause)?);
+            }
+        }
+        return Ok((!ended.is_empty()).then_some(ended));
+    }
     if event.event_type != ce::TOOL_EXEC_COMPLETED {
         return Ok(None);
     }

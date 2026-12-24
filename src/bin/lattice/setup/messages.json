@@ -80,6 +80,7 @@
   "BadTokens": {"en":"Enter a positive whole token count, e.g. 1000000, 1000k or 1M. Fractional tokens and overflow are rejected.","zh":"请输入正整数 token 数，例如 1000000、1000k 或 1M。不接受小数个 token 或溢出的数值。"},
   "BadUsage": {"en":"Input/output mappings must not be empty; control characters are not allowed.","zh":"输入、输出用量字段不能为空；所有字段路径均不能包含控制字符。"},
   "BadEffort": {"en":"Use distinct provider effort names, separated by commas.","zh":"请用英文逗号分隔不重复的提供方档位名称，仅限英文字母、数字、下划线和短横线。"},
+  "PasteSingle": {"en":"Not pasted. Paste one value, in one line without control characters.","zh":"没有粘贴。请只粘贴一行内容，不能含控制字符。"},
   "ModelMenu": {"en":"2/3 Choose a model","zh":"2/3 选择模型"},
   "FetchModels": {"en":"Fetch model list from this service","zh":"从该服务获取模型列表"},
   "ManualModel": {"en":"Enter model name manually","zh":"手动填写模型名称"},

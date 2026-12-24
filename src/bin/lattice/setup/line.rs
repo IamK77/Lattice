@@ -80,10 +80,18 @@ impl Line {
         self.chosen = last.map(|last| self.chosen.map_or(by - 1, |i| i + by).min(last));
     }
 
-    /// A paste is text as a whole: a line break in it does not submit.
-    pub fn paste(&mut self, text: &str) {
-        self.edit()
-            .insert_str(&text.replace("\r\n", "\n").replace('\r', "\n"));
+    /// Whether the paste was taken. Every prompt asks for a single value, and
+    /// what stands in several lines can be an address with its key, which this
+    /// one would show. The line break that a copied line ends with is no value.
+    #[must_use]
+    pub fn paste(&mut self, text: &str) -> bool {
+        let text = text.trim_matches(['\r', '\n']);
+        if text.chars().any(char::is_control) {
+            return false;
+        }
+        self.error = None;
+        self.edit().insert_str(text);
+        true
     }
     /// `page` is how many suggestions are on the screen at once.
     pub fn press(&mut self, key: KeyEvent, page: usize) -> Press {

@@ -579,11 +579,16 @@ pub(crate) fn canonical_json(value: &Value) -> String {
 
 /// One human-readable line naming what is being admitted.
 fn admission_summary(tool: &str, arguments: &Value) -> String {
-    let pick = |keys: &[&str]| {
-        keys.iter()
-            .find_map(|k| arguments[k].as_str())
-            .unwrap_or("<inline content>")
-            .to_string()
-    };
-    format!("{tool}: {}", pick(&["source", "instance", "tool_name"]))
+    if tool == crate::workshop::INSTALL_TOOL {
+        // What it installs is code in the call, which is too long for a line.
+        // Everything but the fact is the model's own text: quoted, and short.
+        let name = arguments["instance"].as_str().unwrap_or("tool");
+        let short: String = name.chars().take(64).collect();
+        let more = if short == name { "" } else { "…" };
+        return format!("{tool}: written by the model, to be installed as {short:?}{more}");
+    }
+    let subject = ["source", "instance", "tool_name"]
+        .iter()
+        .find_map(|key| arguments[key].as_str());
+    format!("{tool}: {}", subject.unwrap_or("<inline content>"))
 }

@@ -4,6 +4,8 @@
 use std::collections::HashSet;
 use std::io;
 
+use serde_json::json;
+
 use crate::{core_events as ce, Ctx, EventEnvelope, LogReader};
 
 /// Who stopped a component at work on a call: its own deadline, or the person.
@@ -16,6 +18,12 @@ pub(super) fn stopped_by(ctx: &Ctx, delivered: &[&str]) -> io::Result<&'static s
         }
     }
     Ok("user")
+}
+
+/// The end of a call that was stopped before anything was done for it.
+pub(super) fn not_run(by: &str, request: &EventEnvelope) -> serde_json::Value {
+    let details = json!({"mayHaveRun": false});
+    json!({"by": by, "call": request.payload["call"], "details": details})
 }
 
 /// Whether this `core.control.interrupted` is the person stopping everything,

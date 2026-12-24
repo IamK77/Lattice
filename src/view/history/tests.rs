@@ -308,3 +308,91 @@ fn invalid_recipe_sources_and_updates_are_errors_not_missing_cards() {
         .to_string()
         .contains("absent"));
 }
+
+/// The kernel names the request, not its call, and the request can be a copy
+/// that a gate passed on.
+#[test]
+fn an_interruption_ends_the_cards_of_the_requests_it_names() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("interrupted.ledger");
+    let mut log = EventLog::open_segmented(declarations(), "cut", path, 4096).unwrap();
+    let mut history = History::recover(log.reader(), 0).unwrap();
+    let mut add = |kind: &str, causes: &[&str], payload: Value| {
+        let draft = EventDraft::new(kind, causes, payload);
+        log.append(draft, "fixture").unwrap()
+    };
+    let call = |id: &str| json!({"call": id, "tool": "Send", "arguments": {}});
+    let one = add(ce::TOOL_EXEC_STARTED, &[], call("one"));
+    let passed_on = add(ce::TOOL_EXEC_STARTED, &[&one.id], call("one"));
+    let two = add(ce::TOOL_EXEC_STARTED, &[], call("two"));
+    let three = add(ce::TOOL_EXEC_STARTED, &[], call("three"));
+    // The person says stop, which ends no call by itself.
+    let stop = add(ce::INTERRUPTED, &[], json!({"by": "user"}));
+    let check = |history: &mut History, through: u64, expected: [ToolStatus; 3]| {
+        history.catch_up(through).unwrap();
+        history.save().unwrap();
+        let restored = History::recover(history.reader.clone(), through).unwrap();
+        assert_eq!(restored.cold_reason(), None);
+        for history in [&*history, &restored] {
+            let cards = history.load(0..history.len()).unwrap();
+            let statuses = cards.iter().map(|entry| match entry {
+                Entry::Tool(card) => card.status,
+                other => panic!("{other:?}"),
+            });
+            assert_eq!(statuses.collect::<Vec<_>>(), expected);
+            let last = expected[2] == ToolStatus::Running;
+            assert_eq!(history.last_tool_running(), last);
+        }
+    };
+    use ToolStatus::{Ok, Running, Unknown};
+    check(&mut history, stop.seq, [Running, Running, Running]);
+    let ended = add(ce::INTERRUPTED, &[&passed_on.id], json!({"by": "crash"}));
+    check(&mut history, ended.seq, [Unknown, Running, Running]);
+    let ended = add(
+        ce::INTERRUPTED,
+        &[&two.id, &three.id, &stop.id],
+        json!({"by": "host"}),
+    );
+    check(&mut history, ended.seq, [Unknown, Unknown, Unknown]);
+    // What the tool says itself counts, also if it comes afterwards.
+    let late = json!({"call": "two", "status": "ok", "result": "done"});
+    let late = add(ce::TOOL_EXEC_COMPLETED, &[&two.id], late);
+    check(&mut history, late.seq, [Unknown, Ok, Unknown]);
+    // A result for nobody in particular is none of theirs.
+    let stray = add(
+        ce::TOOL_EXEC_COMPLETED,
+        &[],
+        json!({"call": "one", "status": "ok"}),
+    );
+    check(&mut history, stray.seq, [Unknown, Ok, Unknown]);
+}
+
+/// A command can end behind the back of its component: cut off, then reported
+/// by its wake, and then by the component after all.
+#[test]
+fn a_late_result_of_a_command_that_has_ended_is_no_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("late.ledger");
+    let mut log = EventLog::open_segmented(declarations(), "late", path, 4096).unwrap();
+    let started = append(&mut log, ce::TOOL_EXEC_STARTED, start(json!("job"), "Run"));
+    for (kind, payload) in [
+        (ce::INTERRUPTED, json!({"by": "crash"})),
+        (ce::WAKE, wake("job", json!({"exit_code": 0}))),
+        (
+            ce::TOOL_EXEC_COMPLETED,
+            json!({"call": "job", "status": "ok"}),
+        ),
+    ] {
+        let draft = EventDraft::new(kind, &[&started.id], payload);
+        log.append(draft, "fixture").unwrap();
+    }
+    for split in 0..=4 {
+        let mut history = History::recover(log.reader(), split).unwrap();
+        history.catch_up(4).unwrap();
+        let Entry::Tool(card) = history.get(0).unwrap() else {
+            panic!("the command has no card");
+        };
+        assert_eq!(card.status, ToolStatus::Ok, "from {split}");
+        assert_eq!(history.len(), 1);
+    }
+}

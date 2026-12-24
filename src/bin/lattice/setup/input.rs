@@ -154,6 +154,10 @@ mod tests {
             Err(Id::BadUrl)
         );
         assert_eq!(
+            Field::Url.validate("https://example.invalid/v1\nkey"),
+            Err(Id::BadUrl)
+        );
+        assert_eq!(
             Field::Name(vec!["taken".into()]).validate("taken"),
             Err(Id::DuplicateName)
         );
