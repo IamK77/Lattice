@@ -318,6 +318,7 @@ fn child_template(root: &Path, frozen: &Value) -> StreamTemplate {
         thinking: None,
         overlay: None,
         assembly: None,
+        mcp: None,
         scripted: Some(json!({"script":[
             {"status":"ok","toolCalls":[{"id":"write","tool":"Write","arguments":{"path":"probe.txt","content":"changed"}}]},
             {"status":"ok","text":frozen["model"]["reply"]}

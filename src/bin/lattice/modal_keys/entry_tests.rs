@@ -35,12 +35,30 @@ fn modal_priority_retains_coexisting_modes_and_form_fallthrough() {
 }
 
 #[test]
+fn arrows_choose_only_on_a_form_that_is_in_front() {
+    let mut ui = Ui::replayed(&[]);
+    ui.panel.show(AT_MODELS);
+    ui.controls.open_form();
+    press(&mut ui, KeyCode::Tab, KeyModifiers::NONE);
+    press(&mut ui, KeyCode::Left, KeyModifiers::NONE);
+    assert_eq!(ui.panel.active(), Some(AT_MODELS));
+    assert_eq!(ui.controls.form().unwrap().values[1], "interactions");
+    press(&mut ui, KeyCode::Right, KeyModifiers::NONE);
+    assert_eq!(ui.controls.form().unwrap().values[1], "openai");
+    // Behind another tab the arrows are the way back to the form.
+    ui.panel.show(AT_COMPONENTS);
+    press(&mut ui, KeyCode::Left, KeyModifiers::NONE);
+    assert_eq!(ui.panel.active(), Some(AT_MODELS));
+    assert_eq!(ui.controls.form().unwrap().values[1], "openai");
+}
+
+#[test]
 fn shifted_tab_and_backtab_keep_backwards_form_navigation() {
     for code in [KeyCode::Tab, KeyCode::BackTab] {
         let mut ui = Ui::replayed(&[]);
         ui.controls.open_form();
         press(&mut ui, code, KeyModifiers::SHIFT);
-        assert_eq!(ui.controls.form().unwrap().at, ModelForm::FIELDS.len() - 1);
+        assert_eq!(ui.controls.form().unwrap().at, model_controls::KEY);
         assert!(
             ui.flash.is_none(),
             "form navigation must not request permission"

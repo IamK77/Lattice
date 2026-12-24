@@ -4,7 +4,7 @@
 use lattice::{
     components::{browser_tools, operation_policy, trust_policy},
     core_events as ce,
-    view::{AuthorizationChoice as Choice, AuthorizationPrompt},
+    view::{AuthorizationChoice as Choice, AuthorizationPrompt, AuthorizationRequest},
     EventEnvelope,
 };
 
@@ -20,15 +20,16 @@ pub(super) struct Authorizations {
 }
 
 struct Details {
-    description: String,
+    asks: AuthorizationRequest,
     flow: bool,
     permanent: bool,
 }
 
 impl Details {
-    fn from_event(event: &EventEnvelope) -> Self {
+    /// `arguments` are those of the call that is held back.
+    fn from_event(event: &EventEnvelope, arguments: &serde_json::Value) -> Self {
         Self {
-            description: lattice::view::authorization_description(&event.payload),
+            asks: lattice::view::authorization_request(&event.payload, arguments),
             flow: event.event_type != operation_policy::AUTH_REQUESTED
                 || event.payload["grants"]
                     .as_array()
@@ -70,11 +71,16 @@ impl Authorizations {
                         "authorization request is missing",
                     )
                 })?;
-                Details::from_event(&event)
+                let call = reader.get(&question.held)?;
+                let arguments = call.map(|call| call.payload["arguments"].clone());
+                Details::from_event(&event, &arguments.unwrap_or_default())
             } else {
                 // Headless state fixtures can restore IDs without a backing ledger.
                 Details {
-                    description: format!("Request {}", question.request),
+                    asks: AuthorizationRequest {
+                        title: format!("Request {}", question.request),
+                        ..Default::default()
+                    },
                     flow: false,
                     permanent: false,
                 }
@@ -101,7 +107,7 @@ impl Authorizations {
         };
         Ok(Some(AuthorizationPrompt {
             request: question.request.clone(),
-            description: details.description.clone(),
+            asks: details.asks.clone(),
             choices,
             selected,
             detail_line: question.detail_line,
@@ -150,6 +156,7 @@ impl Authorizations {
             .find(|q| !q.answered_locally)
             .map(|q| q.request.as_str())
     }
+    #[cfg(test)]
     pub fn answerable_count(&self) -> usize {
         self.questions
             .iter()
@@ -193,13 +200,18 @@ impl Authorizations {
                 .map(str::to_owned)
                 .or_else(|| event.causes.first().cloned())
                 .unwrap_or_default();
+            // With a ledger at hand the prompt reads the call from it.
+            let details = match &self.reader {
+                Some(_) => std::cell::OnceCell::new(),
+                None => Details::from_event(event, &serde_json::Value::Null).into(),
+            };
             self.questions.push(Question {
                 request: event.id.clone(),
                 held,
                 answered_locally: false,
                 selected: Choice::Refuse,
                 detail_line: 0,
-                details: std::cell::OnceCell::from(Details::from_event(event)),
+                details,
             });
         } else if event.event_type == operation_policy::DECISION
             || event.event_type == trust_policy::DECISION

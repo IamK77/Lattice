@@ -27,6 +27,7 @@ pub mod experts;
 mod fetch;
 pub mod input_latency;
 pub mod mathtext;
+pub mod mcp;
 pub mod models;
 pub mod overlay;
 pub mod preferences;

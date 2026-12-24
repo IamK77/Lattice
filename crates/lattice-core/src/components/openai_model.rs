@@ -436,7 +436,7 @@ fn answer_message(
     };
     let content = match text {
         Some(note) => note.to_string(),
-        None => crate::components::model_common::completion_text_at(&event.payload, &event.id),
+        None => crate::components::model_common::answer_text(&event, log)?,
     };
     let content = background_refs.annotate(&event, content)?;
     Ok(json!({"role": "tool", "tool_call_id": call, "content": content}))

@@ -222,6 +222,7 @@ fn a_quiet_expert_waits_for_external_input_instead_of_reporting_an_empty_answer(
         thinking: None,
         overlay: None,
         assembly: None,
+        mcp: None,
     };
     let (registry, mut factories, assembly) = standard(&cfg).unwrap();
     factories.insert(

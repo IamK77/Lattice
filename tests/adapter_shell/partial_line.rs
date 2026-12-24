@@ -193,12 +193,15 @@ fn exercise(adapter: &str, ending: Ending) {
     let deadlines = events
         .iter()
         .filter(|event| {
-            event.causes.contains(&request.id)
-                && event.event_type == ce::INTERRUPTED
-                && event.payload["by"] == "deadline"
+            event.causes.contains(&request.id) && event.event_type == ce::DEADLINE_EXCEEDED
         })
         .count();
     assert_eq!(deadlines, usize::from(matches!(ending, Ending::Deadline)));
+    let endings = events
+        .iter()
+        .filter(|event| ce::ends_call(event, &request.id))
+        .count();
+    assert_eq!(endings, 1, "{adapter}: the adapter's answer is the ending");
     assert_eq!(
         events
             .iter()

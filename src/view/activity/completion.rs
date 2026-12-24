@@ -11,6 +11,8 @@ pub enum Outcome {
     TimedOut,
     /// The context could not be compacted, so the model was not asked
     Stopped,
+    /// The model call came back with an error
+    Failed,
 }
 
 impl Outcome {
@@ -20,6 +22,7 @@ impl Outcome {
             Self::Interrupted => "Interrupted",
             Self::TimedOut => "Timed out",
             Self::Stopped => "Stopped",
+            Self::Failed => "Failed",
         }
     }
 }
@@ -32,6 +35,8 @@ pub struct Completion {
     identified: bool,
     pending: Option<Ending>,
     finished_turn: Option<usize>,
+    /// Who was told to stop working on the active call, for want of time
+    overdue: Vec<String>,
     pub outcome: Outcome,
 }
 
@@ -51,6 +56,7 @@ impl Default for Completion {
             identified: false,
             pending: None,
             finished_turn: None,
+            overdue: Vec::new(),
             outcome: Outcome::Done,
         }
     }
@@ -66,7 +72,15 @@ impl Completion {
             self.identified = true;
             self.active = Some(event.id.clone());
             self.pending = None;
+            self.overdue.clear();
             self.outcome = Outcome::Done;
+        } else if event.event_type == ce::DEADLINE_EXCEEDED {
+            let active = self.active.as_ref();
+            if active.is_some_and(|id| event.causes.contains(id)) {
+                let component = event.payload["component"].as_str();
+                self.overdue.extend(component.map(str::to_string));
+            }
+            return;
         } else if !matches!(
             event.event_type.as_str(),
             ce::MODEL_CALL_COMPLETED | ce::INTERRUPTED
@@ -92,7 +106,13 @@ impl Completion {
                     Outcome::Interrupted
                 }
             } else if event.payload["status"] == "cancelled" {
-                Outcome::Interrupted
+                if self.overdue.contains(&event.source) {
+                    Outcome::TimedOut
+                } else {
+                    Outcome::Interrupted
+                }
+            } else if event.payload["status"] == "error" {
+                Outcome::Failed
             } else {
                 Outcome::Done
             };

@@ -157,7 +157,7 @@ On Unix, setup writes keys with owner-only file permissions; the running agent c
 
 ### Use the terminal
 
-Run setup in an interactive terminal at least 40 columns wide and 14 rows high. Each step updates the current page, and long explanations have separate pages. After resizing, moving to the next page recalculates the layout.
+Run setup in an interactive terminal at least 40 columns wide and 14 rows high. Each step updates the current page, and explanations that do not fit have separate pages. Ctrl+U clears a text field. After resizing, moving to the next page recalculates the layout.
 
 Normal exits restore the previous terminal screen. If the display is left in an unusual state after a forced stop or crash, open a new terminal.
 

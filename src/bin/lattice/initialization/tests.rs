@@ -21,6 +21,7 @@ fn config() -> PresetConfig {
         scripted: Some(json!({"script":[]})),
         overlay: None,
         assembly: None,
+        mcp: None,
     }
 }
 struct Live(Option<Session>);
@@ -211,17 +212,19 @@ fn only_a_successfully_drawn_first_frame_consumes_startup_observation() {
         .unwrap();
         let mut startup = Some(StartupTrace::start());
         let mut cost = RenderCost::default();
-        let error = draw_observed(&mut term, &mut ui, session, &mut startup, &mut cost)
+        let error = draw_observed(&mut term, &mut ui, false, session, &mut startup, &mut cost)
             .err()
             .unwrap();
         assert!(error.to_string().contains("injected draw failure"));
         assert_eq!(term.backend().draws, 1);
         assert!(startup.is_some());
         term.backend_mut().fail = false;
-        draw_observed(&mut term, &mut ui, session, &mut startup, &mut cost).unwrap();
+        draw_observed(&mut term, &mut ui, false, session, &mut startup, &mut cost).unwrap();
         assert!(startup.is_none());
         term.backend_mut().fail = true;
-        assert!(draw_observed(&mut term, &mut ui, session, &mut startup, &mut cost).is_err());
+        assert!(
+            draw_observed(&mut term, &mut ui, false, session, &mut startup, &mut cost).is_err()
+        );
         assert!(startup.is_none());
         // Live joins the session on drop; no real host service or credential is used.
     });

@@ -514,7 +514,7 @@ fn push_tool_result(
     let is_error = note.is_none() && event.payload["status"] == "error";
     let content = match note {
         Some(text) => text.to_string(),
-        None => crate::components::model_common::completion_text_at(&event.payload, &event.id),
+        None => crate::components::model_common::answer_text(&event, log)?,
     };
     let content = background_refs.annotate(&event, content)?;
     let images = if note.is_none() && !is_error {

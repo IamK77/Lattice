@@ -216,6 +216,24 @@ fn context_cells_follow_measured_occupancy_and_bounded_column_counts() {
 }
 
 #[test]
+fn the_table_gives_up_its_bars_before_its_numbers() {
+    let view = Context::default();
+    for width in [58, 60, 80, 100] {
+        let rows = text(&picture(&view, width));
+        for row in &rows[5..] {
+            assert!(
+                lattice::wrap::str_cols(row) <= width,
+                "{width}: {row} is too wide"
+            );
+        }
+        let heading = rows.iter().find(|row| row.contains("in window")).unwrap();
+        assert!(heading.ends_with("ever"), "{width}: {heading}");
+        let row = rows.iter().find(|row| row.contains("tool results"));
+        assert!(row.unwrap().contains("300"), "{width}: {rows:#?}");
+    }
+}
+
+#[test]
 fn missing_measurement_or_denominator_never_invents_a_proportion() {
     let mut view = Context {
         usage: None,

@@ -29,6 +29,11 @@ use crate::contracts::core_events as ce;
 use crate::contracts::event::EventEnvelope;
 
 pub mod activity;
+mod authorization;
+pub(crate) use authorization::unseen;
+pub use authorization::{
+    authorization_description, authorization_request, printable, AuthorizationRequest,
+};
 pub mod commands;
 pub mod expert_panel;
 pub mod facts;
@@ -195,13 +200,17 @@ pub struct ModelRow {
 /// Adding a model to the catalog, one field at a time.
 ///
 /// A form rather than a line to type, for the same reason `/help` is a panel:
-/// this asks for six things, and half of them are things you have to be TOLD
-/// about — that the dialect is a fixed set, that the key can be written here
-/// or named here and that those are different decisions.
+/// half of what it asks for are things you have to be TOLD about — that the API
+/// format is a fixed set, that the key can be written here or named here and
+/// that those are different decisions.
 #[derive(Default, Clone)]
 pub struct ModelForm {
+    /// One for each of [`Self::FIELDS`], spelled as the catalog spells it.
     pub values: [String; 6],
     pub at: usize,
+    /// Whether the key is named rather than written down. The last two fields
+    /// are alternatives: the one that this rules out is not offered.
+    pub names_variable: bool,
     /// What was wrong with the last attempt to save. Kept on the form rather
     /// than flashed away, because the thing it is about is still on screen.
     pub problem: Option<String>,
@@ -211,10 +220,10 @@ impl ModelForm {
     /// Label, and what the field is for. The order is the order it is asked in.
     pub const FIELDS: [(&'static str, &'static str); 6] = [
         ("short name", "what you pick it by"),
-        ("dialect", "openai · anthropic · responses"),
+        ("API format", "how to talk to the endpoint"),
         ("model", "what the endpoint calls it"),
         ("endpoint", "https://…"),
-        ("api key", "the key itself, kept in this file"),
+        ("API key", "the key itself, kept in this file"),
         ("key variable", "the NAME of a variable holding it"),
     ];
 
@@ -226,6 +235,9 @@ impl ModelForm {
     pub fn entry(&self) -> Result<(String, serde_json::Value), String> {
         let [id, adapter, model, base_url, api_key, key_env] =
             self.values.each_ref().map(|value| value.trim());
+        if adapter.is_empty() {
+            return Err("the API format is missing: choose one".into());
+        }
         // As setup does: an adapter appends its path to this.
         let base_url = base_url.trim_end_matches('/');
         let mut spec = serde_json::json!({"adapter": adapter, "model": model});
@@ -344,7 +356,7 @@ pub enum AuthorizationChoice {
 /// A pending question and its local, non-persistent presentation state.
 pub struct AuthorizationPrompt {
     pub request: String,
-    pub description: String,
+    pub asks: AuthorizationRequest,
     pub choices: Vec<AuthorizationChoice>,
     pub selected: AuthorizationChoice,
     pub detail_line: usize,
@@ -407,13 +419,44 @@ pub fn error_text(message: &str) -> String {
     out
 }
 
+/// One open conversation, as the row above the transcript names it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Tab {
+    pub name: String,
+    pub state: TabState,
+    pub current: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TabState {
+    Idle,
+    Approval,
+    Working,
+    Waiting,
+    Background,
+    Opening,
+}
+
+impl TabState {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Idle => "",
+            Self::Approval => "!approval",
+            Self::Working => "working",
+            Self::Waiting => "waiting",
+            Self::Background => "background",
+            Self::Opening => "opening",
+        }
+    }
+}
+
 /// An app, a ledger replay, or a per-stream selector can feed the same draw.
 pub trait View {
     /// The title bar text (model, endpoint, …)
     fn title(&self) -> &str;
-    /// Conversation seats and their live state; empty outside a multi-seat UI.
-    fn tabs(&self) -> &str {
-        ""
+    /// The open conversations; empty while there is only one.
+    fn tabs(&self) -> &[Tab] {
+        &[]
     }
     /// Where the tools are working — the confined workspace, or the directory
     /// the run started in. Empty means there is nothing to say about it, which
@@ -532,7 +575,7 @@ pub trait View {
     fn authorization_prompt(&self) -> std::io::Result<Option<AuthorizationPrompt>> {
         Ok(self.pending_auth().map(|request| AuthorizationPrompt {
             request: request.to_owned(),
-            description: String::new(),
+            asks: AuthorizationRequest::default(),
             choices: vec![AuthorizationChoice::Once, AuthorizationChoice::Refuse],
             selected: AuthorizationChoice::Refuse,
             detail_line: 0,
@@ -543,6 +586,10 @@ pub trait View {
     /// both live observation and recovery derive this from event identities.
     fn unseen(&self) -> &[String] {
         &[]
+    }
+    /// The list of commands was closed by hand for what is typed now.
+    fn hints_closed(&self) -> bool {
+        false
     }
     /// The frontend's ACKNOWLEDGEMENT of the command just typed — "thinking set
     /// to high", "unknown command". It rides beside the input box and goes away
@@ -1026,82 +1073,15 @@ fn tool_output(payload: &Value) -> Vec<String> {
         .collect()
 }
 
-/// What is asking, for what, and what it would then be able to do.
-///
 /// "Authorization required" alone tells the reader nothing they can decide on.
-/// The three things that matter are the ASKER (which tool), the SUBJECT (which
-/// source, which component), and the POWER being granted (the effect surface
-/// it declared) — a source URL with no idea what it may then do is not a
-/// question anybody can answer well.
+/// What matters is what is asked, the SUBJECT (which command, which source), and
+/// the POWER being granted (the effect surface it declared) — a source URL with
+/// no idea what it may then do is not a question anybody can answer well.
 fn approval_text(payload: &Value) -> String {
     format!(
         "{}\n    y = allow · n = refuse",
         authorization_description(payload)
     )
-}
-
-/// Request details without a frontend-specific keyboard hint.
-pub fn authorization_description(payload: &Value) -> String {
-    let tool = payload["tool"].as_str().unwrap_or("something");
-    let summary = payload["summary"].as_str().unwrap_or_default();
-    if let Some(grants) = payload["grants"].as_array() {
-        let mut details = format!("Approve {tool} operation\n    {summary}");
-        if grants.is_empty() {
-            details.push_str("\n    This configured rule requires approval each time.");
-        } else {
-            details.push_str("\n    Proposed flow grant (survives reopening):");
-            for grant in grants {
-                match grant["kind"].as_str() {
-                    Some("command_prefix") => details.push_str(&format!(
-                        "\n    {} argv prefix: {}",
-                        grant["tool"].as_str().unwrap_or(tool),
-                        grant["prefix"]
-                    )),
-                    Some("exact_arguments") => {
-                        details.push_str("\n    Exact arguments of this request only")
-                    }
-                    _ => details.push_str(&format!("\n    {grant}")),
-                }
-            }
-            details.push_str("\n    Prefixes do not restrict trailing arguments, directory, remote identity, or executable contents.");
-        }
-        return details;
-    }
-    if payload["confirmation"] == "expert-delete" {
-        return format!("Confirm expert deletion\n    {summary}");
-    }
-    // The summary usually reads "tool: subject"; the tool is named already
-    let subject = summary
-        .strip_prefix(tool)
-        .and_then(|rest| rest.strip_prefix(':'))
-        .unwrap_or(summary)
-        .trim();
-    let admits = payload["admits"].as_str().unwrap_or("");
-    let mut what = format!(
-        "{tool} is asking to admit new {}",
-        if admits.is_empty() { "code" } else { admits }
-    );
-    if !subject.is_empty() {
-        what.push_str(&format!("\n    {subject}"));
-    }
-    let effects = &payload["effects"];
-    let mut powers: Vec<&str> = Vec::new();
-    if effects["executes"] == true {
-        powers.push("run programs");
-    }
-    for (key, label) in [
-        ("writes", "write files"),
-        ("network", "reach the network"),
-        ("reads", "read files"),
-    ] {
-        if effects[key].as_array().is_some_and(|list| !list.is_empty()) {
-            powers.push(label);
-        }
-    }
-    if !powers.is_empty() {
-        what.push_str(&format!("\n    once in, it may {}", powers.join(", ")));
-    }
-    what
 }
 
 /// Turn a tool's structured result into human-readable text: a string as-is
@@ -1259,20 +1239,6 @@ mod tests {
     }
 
     #[test]
-    fn operation_details_show_the_proposed_scope_and_its_limits() {
-        let details =
-            authorization_description(&json!({"tool":"Run", "summary":"git push origin main",
-            "grants":[{"kind":"command_prefix","tool":"Run","prefix":["git","push","origin"]}]}));
-        assert!(details.contains("[\"git\",\"push\",\"origin\"]"));
-        assert!(details.contains("survives reopening"));
-        assert!(details.contains("do not restrict trailing arguments"));
-        assert!(!details.contains("admit new"));
-        let forced = authorization_description(&json!({"tool":"Run","grants":[]}));
-        assert!(forced.contains("requires approval each time"));
-        assert!(!forced.contains("Proposed flow grant"));
-    }
-
-    #[test]
     fn operation_questions_are_visible_as_approval_cards() {
         let mut entries = Vec::new();
         let question = ev(
@@ -1305,10 +1271,9 @@ mod tests {
             panic!("expected an approval question, got {entries:?}");
         };
         assert!(
-            text.contains("install_component_from"),
-            "who is asking: {text}"
+            text.contains("Install this component?"),
+            "what is asked: {text}"
         );
-        assert!(text.contains("new components"), "what it admits: {text}");
         assert!(
             text.contains("https://example.com/thing"),
             "the subject: {text}"
@@ -1693,8 +1658,7 @@ mod tests {
     fn form(values: [&str; 6]) -> ModelForm {
         ModelForm {
             values: values.map(str::to_string),
-            at: 0,
-            problem: None,
+            ..Default::default()
         }
     }
 

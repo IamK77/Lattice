@@ -20,6 +20,9 @@ before publication is enabled. Do not merge that candidate until rollout is comp
 4. Merge the release PR only when ready to publish. Never enable automatic merge
    on this PR. The publication pipeline, rather than this preparer, owns the
    approved merge commit's tag and artifacts.
+5. After it is published, set `version` in the download example of both
+   [installation guides](../guides/installation.md#download-and-verify-a-release)
+   to the new version.
 
 The workflow requires the repository setting that allows Actions to create PRs.
 It uses the short-lived repository token, with contents and pull-request write

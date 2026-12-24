@@ -222,12 +222,24 @@ impl Component for DesktopTools {
                 Ok(v) => v,
                 Err(e) => json!({"problem":e}),
             };
+            let by = match super::interruption::stopped_by(ctx, &[&event.id]) {
+                Ok(by) => by,
+                Err(error) => {
+                    let affected = [event.id.clone()];
+                    ctx.fail(
+                        "read why desktop work was stopped",
+                        error.to_string(),
+                        &affected,
+                    );
+                    return;
+                }
+            };
             ctx.emit(
                 "interrupted",
                 EventDraft::new(
                     ce::INTERRUPTED,
                     &[&event.id],
-                    json!({"by":"user","call":event.payload["call"],"details":details}),
+                    json!({"by":by,"call":event.payload["call"],"details":details}),
                 ),
             );
         } else {

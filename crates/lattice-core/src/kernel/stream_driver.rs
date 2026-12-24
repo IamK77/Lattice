@@ -68,7 +68,8 @@ pub enum TurnOutcome {
     Failed,
     /// The model call got no answer: its adapter crashed, is missing, or ran out
     /// of time, or the context gate failed or turned the call away. The turn is
-    /// caused by a `core.control.interrupted` event, whose `reason` says why.
+    /// caused by a `core.control.interrupted` event, whose `reason` says why, or
+    /// by what an adapter that ran out of time sent when it was told to stop.
     /// Interrupting a compaction ends here as well, because the call it held up
     /// was never made.
     Unanswered,
@@ -464,6 +465,12 @@ impl StreamDriver {
             match self.reader.get(cause)? {
                 Some(cause) if cause.event_type == ce::MODEL_CALL_COMPLETED => {
                     answered = cause.payload["status"].as_str().map(str::to_string);
+                    if answered.as_deref() == Some("cancelled")
+                        && self.reader.ran_out_of_time(&cause)?
+                    {
+                        answered = None;
+                        unanswered = true;
+                    }
                 }
                 Some(cause) if cause.event_type == ce::INTERRUPTED => unanswered = true,
                 _ => {}

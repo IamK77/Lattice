@@ -19,14 +19,17 @@
 //! would have made the same call answer differently on different machines,
 //! which a runtime whose ledger is meant to replay cannot afford.
 
-use std::path::{Component as PathComponent, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
+use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::contracts::component::{ComponentManifest, EffectSurface, PortDecl, RuntimeKind};
 use crate::contracts::core_events as ce;
 use crate::contracts::event::{EventDraft, EventEnvelope};
 use crate::kernel::host::{Component, Ctx};
+
+use super::{place, settings, tool_artifacts};
 
 pub const NAME: &str = "search-tools";
 
@@ -54,8 +57,10 @@ pub fn tool_decls(root: Option<&str>) -> Vec<Value> {
     // Where a search may start. The rest of the wording is shared, because the
     // one thing that differs between the modes is exactly this.
     let where_start = match root {
-        Some(_) => "under the tool root (absolute paths and .. are refused)",
-        None => "anywhere: `path` may be absolute or relative to the working directory",
+        Some(root) => format!(
+            "in {root}: `path` may be absolute or relative to it, and one that leads outside it is refused"
+        ),
+        None => "anywhere: `path` may be absolute or relative to the working directory".to_string(),
     };
     vec![
         json!({
@@ -163,6 +168,14 @@ pub fn manifest() -> ComponentManifest {
 }
 
 pub struct SearchTools {
+    settings: Settings,
+    /// Why the settings could not be read. Nothing works until they can be.
+    problem: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", default, deny_unknown_fields)]
+struct Settings {
     /// `None` = a search may start anywhere. `Some` = every search starts
     /// inside this directory.
     root: Option<PathBuf>,
@@ -171,62 +184,48 @@ pub struct SearchTools {
     /// Configurable so a test can reach it without building a filesystem the
     /// size of the one that found this.
     max_visited: usize,
+    /// The kernel's
+    #[serde(rename = "prompt")]
+    _prompt: settings::NotOurs,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            root: None,
+            exclusive: false,
+            max_visited: MAX_VISITED,
+            _prompt: None,
+        }
+    }
 }
 
 impl SearchTools {
     pub fn from_config(config: Option<&Value>) -> Self {
-        let get = |key: &str| config.and_then(|c| c.get(key));
-        Self {
-            root: get("root").and_then(Value::as_str).map(PathBuf::from),
-            exclusive: get("exclusive").and_then(Value::as_bool).unwrap_or(false),
-            max_visited: get("maxVisited")
-                .and_then(Value::as_u64)
-                .map(|n| n as usize)
-                .unwrap_or(MAX_VISITED),
-        }
+        let (settings, problem) = match settings::read(config) {
+            Ok(settings) => (settings, None),
+            Err(problem) => (Settings::default(), Some(problem)),
+        };
+        Self { settings, problem }
     }
 
     /// Where to start walking. Unconfined, that is whatever the caller named
-    /// (or the working directory); confined, the root or a subdirectory of it,
-    /// with absolute paths and `..` refused exactly as the file tools refuse
-    /// them — a search that could be pointed anywhere would not be a read of
-    /// "the root", and there the declaration says the root.
-    fn start_dir(&self, rel: Option<&str>) -> Result<PathBuf, String> {
-        let Some(root) = self.root.clone() else {
-            return Ok(PathBuf::from(rel.unwrap_or(".")));
+    /// (or the working directory). Confined, it has to be in the root, or in
+    /// `saved`, where this conversation's tools keep their long output. The
+    /// file tools hold a path to the same rule; a search that could be pointed
+    /// anywhere would not be a read of "the root", and the declaration says so.
+    fn start_dir(&self, asked: Option<&str>, saved: Option<&Path>) -> Result<PathBuf, String> {
+        let Some(root) = &self.settings.root else {
+            return Ok(PathBuf::from(asked.unwrap_or(".")));
         };
-        let mut resolved = root;
-        for component in Path::new(rel.unwrap_or("")).components() {
-            match component {
-                PathComponent::Normal(part) => resolved.push(part),
-                PathComponent::CurDir => {}
-                PathComponent::ParentDir => {
-                    return Err("path may not climb out of the root with ..".to_string())
-                }
-                PathComponent::RootDir | PathComponent::Prefix(_) => {
-                    return Err("path must be relative to the tool root".to_string())
-                }
-            }
-        }
-        // Where it REALLY is, not where its spelling suggests. `follow_links`
-        // governs links met while walking, but the walk's own starting point
-        // is followed regardless — so a link inside the root pointing anywhere
-        // (one the agent can create with a shell) was a legal `path` argument
-        // that searched the whole disk while the declared surface said "the
-        // root". The file tools have checked this all along; this is the same
-        // check, in the tool that was missing it.
-        let real_root = self
-            .root
-            .as_ref()
-            .expect("confined mode has a root")
-            .canonicalize()
-            .map_err(|e| format!("tool root is unavailable: {e}"))?;
-        if let Ok(real) = resolved.canonicalize() {
-            if !real.starts_with(&real_root) {
-                return Err("path resolves outside the tool root".to_string());
-            }
-        }
-        Ok(resolved)
+        let saved = Vec::from_iter(saved.map(Path::to_path_buf));
+        let place = place::resolve(root, &saved, asked.unwrap_or(""))?;
+        // Back under the root as it was configured, which `shown` takes off
+        let real_root = place::Walk::along(root)?.end;
+        Ok(match place.strip_prefix(&real_root) {
+            Ok(below) => root.join(below),
+            Err(_) => place,
+        })
     }
 
     /// The walker both tools share. Symlinks are NOT followed: a link pointing
@@ -254,12 +253,10 @@ impl SearchTools {
     }
 
     /// A path as the caller should see it — and, in both modes, a path the
-    /// caller can hand straight back to `Read`. Confined, that means stripping
-    /// the root, which also keeps where this agent's root really sits on the
-    /// machine out of the answer; unconfined there is nothing to hide and the
-    /// path stands as walked, only tidied of a leading `./`.
+    /// caller can hand straight back to `Read`. In the root, that means relative
+    /// to it; elsewhere the path stands as walked, only tidied of a leading `./`.
     fn shown(&self, path: &Path) -> String {
-        let shown = match &self.root {
+        let shown = match &self.settings.root {
             Some(root) => path.strip_prefix(root).unwrap_or(path),
             None => path.strip_prefix("./").unwrap_or(path),
         };
@@ -279,12 +276,14 @@ impl SearchTools {
             .into_owned()
     }
 
+    #[cfg(test)]
     fn find(&self, args: &Value, cancelled: &dyn Fn() -> bool) -> Value {
-        page::search(self, args, false, cancelled)
+        page::search(self, args, false, None, cancelled)
     }
 
+    #[cfg(test)]
     fn grep(&self, args: &Value, cancelled: &dyn Fn() -> bool) -> Value {
-        page::search(self, args, true, cancelled)
+        page::search(self, args, true, None, cancelled)
     }
 }
 
@@ -357,13 +356,16 @@ impl Component for SearchTools {
     fn handle(&mut self, _port: &str, event: &EventEnvelope, ctx: &mut Ctx) {
         let tool = event.payload["tool"].as_str().unwrap_or("");
         let mine = matches!(tool, "Find" | "Grep");
-        if !mine && !self.exclusive {
+        if !mine && !self.settings.exclusive {
             return; // someone else's tool; fan-out convention is silence
         }
         let args = &event.payload["arguments"];
-        let mut payload = match tool {
-            "Find" => self.find(args, &|| ctx.cancelled()),
-            "Grep" => self.grep(args, &|| ctx.cancelled()),
+        let saved = tool_artifacts::saved(ctx.ledger_path());
+        let search = |grep| page::search(self, args, grep, saved.as_deref(), &|| ctx.cancelled());
+        let mut payload = match (tool, &self.problem) {
+            ("Find" | "Grep", Some(problem)) => settings::refusal(NAME, problem),
+            ("Find", None) => search(false),
+            ("Grep", None) => search(true),
             _ => err("tool.unknown", &format!("unknown tool: {tool}")),
         };
         payload["call"] = event.payload["call"].clone();

@@ -6,13 +6,22 @@ Let Lattice help you understand a project, then work together on a small change.
 
 Have a model-service account and API key ready. Your model service charges for usage. Lattice can read files, change code and run commands, including accessing files outside the project directory. Start with a practice project and save your existing work first.
 
-## 1. Build Lattice
+<a id="1-build-lattice"></a>
 
-**Already have the program?** If you just built it using the landing page, run `export LATTICE_BIN="$PWD/target/release/lattice"` from the Lattice source directory. For an existing installation elsewhere, use `export LATTICE_BIN="/path/to/lattice"` with its actual full path. Then go straight to [step 2](#2-connect-a-model).
+## 1. Install Lattice
 
-For a first build, follow the steps below. Source builds use macOS or Linux with Rust/Cargo and a C toolchain. Linux also needs OpenSSL development libraries and `pkg-config` (`libssl-dev` and `pkg-config` on Debian/Ubuntu). See [Installation and upgrades](installation.md) for other installation options.
+**Already have the program?** If you just built it using the landing page, run `export LATTICE_BIN="$PWD/target/release/lattice"` from the Lattice source directory. If you installed a release, use `export LATTICE_BIN="$HOME/.local/bin/lattice"`; for a program elsewhere, use its actual full path. Then go straight to [step 2](#2-connect-a-model).
 
-Run these commands in a terminal. They use **Bash**; enter `bash` first if you use another shell:
+The commands on this page use **Bash**; enter `bash` first if you use another shell.
+
+**Install a release.** On a Mac with Apple Silicon or on x86-64 Linux (tested on Ubuntu 24.04), [download, verify and install a published version](installation.md#download-and-verify-a-release). Then open a new terminal and set the program path:
+
+```bash
+export LATTICE_BIN="$HOME/.local/bin/lattice"
+"$LATTICE_BIN" --version
+```
+
+**Or build from source.** This works on macOS or Linux with Rust/Cargo and a C toolchain. Linux also needs OpenSSL development libraries and `pkg-config` (`libssl-dev` and `pkg-config` on Debian/Ubuntu):
 
 ```bash
 git clone https://github.com/IamK77/Lattice.git
@@ -60,14 +69,16 @@ Enter `/model` and press Enter to view the selected model. Press Esc to close th
 
 After reading the answer, choose a small task, such as adding a test or explaining an error. Ask Lattice to show the changes and test results so you can review them.
 
+A task can take a few minutes, and you can do something else meanwhile. When a turn ends or Lattice needs your answer while its window is not the one in use, it calls you: iTerm2, Ghostty, WezTerm and kitty show a system notification, other terminals and tmux ring the bell. `/notify off` turns this off, `/notify on` turns it on again. v0.3.0 does not have this yet.
+
 When you are finished for now, enter `/exit` and press Enter. You can return to this conversation later.
 
 ## 4. Return to a conversation
 
-In a new terminal, set the program path and return to your project. Replace both example paths below with yours; a source build is at `target/release/lattice` inside the repository from step 1:
+In a new terminal, set the program path and return to your project. Replace the project path below with yours. If you built from source, also replace the program path with `target/release/lattice` inside the repository from step 1:
 
 ```bash
-export LATTICE_BIN="/path/to/Lattice/target/release/lattice"
+export LATTICE_BIN="$HOME/.local/bin/lattice"
 cd /path/to/your/project
 "$LATTICE_BIN" -c
 ```

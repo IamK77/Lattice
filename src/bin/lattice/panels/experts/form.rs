@@ -150,10 +150,6 @@ pub(super) fn draw(
             DIM,
         );
     }
-    c.text(
-        "Tab Next   Shift-Tab Previous   F2 Save…   Esc Discard",
-        DIM,
-    );
 }
 
 #[cfg(test)]

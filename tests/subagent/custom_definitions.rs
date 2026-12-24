@@ -50,6 +50,7 @@ impl Fixture {
                 thinking: None,
                 overlay: None,
                 assembly: None,
+                mcp: None,
                 scripted: Some(json!({"script":[
                     {"status":"ok","toolCalls":[{"id":"write","tool":"Write","arguments":{"path":"probe.txt","content":"changed"}}]},
                     {"status":"ok","text":"CAPTURED_REPLY"}

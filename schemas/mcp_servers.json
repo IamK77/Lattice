@@ -1,0 +1,104 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "The MCP servers a person has set up, in ~/.lattice/mcp.json. A mistake in one server turns off that one.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "$schema": {},
+    "mcpServers": {
+      "type": "object",
+      "description": "each server under its name, which becomes part of the names of its tools",
+      "propertyNames": {
+        "pattern": "^(?!.*__)[A-Za-z0-9]([A-Za-z0-9_-]{0,22}[A-Za-z0-9-])?$"
+      },
+      "additionalProperties": {"$ref": "#/$defs/server"}
+    }
+  },
+  "$defs": {
+    "text": {
+      "type": "string",
+      "description": "`${NAME}` stands for the variable of that name when the server is started; no other form of `${` is understood",
+      "pattern": "^([^$\\u0000]|\\$(?!\\{)|\\$\\{[A-Za-z_][A-Za-z0-9_]*\\})*$"
+    },
+    "allow": {
+      "type": "array",
+      "description": "tools that run without asking, by the server's own names; `*` can end a name",
+      "items": {"type": "string", "pattern": "^([^*]+\\*?|\\*)$"}
+    },
+    "timeoutSeconds": {
+      "type": ["integer", "null"],
+      "minimum": 1,
+      "maximum": 3600,
+      "description": "for one call; 120 without it"
+    },
+    "server": {
+      "if": {
+        "anyOf": [
+          {"required": ["type"], "properties": {"type": {"enum": ["http", "streamable-http"]}}},
+          {
+            "required": ["url"],
+            "not": {"required": ["command"]},
+            "properties": {"type": {"type": "null"}}
+          }
+        ]
+      },
+      "then": {"$ref": "#/$defs/remote"},
+      "else": {"$ref": "#/$defs/program"}
+    },
+    "remote": {
+      "type": "object",
+      "description": "a server that is reached over HTTP",
+      "required": ["url"],
+      "additionalProperties": false,
+      "properties": {
+        "type": {"enum": ["http", "streamable-http", null]},
+        "url": {
+          "type": "string",
+          "description": "https, or http for a server on this machine; in plain ASCII, without a name, a password, a `#` or a variable",
+          "pattern": "^([Hh][Tt][Tt][Pp][Ss]://([A-Za-z0-9._-]+|\\[[0-9A-Fa-f:.]+\\])|[Hh][Tt][Tt][Pp]://([Ll][Oo][Cc][Aa][Ll][Hh][Oo][Ss][Tt]|127\\.[0-9]+\\.[0-9]+\\.[0-9]+|\\[::1\\]))(:[0-9]+)?([/?]((?!\\$\\{)[!\"$-\\[\\]-~])*)?$"
+        },
+        "headers": {
+          "type": "object",
+          "description": "sent with every request, such as `Authorization`; Lattice itself sets those of the protocol and of the connection",
+          "propertyNames": {
+            "pattern": "^(?!([Aa][Cc][Cc][Ee][Pp][Tt]|[Cc][Oo][Nn][Nn][Ee][Cc][Tt][Ii][Oo][Nn]|[Cc][Oo][Nn][Tt][Ee][Nn][Tt]-([Ll][Ee][Nn][Gg][Tt][Hh]|[Tt][Yy][Pp][Ee])|[Ee][Xx][Pp][Ee][Cc][Tt]|[Hh][Oo][Ss][Tt]|[Tt][Ee]|[Tt][Rr][Aa][Nn][Ss][Ff][Ee][Rr]-[Ee][Nn][Cc][Oo][Dd][Ii][Nn][Gg]|[Uu][Pp][Gg][Rr][Aa][Dd][Ee])$|[Mm][Cc][Pp]-)[!#$%&'*+.^_`|~0-9A-Za-z-]+$"
+          },
+          "additionalProperties": {"allOf": [{"$ref": "#/$defs/text"}, {"pattern": "^[^\\u0000-\\u0008\\u000A-\\u001F\\u007F]*$"}]}
+        },
+        "allow": {"$ref": "#/$defs/allow"},
+        "disabled": {"type": "boolean"},
+        "timeoutSeconds": {"$ref": "#/$defs/timeoutSeconds"}
+      }
+    },
+    "program": {
+      "type": "object",
+      "description": "a program on this machine",
+      "required": ["command"],
+      "additionalProperties": false,
+      "properties": {
+        "type": {"enum": ["stdio", null]},
+        "command": {
+          "allOf": [{"$ref": "#/$defs/text"}, {"pattern": "\\S"}, {"not": {"pattern": "^~(/|$)"}}],
+          "description": "a program in PATH, or a path that starts at `cwd`"
+        },
+        "args": {"type": "array", "items": {"$ref": "#/$defs/text"}},
+        "env": {
+          "type": "object",
+          "description": "added to HOME, LOGNAME, PATH, SHELL, TERM and USER, which every server gets; nothing else is passed on",
+          "propertyNames": {"pattern": "^[^=\\u0000]+$"},
+          "additionalProperties": {"$ref": "#/$defs/text"}
+        },
+        "cwd": {
+          "anyOf": [
+            {"type": "null"},
+            {"allOf": [{"$ref": "#/$defs/text"}, {"not": {"pattern": "^~(/|$)"}}]}
+          ],
+          "description": "where the server works, seen from where Lattice is started; without it, ~/.lattice/mcp/<name>"
+        },
+        "allow": {"$ref": "#/$defs/allow"},
+        "disabled": {"type": "boolean"},
+        "timeoutSeconds": {"$ref": "#/$defs/timeoutSeconds"}
+      }
+    }
+  }
+}

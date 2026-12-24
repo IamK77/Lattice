@@ -2,14 +2,14 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex, Weak};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
 use serde_json::{json, Value};
 use tokio_util::sync::CancellationToken;
 
-use super::{Component, Ctx, Delivery, ForeignReaders, Message};
+use super::{Component, Ctx, ForeignReaders, Mail, Mailbox, Message};
 use crate::contracts::bridge as protocol;
 use crate::contracts::component::ComponentManifest;
 use crate::contracts::event::{EventDraft, EventEnvelope};
@@ -81,6 +81,8 @@ pub(super) struct BridgeSeat {
     overheard: Option<mpsc::Sender<Value>>,
     /// What `read` lines are answered from, if the component may send any
     history: Option<history::History>,
+    /// Its own mailbox, where the end of its process is announced
+    mailbox: Weak<mpsc::Sender<Mail>>,
 }
 
 #[cfg(unix)]
@@ -111,6 +113,7 @@ impl BridgeSeat {
             ledger_closed: log.closed(),
             overheard: None,
             history: reads.then(|| history::History::new(log.reader(), foreign.clone())),
+            mailbox: Weak::new(),
         }
     }
 
@@ -137,17 +140,19 @@ impl BridgeSeat {
 ///
 /// The bridge thread plays the same role as an in-process component thread;
 /// the stdout reader forwards spontaneous emissions any time, so edge adapters
-/// can speak unprompted. A vanished child becomes a recorded crash; a stopped
-/// one gets the stop line, then the process group gets SIGTERM and, after a
-/// beat, SIGKILL.
+/// can speak unprompted. A vanished child becomes a recorded crash, also while
+/// it is idle; a stopped one gets the stop line, then the process group gets
+/// SIGTERM and, after a beat, SIGKILL.
 pub(super) fn spawn_process_bridge(
-    seat: BridgeSeat,
+    mut seat: BridgeSeat,
     central: mpsc::Sender<Message>,
     wake: mpsc::Sender<()>,
     groups: Arc<Mutex<HashMap<String, i32>>>,
-) -> std::io::Result<(mpsc::Sender<Delivery>, JoinHandle<()>)> {
+) -> std::io::Result<(Mailbox, JoinHandle<()>)> {
     let instance = seat.instance.clone();
-    let (mail_tx, mail_rx) = mpsc::channel::<Delivery>();
+    let (mail_tx, mail_rx) = mpsc::channel::<Mail>();
+    let mail_tx = Arc::new(mail_tx);
+    seat.mailbox = Arc::downgrade(&mail_tx);
 
     // The child is either started now, or on the first delivery. Deferring it
     // separates a component's DECLARATION from its IMPLEMENTATION: the tools,
@@ -170,7 +175,20 @@ pub(super) fn spawn_process_bridge(
     };
 
     let bridge = std::thread::spawn(move || {
-        while let Ok((port, event, token)) = mail_rx.recv() {
+        while let Ok(mail) = mail_rx.recv() {
+            let Mail::Deliver(delivery) = mail else {
+                let _ = central.send(Message::ChildLeft {
+                    instance: instance.clone(),
+                    mailbox: seat.mailbox.clone(),
+                });
+                // The host may be waiting outside `run_until_quiescent`.
+                let _ = wake.send(());
+                if let Some(child) = live {
+                    child.reap(&instance, &groups);
+                }
+                return;
+            };
+            let (port, event, token) = *delivery;
             if seat.ledger_closed.load(Ordering::Acquire) {
                 break;
             }
@@ -348,6 +366,7 @@ fn materialise(
     let overheard = seat.overheard.clone();
     let reader_input = input.clone();
     let history = seat.history.clone();
+    let mailbox = seat.mailbox.clone();
     let reader = std::thread::spawn(move || {
         for line in BufReader::new(stdout).lines() {
             let Ok(line) = line else { break };
@@ -398,7 +417,12 @@ fn materialise(
         }
         // stdout closed, not necessarily process exit. The disconnected
         // `processed` channel makes the bridge terminate and reap the child
-        // when a delivery is awaiting its acknowledgement.
+        // when a delivery is awaiting its acknowledgement. Between deliveries
+        // the bridge waits on its mailbox, and hears of it there.
+        drop(processed_tx);
+        if let Some(mailbox) = mailbox.upgrade() {
+            let _ = mailbox.send(Mail::ChildLeft);
+        }
     });
 
     Ok(BridgeChild {
@@ -418,7 +442,7 @@ pub(super) fn spawn_process_bridge(
     _stream: String,
     _central: mpsc::Sender<Message>,
     _lazy: bool,
-) -> std::io::Result<(mpsc::Sender<Delivery>, JoinHandle<()>)> {
+) -> std::io::Result<(Mailbox, JoinHandle<()>)> {
     Err(std::io::Error::new(
         std::io::ErrorKind::Unsupported,
         "process components require unix in v1",

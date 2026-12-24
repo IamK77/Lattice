@@ -29,6 +29,8 @@ FILES = {
     "preferences.json": "{}\n",
     "assembly.json": '{"overlay": 1}\n',
     "trust.json": '{"grants": []}\n',
+    "mcp.json": '{"mcpServers": {}}\n',
+    "mcp.lock.json": '{"servers": {}}\n',
     "prompts/900-synthetic.md": "A synthetic section.\n",
     "expert-definitions/synthetic.json": "{}\n",
     "expert-activations/synthetic.json": "{}\n",

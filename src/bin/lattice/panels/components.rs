@@ -24,6 +24,7 @@ pub(crate) fn rows(view: &dyn View, width: usize) -> Vec<(String, String)> {
     let mut rows = vec![(String::new(), lay("component", "runs", "provides"))];
     let sel = view.panel_sel().min(parts.len().saturating_sub(1));
     let open = view.panel_open();
+    let installed = parts.iter().any(|(_, _, _, _, removable, _)| *removable);
     for (i, (instance, component, runtime, tools, removable, wires)) in
         parts.into_iter().enumerate()
     {
@@ -48,10 +49,9 @@ pub(crate) fn rows(view: &dyn View, width: usize) -> Vec<(String, String)> {
             }
         }
     }
-    rows.push((String::new(), String::new()));
-    rows.push((
-        String::new(),
-        "  ↑↓ choose · Enter shows its wiring · u removes it · + = installed".to_string(),
-    ));
+    if installed {
+        rows.push((String::new(), String::new()));
+        rows.push((String::new(), "  + installed later".to_string()));
+    }
     rows
 }

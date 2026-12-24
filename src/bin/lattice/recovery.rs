@@ -29,8 +29,9 @@ mod tests;
 
 // Bump when State, its reducers, or initial-context interpretation changes,
 // not when an unrelated part of the executable is released.
-// v11 reads the format of a usage report from the report, not from the model.
-const VERSION: u32 = 11;
+// v12 remembers that the current model call ran out of time.
+// v13 tells a turn whose model call failed from one that is done.
+const VERSION: u32 = 13;
 const EVERY: u64 = 256;
 
 #[derive(Clone, Serialize)]

@@ -88,10 +88,13 @@ pub(super) fn lines(
                     Modifier::empty()
                 });
             let summary_style = Style::default().fg(if on { FG } else { DIM });
+            let mark = if on { "▸ " } else { "  " };
+            let name = format!("{:<w$}", c.name, w = slash_col());
+            let room = width.saturating_sub(wrap::str_cols(mark) + wrap::str_cols(&name));
             Line::from(vec![
-                Span::styled(if on { "▸ " } else { "  " }, Style::default().fg(ACCENT)),
-                Span::styled(format!("{:<w$}", c.name, w = slash_col()), name_style),
-                Span::styled(c.summary.to_string(), summary_style),
+                Span::styled(mark, Style::default().fg(ACCENT)),
+                Span::styled(name, name_style),
+                Span::styled(clip(&c.summary, room), summary_style),
             ])
         })
         .collect();
@@ -113,6 +116,10 @@ pub(super) fn lines(
                 summary.content = clip(&summary.content, keep).into();
             }
         }
+        // At the right edge, so it does not read as part of the summary.
+        let used: usize = last.spans.iter().map(|s| wrap::str_cols(&s.content)).sum();
+        let gap = width.saturating_sub(used + wrap::str_cols(&tag) + 1);
+        last.spans.push(Span::raw(" ".repeat(gap)));
         last.spans
             .push(Span::styled(tag, Style::default().fg(ACCENT)));
     }

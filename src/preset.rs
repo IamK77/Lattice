@@ -20,6 +20,10 @@ use crate::components::{
 };
 use crate::{AssemblyManifest, ComponentInstance, ComponentManifest, Factory, RuntimeKind, Wire};
 
+mod servers;
+mod unattended;
+pub use unattended::{unattended_assembly, Commands, Unattended};
+
 /// The instance name of the main model — the one whose live stream a frontend
 /// surfaces. The condense model ("cmodel") is a separate background instance.
 pub const MAIN_MODEL: &str = "model";
@@ -82,6 +86,10 @@ pub struct PresetConfig {
     /// Complete user-selected baseline. Invalid documents fail startup;
     /// unlike the additive install overlay this is never silently skipped.
     pub assembly: Option<PathBuf>,
+    /// Where the person's MCP servers are set up. None = no servers, for tests
+    /// and library consumers that do not opt in.
+    #[serde(default)]
+    pub mcp: Option<crate::mcp::config::Files>,
 }
 
 impl PresetConfig {
@@ -89,7 +97,8 @@ impl PresetConfig {
     /// example uses (LATTICE_ADAPTER / LATTICE_MODEL / LATTICE_BASE_URL /
     /// LATTICE_API_KEY_ENV), plus LATTICE_SCRIPTED for a keyless run.
     pub fn from_env() -> Self {
-        if std::env::var("LATTICE_SCRIPTED").is_ok() {
+        if let Ok(script) = std::env::var("LATTICE_SCRIPTED") {
+            let (scripted, problem) = script_named(&script);
             return Self {
                 adapter: "scripted".to_string(),
                 model: "scripted".to_string(),
@@ -97,21 +106,18 @@ impl PresetConfig {
                 base_url: String::new(),
                 key_env: String::new(),
                 profile: None,
-                catalog_problems: Vec::new(),
+                catalog_problems: Vec::from_iter(problem),
                 workspace: workspace_dir(),
                 context_window: 64000,
                 usage_input_field: "input_tokens".to_string(),
                 system: default_system(),
-                scripted: Some(json!({"script": [
-                    {"status": "ok", "text": "scripted reply 1"},
-                    {"status": "ok", "text": "scripted reply 2"},
-                    {"status": "ok", "text": "scripted reply 3"},
-                ]})),
+                scripted: Some(scripted),
                 thinking: None,
                 overlay: overlay_from_env(),
                 assembly: std::env::var_os("LATTICE_ASSEMBLY")
                     .filter(|p| !p.is_empty())
                     .map(PathBuf::from),
+                mcp: mcp_from_env(),
             };
         }
         let dialect = std::env::var("LATTICE_ADAPTER").unwrap_or_else(|_| "openai".into());
@@ -187,6 +193,7 @@ impl PresetConfig {
             assembly: std::env::var_os("LATTICE_ASSEMBLY")
                 .filter(|p| !p.is_empty())
                 .map(PathBuf::from),
+            mcp: mcp_from_env(),
         }
     }
 }
@@ -300,6 +307,12 @@ pub(crate) fn overlay_from_env() -> Option<PathBuf> {
     }
 }
 
+fn mcp_from_env() -> Option<crate::mcp::config::Files> {
+    let home = std::env::var_os("HOME").filter(|home| !home.is_empty())?;
+    let directory = PathBuf::from(home).join(".lattice");
+    Some(crate::mcp::config::Files(directory))
+}
+
 /// The PRODUCT layer of the system prompt: who this agent is and how it works.
 /// Lattice itself is a general runtime, and the facts about the runtime are not
 /// here — each component states the one it brings (the gate explains the gate,
@@ -387,6 +400,27 @@ fn search_config() -> Option<Value> {
         config["apiKeyEnv"] = json!(key_env);
     }
     Some(config)
+}
+
+/// The replies of a keyless run: those in a file, if `LATTICE_SCRIPTED` names
+/// one, in the form that `debug-tui --brain` reads.
+fn script_named(value: &str) -> (Value, Option<String>) {
+    if !value.ends_with(".json") {
+        let script = json!({"script": [
+            {"status": "ok", "stopReason": "stop", "text": "scripted reply 1"},
+            {"status": "ok", "stopReason": "stop", "text": "scripted reply 2"},
+            {"status": "ok", "stopReason": "stop", "text": "scripted reply 3"},
+        ]});
+        return (script, None);
+    }
+    let read = std::fs::read_to_string(value).map_err(|error| error.to_string());
+    match read.and_then(|text| serde_json::from_str(&text).map_err(|error| error.to_string())) {
+        Ok(script) => (script, None),
+        Err(problem) => {
+            let problem = format!("LATTICE_SCRIPTED {value}: {problem}");
+            (json!({"script": []}), Some(problem))
+        }
+    }
 }
 
 fn workspace_dir() -> Option<String> {
@@ -571,6 +605,7 @@ pub fn assembly_document(cfg: &PresetConfig) -> Result<Value, String> {
     let mut baseline = cfg.clone();
     baseline.overlay = None;
     baseline.assembly = None;
+    baseline.mcp = None;
     let (builtins, _, _) = standard(&baseline)?;
     let names = builtins.into_keys().collect();
     baseline.assembly = cfg.assembly.clone();
@@ -1075,6 +1110,19 @@ pub fn standard_at_depth(cfg: &PresetConfig, depth: u64) -> Result<StandardAssem
         }
         assembly = crate::product_assembly::load(&mut registry, path, &assembly)?;
     }
+    // Their own rules come with them, which a complete assembly of the
+    // person's does not have. Experts do without.
+    let mut factories = factories;
+    if let (0, Some(files)) = (depth, &cfg.mcp) {
+        let entries = crate::mcp::config::load(files);
+        if cfg.assembly.is_none() {
+            let mut parts = (registry, factories, assembly);
+            servers::add_all(&mut parts, files, entries?)?;
+            (registry, factories, assembly) = parts;
+        } else if entries.is_ok_and(|entries| !entries.is_empty()) {
+            eprintln!("note: with an assembly of your own, the servers in mcp.json are not used");
+        }
+    }
     // The persistence half of hot installation: merge what the user had
     // installed. A problematic overlay is skipped whole — a startup without
     // its installs is degraded, not broken — and the skip is said out loud.
@@ -1438,6 +1486,23 @@ pub fn expert_host(cfg: &PresetConfig) -> crate::StreamHost {
         .redacting(crate::models::key_values(&cfg.key_env))
 }
 
+/// Take every other instance out of an assembly.
+fn keep_only(assembly: &mut AssemblyManifest, keep: &std::collections::HashSet<&str>) {
+    assembly
+        .instances
+        .retain(|name, _| keep.contains(name.as_str()));
+    // A wire naming an instance that is gone would fail inspection, which is
+    // the assembler's contradiction to resolve, not the kernel's to tolerate.
+    assembly.wires.retain(|w| {
+        let ends = [&w.from, &w.to];
+        ends.iter().all(|end| {
+            end.split('.')
+                .next()
+                .is_some_and(|instance| keep.contains(instance))
+        })
+    });
+}
+
 /// One expert's assembly: the standard one at depth 1, with every tool it does
 /// not get removed — and `subagent` removed always, because an expert that
 /// cannot hand work on had better not be offered the tool for it.
@@ -1455,19 +1520,7 @@ pub fn expert_assembly(
         .chain(expert.tools.iter())
         .copied()
         .collect();
-    assembly
-        .instances
-        .retain(|name, _| keep.contains(name.as_str()));
-    // A wire naming an instance that is gone would fail inspection, which is
-    // the assembler's contradiction to resolve, not the kernel's to tolerate.
-    assembly.wires.retain(|w| {
-        let ends = [&w.from, &w.to];
-        ends.iter().all(|end| {
-            end.split('.')
-                .next()
-                .is_some_and(|instance| keep.contains(instance))
-        })
-    });
+    keep_only(&mut assembly, &keep);
     // Only advertise deferred tools owned by the final expert assembly, not
     // unused implementations in the registry or the main stream's tool list.
     let available: std::collections::HashSet<&str> = assembly

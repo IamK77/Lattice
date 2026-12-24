@@ -24,13 +24,25 @@ fn fixture_with_delivery(log: Option<&std::path::Path>, deliver_summary: bool) -
 
 struct Compactor {
     crash: bool,
+    /// Answers only once it is told to stop
+    slow: bool,
 }
 impl lattice::Component for Compactor {
-    fn handle(&mut self, port: &str, _: &lattice::EventEnvelope, _: &mut lattice::Ctx) {
+    fn handle(&mut self, port: &str, event: &lattice::EventEnvelope, ctx: &mut lattice::Ctx) {
         assert!(
             !(self.crash && port == "request"),
             "synthetic compactor crash"
         );
+        if self.slow && port == "request" {
+            while !ctx.cancelled() {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            let answer = json!({"status":"cancelled"});
+            ctx.emit(
+                "result",
+                EventDraft::new(ce::MODEL_CALL_COMPLETED, &[&event.id], answer),
+            );
+        }
     }
 }
 
@@ -41,6 +53,8 @@ enum Delay {
     Outcomes,
     /// The gate hears of its own decision only once a stop is on the ledger.
     LaunchUntilStop,
+    /// The compactor runs past its deadline.
+    Compaction,
 }
 
 // This test transport can delay a delivery while the ledger already shows more.
@@ -116,6 +130,7 @@ fn fixture_controlled(
         lattice::ComponentManifest {
             name: MUTE_MODEL.into(),
             entry: format!("builtin:{MUTE_MODEL}"),
+            handle_timeout_ms: (delay == Delay::Compaction).then_some(1),
             ..scripted_model::manifest()
         },
     );
@@ -141,7 +156,10 @@ fn fixture_controlled(
     factories.insert(calc_tools::NAME.into(), Box::new(|_| Box::new(SourceTools)));
     factories.insert(
         MUTE_MODEL.into(),
-        Box::new(move |_| Box::new(Compactor { crash })),
+        Box::new(move |_| {
+            let slow = delay == Delay::Compaction;
+            Box::new(Compactor { crash, slow })
+        }),
     );
     factories.insert(
         silent_ui::NAME.into(),

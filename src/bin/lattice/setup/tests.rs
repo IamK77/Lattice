@@ -245,6 +245,7 @@ fn cfg() -> PresetConfig {
         scripted: None,
         overlay: None,
         assembly: None,
+        mcp: None,
     }
 }
 fn first_steps(preferred: bool) -> Vec<Answer> {
@@ -390,6 +391,27 @@ fn endpoint_validation_rejects_hidden_credentials_and_non_http_schemes() {
             validate_target(&json!({"adapter":"openai","model":"test","baseUrl":url})).is_err()
         );
     }
+}
+
+/// Two interfaces add models, and they call things the same.
+#[test]
+fn setup_and_the_model_panel_name_the_api_formats_alike() {
+    let formats = catalog::API_FORMATS.map(|(_, name)| name);
+    assert_eq!(
+        i18n::text(Language::English, M::Protocol, &[]),
+        lattice::view::ModelForm::FIELDS[1].0
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let mut ui = Script::new([Answer::Select(1), Answer::Cancel]);
+    let mut probe = Probe {
+        calls: 0,
+        fail: false,
+    };
+    let path = dir.path().join("models.json");
+    assert!(guide(cfg(), &path, None, &mut ui, &mut probe).is_err());
+    let (question, options) = ui.selections.last().unwrap();
+    assert_eq!(question, "API format");
+    assert_eq!(options[..], [&formats[..], &["Back"]].concat());
 }
 
 /// Two interfaces add models. What one refuses to write, the other must too.

@@ -1,6 +1,10 @@
 //! Product entry: measure, interpret process arguments, dispatch, and return.
 #[path = "lattice/cli.rs"]
 mod cli;
+#[path = "lattice/mcp_commands.rs"]
+mod mcp_commands;
+#[path = "lattice/print.rs"]
+mod print;
 #[path = "lattice/process_commands.rs"]
 mod process_commands;
 #[path = "lattice/setup.rs"]
@@ -15,6 +19,8 @@ fn main() -> std::io::Result<()> {
     let mode = std::env::args().nth(1);
     match cli::parse(mode, std::env::args_os().skip(2))? {
         cli::Command::Tui(resume) => terminal_host::run_tui(resume, startup),
+        cli::Command::Print(args) => std::process::exit(print::run(args)),
+        cli::Command::Mcp(args) => std::process::exit(mcp_commands::run(args)),
         cli::Command::Recover(args) => process_commands::recover(args),
         cli::Command::Migrate(path) => process_commands::migrate(path),
         cli::Command::Verify(path) => process_commands::verify(path),

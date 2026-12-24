@@ -23,6 +23,8 @@ use crate::contracts::component::{ComponentManifest, RuntimeKind};
 use crate::contracts::event::EventEnvelope;
 use crate::kernel::host::{Component, Ctx};
 
+use super::place::Project;
+
 pub const NAME: &str = "project-rules";
 
 /// The filenames looked for, nearest directory first. CLAUDE.md is what this
@@ -170,23 +172,8 @@ fn left_out(start: &Path, files: &[String]) -> Vec<String> {
 /// — `AGENTS.md` to `CLAUDE.md` is common — but not out of it.
 fn inside_project(dir: &Path, name: &str) -> Option<PathBuf> {
     let real = dir.join(name).canonicalize().ok()?;
-    let root = project_root(&dir.canonicalize().ok()?);
-    let within = real.strip_prefix(&root).ok()?;
-    // Git's own directory can hold a credential for the remote
-    let in_git = within.iter().any(|part| part.eq_ignore_ascii_case(".git"));
-    (!in_git).then_some(real)
-}
-
-/// The repository `dir` is in, or `dir` itself when it is in none. A repository
-/// kept in the home directory itself does not make everything below it one
-/// project.
-fn project_root(dir: &Path) -> PathBuf {
-    let home = std::env::var_os("HOME").and_then(|home| Path::new(&home).canonicalize().ok());
-    dir.ancestors()
-        .take_while(|above| Some(*above) != home.as_deref())
-        .find(|above| above.join(".git").exists())
-        .unwrap_or(dir)
-        .to_path_buf()
+    let project = Project::around(&dir.canonicalize().ok()?);
+    project.owns(&real).then_some(real)
 }
 
 /// Push every heading in the included file two levels down, so a rules file

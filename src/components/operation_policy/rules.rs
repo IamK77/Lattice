@@ -25,9 +25,103 @@ impl CommandRule {
     }
 }
 
+/// What to do with a call to a tool that is no shell. Tools without a rule are
+/// none of this gate's business.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ToolRule {
+    /// A whole name, or the beginning of names before a `*`
+    pub tool: String,
+    pub decision: Decision,
+    /// Of what the tool says about itself. Permission for a conversation is for
+    /// this version of it and no other.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fingerprint: Option<String>,
+    /// Where the tool comes from, for the person who is asked
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<Value>,
+}
+
+impl ToolRule {
+    /// A rule that matches nothing, or something else than it seems to, would
+    /// let a call through that it was written to stop.
+    pub fn check(&self, shell_tools: &[String]) -> Result<(), String> {
+        let name = self.tool.strip_suffix('*').unwrap_or(&self.tool);
+        let odd = |c: char| c == '*' || c.is_whitespace() || c.is_control();
+        if self.tool.is_empty() || name.contains(odd) {
+            return Err(format!(
+                "{:?} is not the name of a tool; `*` can only end one",
+                self.tool
+            ));
+        }
+        let rules = std::slice::from_ref(self);
+        match shell_tools
+            .iter()
+            .find(|tool| Self::find(rules, tool).is_some())
+        {
+            Some(tool) => Err(format!(
+                "{:?} is about {tool}, whose commands have `rules` of their own",
+                self.tool
+            )),
+            None => Ok(()),
+        }
+    }
+
+    /// The rule for this tool: one with its whole name before one with a
+    /// beginning, a longer beginning before a shorter one, and of equals the
+    /// strictest.
+    pub fn find<'a>(rules: &'a [Self], tool: &str) -> Option<&'a Self> {
+        let rank = |rule: &Self| match rule.tool.strip_suffix('*') {
+            None => (rule.tool == tool).then_some((true, rule.tool.len())),
+            Some(start) => tool.starts_with(start).then_some((false, start.len())),
+        };
+        rules
+            .iter()
+            .filter_map(|rule| Some((rank(rule)?, rule)))
+            .max_by_key(|(rank, rule)| (*rank, rule.decision))
+            .map(|(_, rule)| rule)
+    }
+
+    /// Whether a person allowed this call earlier in the conversation.
+    pub fn granted(&self, grants: &[GrantMatcher], tool: &str, arguments: &Value) -> bool {
+        grants.iter().any(|grant| match grant {
+            GrantMatcher::Tool {
+                tool: granted,
+                fingerprint,
+            } => granted == tool && self.fingerprint.as_ref() == Some(fingerprint),
+            GrantMatcher::ExactArguments {
+                tool: granted,
+                arguments: expected,
+                effects: None,
+            } => self.fingerprint.is_none() && granted == tool && expected == arguments,
+            _ => false,
+        })
+    }
+
+    /// What allowing this call for the whole conversation would save.
+    pub fn proposal(&self, tool: &str, arguments: &Value) -> GrantMatcher {
+        match &self.fingerprint {
+            Some(fingerprint) => GrantMatcher::Tool {
+                tool: tool.into(),
+                fingerprint: fingerprint.clone(),
+            },
+            None => GrantMatcher::ExactArguments {
+                tool: tool.into(),
+                arguments: arguments.clone(),
+                effects: None,
+            },
+        }
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum GrantMatcher {
+    /// Any call to this version of a tool
+    Tool {
+        tool: String,
+        fingerprint: String,
+    },
     CommandPrefix {
         tool: String,
         prefix: Vec<String>,
@@ -87,6 +181,7 @@ impl Invocation {
                         arguments: expected,
                         effects,
                     } => target == tool && expected == arguments && effects.is_none(),
+                    GrantMatcher::Tool { .. } => false,
                 });
                 match (configured, granted) {
                     (Some(decision), _) => decision,

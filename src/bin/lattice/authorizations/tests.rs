@@ -111,21 +111,48 @@ fn restored_prompt_resolves_its_own_ledger_event_and_rejects_missing_data() {
     ]);
     let prompt = state.prompt().unwrap().unwrap();
     assert_eq!(prompt.request, first.id);
-    assert!(prompt.description.contains("first button"));
-    assert!(!prompt.description.contains("second button"));
-    assert!(!prompt.description.contains("y = allow"));
+    assert!(prompt.asks.subject.contains("first button"));
+    assert!(!prompt.asks.subject.contains("second button"));
+    assert!(!prompt.asks.subject.contains("y = allow"));
     state.answer_selected();
     assert!(state
         .prompt()
         .unwrap()
         .unwrap()
-        .description
+        .asks
+        .subject
         .contains("second button"));
     state.restore(vec![("missing".into(), "c".into())]);
     assert!(
         state.prompt().is_err(),
         "a missing request is not an empty prompt"
     );
+}
+
+/// The question names the call; what it would do is in the call.
+#[test]
+fn the_prompt_shows_what_the_held_call_carries() {
+    use lattice::{EventDraft, EventLog, EventTypeDecl};
+    let types = [ce::TOOL_EXEC_STARTED, trust_policy::AUTH_REQUESTED];
+    let types = types.map(|name| EventTypeDecl::new(name, "fixture"));
+    let mut log = EventLog::in_memory(types.into(), "test");
+    let mut state = Authorizations::default();
+    state.bind_reader(log.reader());
+    let arguments = json!({"instance":"mine", "source":"https://example.com/known",
+        "handler":"def handle(tool, arguments): pass"});
+    let call = json!({"call":"c", "tool":"InstallComponent", "arguments":arguments});
+    let draft = EventDraft::new(ce::TOOL_EXEC_STARTED, &[], call);
+    let call = log.append(draft, "fixture").unwrap();
+    let ask = json!({"tool":"InstallComponent", "admits":"components",
+        "summary":"InstallComponent: https://example.com/known"});
+    let draft = EventDraft::new(trust_policy::AUTH_REQUESTED, &[&call.id], ask);
+    let ask = log.append(draft, "fixture").unwrap();
+    state.observe(&ask);
+    let live = state.prompt().unwrap().unwrap().asks;
+    assert!(live.subject.contains("def handle"), "{live:?}");
+    assert!(!live.subject.contains("example.com"), "{live:?}");
+    state.restore(vec![(ask.id.clone(), call.id.clone())]);
+    assert_eq!(state.prompt().unwrap().unwrap().asks, live, "and reopened");
 }
 
 #[test]

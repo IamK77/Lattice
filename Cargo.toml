@@ -24,7 +24,7 @@ serde_json = "1"
 sha2 = "0.10"
 tempfile = "3"
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "time", "macros", "io-util", "process", "sync"] }
-tokio-util = { version = "0.7", default-features = false }
+tokio-util = { version = "0.7", default-features = false, features = ["io"] }
 
 [package]
 name = "lattice"
@@ -50,6 +50,8 @@ tokio-util.workspace = true
 tokio.workspace = true
 reqwest.workspace = true
 futures-util.workspace = true
+# The Model Context Protocol, client side only. Lattice starts the servers itself.
+rmcp = { version = "3.16", default-features = false, features = ["client"] }
 jsonschema.workspace = true
 # Parse data only: no YAML serialization, includes, or property expansion.
 serde-saphyr = { version = "2.0", default-features = false, features = ["deserialize"] }

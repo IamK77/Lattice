@@ -19,6 +19,10 @@ pub enum Resume {
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Command {
     Tui(Resume),
+    /// One task without a terminal; its options are its own to read
+    Print(Vec<OsString>),
+    /// Servers of the person's own; its arguments are its own to read
+    Mcp(Vec<OsString>),
     Recover(Vec<String>),
     Migrate(PathBuf),
     Verify(PathBuf),
@@ -39,8 +43,18 @@ pub(super) enum Command {
 
 pub(super) fn parse(
     mode: Option<String>,
-    mut tail: impl Iterator<Item = OsString>,
+    tail: impl Iterator<Item = OsString>,
 ) -> io::Result<Command> {
+    let tail: Vec<OsString> = tail.collect();
+    let all: Vec<OsString> = mode
+        .iter()
+        .map(OsString::from)
+        .chain(tail.clone())
+        .collect();
+    if crate::print::meant(&all) {
+        return Ok(Command::Print(all));
+    }
+    let mut tail = tail.into_iter();
     Ok(match mode.as_deref() {
         None => Command::Tui(Resume::Fresh),
         Some("-c" | "--continue") => Command::Tui(Resume::Latest),
@@ -57,6 +71,7 @@ pub(super) fn parse(
             tail,
             "usage: lattice --verify-ledger SEGMENTED_LEDGER_DIRECTORY",
         )?),
+        Some("mcp") => Command::Mcp(tail.collect()),
         Some("serve") => Command::Serve,
         Some("component") => Command::Component(tail.next().map(text)),
         Some("prompt") => Command::Prompt,
@@ -94,6 +109,24 @@ pub(super) fn print_help() {
          lattice          run the in-process terminal UI (default)\n  \
          lattice -c       continue the most recent conversation in the current project\n  \
          lattice --resume [name]\n                   continue a named one in the current project (see ~/.lattice/ledgers/)\n  \
+         lattice -p \"TASK\"  do one task without a terminal, print the answer, and exit\n                   \
+         Reads and searches the working directory, and nothing more unless allowed.\n                   \
+         Text piped to standard input is added to the task, or is the task.\n    \
+           --allow write            change files here, except in .git\n    \
+           --allow network          fetch public pages and search the web\n    \
+           --allow 'run:cargo test' run commands that begin with these words (repeatable)\n    \
+           --allow run              run any command: everything your account can do\n    \
+           --allow tool:NAME        call this tool of an MCP server\n    \
+           --output text|json|events  the answer, one JSON object, or JSON lines as it runs\n    \
+           --resume NAME, -c        go on with a conversation, or with the last one of -p here\n    \
+           --max-tool-rounds N      answer after N rounds of tool calls\n    \
+           --ignore-project         leave out the project's rules and skills\n                   \
+         Without TASK, -p comes last. Write -p=\"$TEXT\" for a text from somewhere else.\n                   \
+         Exit code: 0 answered, 1 no complete answer, 2 not started, 130/143 stopped.\n  \
+         lattice mcp add NAME -- COMMAND [ARGUMENT]...\n                   \
+         use the tools of an MCP server; you confirm them first\n  \
+         lattice mcp check [NAME] | list | remove NAME\n                   \
+         look at the servers' tools again, list the servers, or take one out\n  \
          lattice --recover PATH [--offset BYTES] [--bytes COUNT]\n                   \
          inspect a bounded raw window without credentials, assembly, or writes\n  \
          lattice --migrate-ledger OFFLINE_LEGACY.jsonl\n                   copy to a segmented ledger, retaining original files (requires lsof)\n  \
@@ -123,7 +156,8 @@ pub(super) fn print_help() {
          LATTICE_THINKING=high|max|off  main-model thinking (saved preference or high;\n                              \
          empty = send no thinking parameter at all)\n  \
          LATTICE_PASS_KEYS=NAMES     model or search key variables that commands may see\n  \
-         LATTICE_SCRIPTED=1          keyless deterministic run (any value enables; unset to disable)\n  \
+         LATTICE_SCRIPTED=1          keyless deterministic run (any value enables; unset to disable)\n                              \
+         a path ending in .json is read as the model's script\n  \
          prompt                      print the system prompt and tool list, then exit\n  \
          LATTICE_WORKSPACE=DIR       workspace for bundled tools; not an OS sandbox\n                              \
          (default: tools work from where you started lattice)"

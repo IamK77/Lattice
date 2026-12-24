@@ -39,6 +39,7 @@ fn fixture() -> (Ui, Live) {
         scripted: Some(json!({"script": []})),
         overlay: None,
         assembly: None,
+        mcp: None,
     };
     let running = lattice::models::Entry {
         id: "scripted".into(),
@@ -199,7 +200,11 @@ fn fill_form(ui: &mut Ui) {
 
 fn fill_form_with(ui: &mut Ui, values: [&str; 6]) {
     for value in values {
-        assert!(ui.controls.paste_form(value));
+        match value {
+            // The first one to choose.
+            "openai" => ui.controls.choose(true),
+            typed => assert!(ui.controls.paste_form(typed)),
+        }
         ui.controls.next_field();
     }
 }

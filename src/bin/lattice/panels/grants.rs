@@ -94,6 +94,7 @@ fn summary(grant: &FlowGrant) -> (String, String) {
     match grant.matchers.first() {
         Some(GrantMatcher::CommandPrefix { tool, prefix }) => (tool.clone(), prefix_text(prefix)),
         Some(GrantMatcher::ExactArguments { tool, .. }) => (tool.clone(), "Exact arguments".into()),
+        Some(GrantMatcher::Tool { tool, .. }) => (tool.clone(), "Any arguments".into()),
         None => ("Empty grant".into(), "No matching rules".into()),
     }
 }
@@ -143,7 +144,6 @@ fn detail(panel: &GrantPanel, id: &str, grant: &FlowGrant, width: usize) -> Canv
             "Revoke this grant?",
             Style::default().fg(WARM).add_modifier(Modifier::BOLD),
         );
-        out.text("Enter confirms; Esc cancels", Style::default().fg(WARM));
     }
     if panel.pending.as_deref() == Some(id) {
         out.blank();
@@ -160,6 +160,10 @@ fn detail(panel: &GrantPanel, id: &str, grant: &FlowGrant, width: usize) -> Canv
                 has_prefix = true;
                 out.heading(format!("{tool} / Argument prefix"));
                 out.code(prefix_text(prefix));
+            }
+            GrantMatcher::Tool { tool, .. } => {
+                out.heading(format!("{tool} / Any arguments"));
+                out.note("Ends when the tool describes itself differently.");
             }
             GrantMatcher::ExactArguments {
                 tool,
@@ -224,7 +228,6 @@ fn render(panel: Option<&GrantPanel>, width: usize) -> Vec<Line<'static>> {
         out.text("Grants unavailable", Style::default().fg(ERR));
         out.blank();
         out.text(error, Style::default().fg(ERR));
-        out.note("Press r to refresh; Esc to close.");
         return inset_rows(out.rows, inset);
     }
     if panel.pending.is_some() {
@@ -400,7 +403,7 @@ mod tests {
         assert!(!text(Some(&broken), 80).contains("No grants"));
         let mut panel = panel();
         panel.confirming = Some("grant-id".into());
-        assert!(text(Some(&panel), 100).contains("Enter confirms; Esc cancels"));
+        assert!(text(Some(&panel), 100).contains("Revoke this grant?"));
         panel.confirming = None;
         panel.pending = Some("grant-id".into());
         assert!(text(Some(&panel), 100).contains("Revocation requested."));
