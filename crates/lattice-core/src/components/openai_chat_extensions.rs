@@ -136,15 +136,9 @@ pub(super) fn content_fragments(delta: &Value) -> Vec<super::Fragment> {
     fragments
 }
 
-/// Existing DeepSeek/custom connections retain their established mapping. Known
-/// services must not inherit DeepSeek's control field merely because they speak
-/// Chat Completions. Model-specific effort words still come from the profile.
-pub(super) fn configure_thinking(
-    body: &mut Value,
-    base: &str,
-    thinking: Option<&super::Thinking>,
-    rungs: &[String],
-) -> Option<&'static str> {
+/// The host of a known service, where an effort is the only thing to say about
+/// thinking. Others also have DeepSeek's switch, or are not known.
+fn known_service(base: &str) -> Option<String> {
     let url = reqwest::Url::parse(base).ok()?;
     let host = url.host_str()?;
     let host = host.strip_suffix('.').unwrap_or(host);
@@ -172,9 +166,27 @@ pub(super) fn configure_thinking(
                 | "api.groq.com"
                 | "api.together.ai"
         );
-    if !known {
-        return None;
-    }
+    known.then(|| host.to_owned())
+}
+
+/// Anthropic takes no word about thinking in this format. OpenAI takes no
+/// effort but `none` together with tools here, so a model without `none` in its
+/// levels is told nothing:
+/// <https://developers.openai.com/api/docs/guides/migrate-to-responses>.
+pub(super) fn off_is_an_effort(base: &str) -> bool {
+    known_service(base).is_some_and(|host| host != "api.anthropic.com" && host != "api.openai.com")
+}
+
+/// Existing DeepSeek/custom connections retain their established mapping. Known
+/// services must not inherit DeepSeek's control field merely because they speak
+/// Chat Completions. Model-specific effort words still come from the profile.
+pub(super) fn configure_thinking(
+    body: &mut Value,
+    base: &str,
+    thinking: Option<&super::Thinking>,
+    rungs: &[String],
+) -> Option<&'static str> {
+    let host = known_service(base)?;
     body.as_object_mut().unwrap().remove("thinking");
     let requested = thinking?;
     let off = matches!(requested, super::Thinking::Off);
