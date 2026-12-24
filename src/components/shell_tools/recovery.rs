@@ -94,16 +94,18 @@ fn fold(
                     if event.payload["result"]["background"] != true {
                         continue;
                     }
+                    // An expert in the background has a receipt like this, too.
+                    let source = reader.header(started)?;
+                    let tool = source.as_ref().and_then(|source| source.tool.as_deref());
+                    if tool.is_some_and(crate::components::subagent::sends_an_expert) {
+                        continue;
+                    }
                     // A new receipt normally belongs to a post-checkpoint
                     // request. Imported duplicates or delayed replies can
                     // refer to an older request whose wake was already folded.
                     // Rebuild explicitly rather than retain every closed job
                     // forever or invent an unfinished job from incomplete data.
-                    if previous > 0
-                        && reader
-                            .header(started)?
-                            .is_none_or(|source| source.seq <= previous)
-                    {
+                    if previous > 0 && source.is_none_or(|source| source.seq <= previous) {
                         late_receipt = true;
                     }
                     state.pending.push(Receipt {

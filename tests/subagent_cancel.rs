@@ -166,7 +166,7 @@ fn own_expert_round_trip(aliases: bool) {
         }
     };
     let script = json!([
-        {"status":"ok", "toolCalls":[{"id":"ask", "tool":"AskExpert", "arguments":{"expert":"worker", "prompt":"wait"}}]},
+        {"status":"ok", "toolCalls":[{"id":"ask", "tool":"AskExpert", "arguments":{"expert":"worker", "prompt":"wait", "background":true}}]},
         {"status":"ok", "text":"delegated"},
         {"status":"ok", "toolCalls":[cancel("cancel"), cancel("again"), cancel_call("unknown", 99)]},
         {"status":"ok", "text":"acknowledged"}
