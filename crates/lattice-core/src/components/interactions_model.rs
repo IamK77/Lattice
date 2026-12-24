@@ -62,10 +62,7 @@ impl InteractionsModel {
         Self {
             config,
             key,
-            client: reqwest::Client::builder()
-                .connect_timeout(std::time::Duration::from_secs(30))
-                .build()
-                .expect("HTTP client builds"),
+            client: super::model_http::client(),
             runtime: tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
@@ -164,6 +161,7 @@ impl Component for InteractionsModel {
             (Ok(body), Some(key), Some(base)) => {
                 let token = ctx.cancellation();
                 self.runtime.block_on(async {
+                    let tell = |words| ctx.notify(model_common::retry_notice(event, words));
                     let work = async {
                         let request = self
                             .client
@@ -182,7 +180,9 @@ impl Component for InteractionsModel {
                             }
                         };
                         let response =
-                            match super::model_http::send(&self.client, request, &token).await {
+                            match super::model_http::send(&self.client, request, &token, &tell)
+                                .await
+                            {
                                 Ok(response) => response,
                                 Err(super::model_http::SendError::Cancelled) => {
                                     return json!({"status":"cancelled"})

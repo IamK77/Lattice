@@ -36,6 +36,8 @@ mod compaction_history;
 mod partial_line;
 #[path = "adapter_shell/profile_prompt.rs"]
 mod profile_prompt;
+#[path = "adapter_shell/retries.rs"]
+mod retries;
 #[path = "adapter_shell/sse_errors.rs"]
 mod sse_errors;
 #[path = "adapter_shell/streaming_usage.rs"]
@@ -43,6 +45,7 @@ mod streaming_usage;
 
 struct NoticeProbe {
     notes: Arc<Mutex<Vec<Value>>>,
+    /// Also when the adapter tries again
     chunk_received: mpsc::Sender<()>,
 }
 
@@ -413,7 +416,10 @@ fn run_call_recorded(
     if let Some(probe) = probe {
         kernel.set_notice_handler(move |_, note| {
             probe.notes.lock().unwrap().push(note.clone());
-            if note["chunk"].is_string() {
+            let retries = note["note"]
+                .as_str()
+                .is_some_and(|n| n.contains("Trying again"));
+            if note["chunk"].is_string() || retries {
                 let _ = probe.chunk_received.send(());
             }
         });
@@ -522,6 +528,8 @@ fn run_call_recorded(
 // never unset, same value everywhere, so parallel tests cannot disagree.
 fn ensure_key() {
     std::env::set_var("LATTICE_SHELL_TEST_KEY_UNSET", "test-key-not-a-secret");
+    // Or a proxy of the machine answers for a server that is not there.
+    std::env::set_var("NO_PROXY", "127.0.0.1");
 }
 
 #[test]

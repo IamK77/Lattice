@@ -88,10 +88,7 @@ impl ResponsesModel {
             reported: None,
             takes_system_first: None,
             key,
-            client: reqwest::Client::builder()
-                .connect_timeout(std::time::Duration::from_secs(30))
-                .build()
-                .expect("HTTP client builds"),
+            client: super::model_http::client(),
             runtime: tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
@@ -302,6 +299,7 @@ impl Component for ResponsesModel {
                 let token = ctx.cancellation();
                 let (tried, known) = (system_first, self.takes_system_first.is_some());
                 let result = self.runtime.block_on(async {
+                    let tell = |words| ctx.notify(model_common::retry_notice(event, words));
                     let work = async {
                         let mut refusal: Option<String> = None;
                         let response = loop {
@@ -320,7 +318,7 @@ impl Component for ResponsesModel {
                             };
                             request_bytes = request.body().and_then(|body| body.as_bytes()).map(|bytes| bytes.len());
                             trace.checkpoint("request_encoded");
-                            let response = match super::model_http::send(&self.client, request, &token).await {
+                            let response = match super::model_http::send(&self.client, request, &token, &tell).await {
                                 Ok(response) => response,
                                 Err(super::model_http::SendError::Cancelled) => return json!({"status":"cancelled"}),
                                 Err(problem) => {
