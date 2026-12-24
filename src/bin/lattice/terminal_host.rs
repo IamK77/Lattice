@@ -94,6 +94,8 @@ mod permission_actions;
 #[cfg(test)]
 #[path = "permission_actions/entry_tests.rs"]
 mod permission_entry_tests;
+#[path = "undo_controls.rs"]
+mod undo_controls;
 use model_state::ModelState;
 #[path = "key_help.rs"]
 mod key_help;
@@ -286,6 +288,7 @@ struct Ui {
     controls: ModelControls,
     experts: expert_controls::ExpertControls,
     grants: grant_controls::GrantControls,
+    undo: undo_controls::UndoControls,
 }
 
 impl View for Ui {
@@ -348,6 +351,9 @@ impl View for Ui {
     }
     fn grant_panel(&self) -> Option<&view::GrantPanel> {
         Some(self.grants.display())
+    }
+    fn undo_panel(&self) -> Option<&view::UndoPanel> {
+        Some(self.undo.display())
     }
     fn pending_auth(&self) -> Option<&str> {
         self.domain.authorizations.next()
@@ -519,6 +525,7 @@ impl Ui {
             controls: ModelControls::default(),
             experts: expert_controls::ExpertControls::default(),
             grants: grant_controls::GrantControls::default(),
+            undo: undo_controls::UndoControls::default(),
         };
         ui.replay_history(events);
         // Any "Done" belongs to history, past its animation: `done_at` is set
@@ -1010,6 +1017,9 @@ fn panel_lines(at: (usize, usize), view: &dyn View, width: usize) -> Vec<Line<'s
     if at == panels::AT_GRANTS {
         return panels::grants::lines(view, width);
     }
+    if at == panels::AT_UNDO {
+        return panels::undo::lines(view, width);
+    }
     let picture = match at {
         AT_CONTEXT => {
             let mut top = panels::context::summary(view, width);
@@ -1134,6 +1144,16 @@ fn run_slash(ui: &mut Ui, line: &str, session: Option<&Session>) -> bool {
             ui.panel.reset_scroll();
             ui.flash = None;
         }
+        Intent::Undo => match (session, tabs::occupied(ui)) {
+            (None, _) => ack(ui, "no session to undo anything in"),
+            (_, Some(why)) => ack(ui, format!("Cannot undo in this conversation now: {why}")),
+            (Some(session), None) => {
+                ui.undo.open(session.log_reader());
+                ui.panel.show(panels::AT_UNDO);
+                ui.panel.reset_scroll();
+                ui.flash = None;
+            }
+        },
         Intent::Revoke(id) => ack(ui, permission_actions::revoke(session, id)),
         Intent::Compact => match session {
             Some(session) => {
@@ -1310,7 +1330,7 @@ fn tui_loop(
 /// reimplements what it is meant to inspect proves nothing.
 /// Returns whether anything arrived — the caller redraws only when it did.
 fn drain_render(ui: &mut Ui, session: &Session) -> std::io::Result<bool> {
-    let mut folded = false;
+    let mut folded = ui.undo.poll();
     while let Some(render) = session.poll_render() {
         permission_actions::observe(ui, &render, session);
         fold_render(ui, render)?;
@@ -1399,6 +1419,22 @@ fn fold_render(ui: &mut Ui, render: RenderEvent) -> std::io::Result<()> {
         }
         RenderEvent::Appended(event) => {
             ui.experts.observe(&event);
+            ui.undo.observe(&event);
+            // Either says that the component is gone, by itself or not
+            let gone = match event.event_type.as_str() {
+                core_events::COMPONENT_CRASHED => &event.payload["component"],
+                core_events::ERROR if event.payload["code"] == "core.component_failed" => {
+                    &event.payload["detail"]["component"]
+                }
+                _ => &Value::Null,
+            };
+            let is_undo = |part: &lattice::Assembled| {
+                part.1 == lattice::components::file_undo::NAME && *gone == part.0
+            };
+            if ui.parts.iter().any(is_undo) {
+                ui.undo
+                    .give_up("the component that does it has stopped, until Lattice starts again");
+            }
             ui.try_absorb_profiled(&event, ui.tick, None)?;
             if event.event_type == core_events::USER_MESSAGE && event.causes.is_empty() {
                 ui.input_latency
@@ -1439,6 +1475,7 @@ fn fold_render(ui: &mut Ui, render: RenderEvent) -> std::io::Result<()> {
             ui.domain.commands.abandon();
             ui.domain.compaction = None;
             ui.domain.authorizations.restore(Vec::new());
+            ui.undo.give_up("this conversation has ended");
             ui.ended = Some(msg);
         }
     }
@@ -1478,6 +1515,13 @@ fn route_modal(ui: &mut Ui, session: Option<&Session>, key: KeyCode) -> bool {
             ui.panel.reset_scroll();
         }
         return true;
+    }
+    if ui.panel.active() == Some(panels::AT_UNDO) {
+        let occupied = tabs::occupied(ui);
+        if ui.undo.key(key, session, occupied) {
+            ui.panel.reset_scroll();
+            return true;
+        }
     }
     if ui.panel.active() == Some(panels::AT_EXPERTS) && ui.experts.key(key) {
         ui.experts.flush(session);
@@ -1601,7 +1645,8 @@ fn on_key(
     match key.code {
         KeyCode::PageDown if ctrl => ui.navigation = Some(tabs::Navigation::Next),
         KeyCode::PageUp if ctrl => ui.navigation = Some(tabs::Navigation::Previous),
-        _ if ui.panel.active() == Some(panels::AT_GRANTS) && !key.modifiers.is_empty() => {}
+        _ if matches!(ui.panel.active(), Some(panels::AT_GRANTS | panels::AT_UNDO))
+            && !key.modifiers.is_empty() => {}
         _ if form_shortcut(ui, key) => {}
         _ if route_modal(ui, session, key.code) => {}
         // Forms keep their backwards-field navigation; the composer and
@@ -1681,6 +1726,12 @@ fn on_key(
                 }
                 submission::Intent::Message { text, kept } => (text, kept),
             };
+            if ui.undo.is_working() {
+                let images = ui.draft.take_images(&kept);
+                ui.draft.compose(&line, images);
+                ack(ui, "Files are going back. Send it when that is done");
+                return false;
+            }
             // Don't echo locally: the USER_MESSAGE we inject comes straight back
             // from the ledger and `ingest` renders it — one source of truth.
             ui.transcript_cache.get_mut().invalidate();

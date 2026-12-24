@@ -36,6 +36,10 @@ pub(super) const SLASH: &[Slash] = &[
         summary: "remove a flow grant (/revoke <grant-id>); no rollback",
     },
     Slash {
+        name: "/undo",
+        summary: "take back what was changed in files since something you said",
+    },
+    Slash {
         name: "/compact",
         summary: "summarize older messages now (uses tokens)",
     },

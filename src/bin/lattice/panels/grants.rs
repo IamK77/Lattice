@@ -1,8 +1,6 @@
 //! Responsive grant list and scope detail. Authorization semantics live elsewhere.
-use crate::terminal_host::{
-    text::{clip, ELLIPSIS},
-    theme::{ACCENT, CODE_BG, DIM, ERR, FG, WARM},
-};
+use super::canvas::{inset_rows, Canvas};
+use crate::terminal_host::theme::{ACCENT, CODE_BG, DIM, ERR, FG, WARM};
 use lattice::{
     components::operation_policy::{FlowGrant, GrantMatcher},
     view::{GrantPanel, View},
@@ -20,54 +18,6 @@ const VISIBLE_GRANTS: usize = 5;
 
 pub(crate) fn lines(view: &dyn View, width: usize) -> Vec<Line<'static>> {
     render(view.grant_panel(), width)
-}
-
-struct Canvas {
-    width: usize,
-    rows: Vec<Line<'static>>,
-}
-impl Canvas {
-    fn new(width: usize) -> Self {
-        Self {
-            width: width.max(1),
-            rows: Vec::new(),
-        }
-    }
-    fn blank(&mut self) {
-        self.rows.push(Line::default());
-    }
-    fn text(&mut self, text: impl AsRef<str>, style: Style) {
-        for line in text.as_ref().lines() {
-            for runs in wrap::wrap(&[wrap::Run::new(line, 0)], self.width) {
-                self.rows.push(Line::from(Span::styled(
-                    runs.into_iter().map(|run| run.text).collect::<String>(),
-                    style,
-                )));
-            }
-        }
-    }
-    fn single(&mut self, text: impl AsRef<str>, style: Style) {
-        let safe: String = text.as_ref().chars().filter(|c| !c.is_control()).collect();
-        let clipped = if self.width < wrap::char_cols(ELLIPSIS) {
-            safe.chars()
-                .next()
-                .filter(|c| wrap::char_cols(*c) <= self.width)
-                .map(|c| c.to_string())
-                .unwrap_or_default()
-        } else {
-            clip(&safe, self.width)
-        };
-        self.rows.push(Line::from(Span::styled(clipped, style)));
-    }
-    fn heading(&mut self, text: impl AsRef<str>) {
-        self.text(text, Style::default().fg(FG).add_modifier(Modifier::BOLD));
-    }
-    fn note(&mut self, text: impl AsRef<str>) {
-        self.text(text, Style::default().fg(DIM));
-    }
-    fn code(&mut self, text: impl AsRef<str>) {
-        self.text(text, Style::default().fg(FG).bg(CODE_BG));
-    }
 }
 
 // Readable argument notation, not executable shell source. Preserve boundaries
@@ -262,15 +212,6 @@ fn render(panel: Option<&GrantPanel>, width: usize) -> Vec<Line<'static>> {
     }
     inset_rows(out.rows, inset)
 }
-fn inset_rows(rows: Vec<Line<'static>>, inset: usize) -> Vec<Line<'static>> {
-    rows.into_iter()
-        .map(|mut row| {
-            row.spans.insert(0, Span::raw(" ".repeat(inset)));
-            row
-        })
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

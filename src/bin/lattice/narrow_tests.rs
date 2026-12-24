@@ -61,6 +61,7 @@ fn modes() -> Vec<(&'static str, Ui, &'static [&'static str])> {
     for (name, at) in [
         ("components", AT_COMPONENTS),
         ("grants", panels::AT_GRANTS),
+        ("undo", panels::AT_UNDO),
         ("models", AT_MODELS),
         ("experts", panels::AT_EXPERTS),
         ("config", AT_CONFIG),

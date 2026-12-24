@@ -15,6 +15,7 @@ pub(super) mod line;
 #[path = "tabs/main_seat.rs"]
 mod main_seat;
 pub(crate) use launch::Shutdown;
+pub(super) use main_seat::occupied;
 
 /// Something to say, not sent yet
 #[derive(Debug, Default, PartialEq, Eq)]
