@@ -43,13 +43,6 @@ pub(super) fn folder(
     most: &Most,
     go_on: GoOn,
 ) -> Result<Option<String>, FetchError> {
-    if !from.is_dir() {
-        return Err(failed(format!(
-            "there is no folder {}: {}",
-            quoted(&from.display().to_string(), 200),
-            super::FOLDER_OR_ADDRESS
-        )));
-    }
     let mut copy = Copy {
         from,
         room,
@@ -234,6 +227,54 @@ impl Copy<'_> {
         }
         (!told.is_empty()).then(|| told.join("; "))
     }
+}
+
+/// The folder at `path` in `root`, which somebody else filled. No part of the
+/// way may be a link, since that could lead out of it, or Git's own folder.
+pub(super) fn within(root: &Path, path: &Path) -> Result<PathBuf, String> {
+    let shown = || quoted(&path.display().to_string(), 200);
+    let mut place = root.to_path_buf();
+    for part in path.components() {
+        let name = match part {
+            std::path::Component::Normal(name) => name,
+            std::path::Component::CurDir => continue,
+            _ => return Err(format!("{} is no path within the source", shown())),
+        };
+        place.push(name);
+        let is_folder = place.symlink_metadata().is_ok_and(|about| about.is_dir());
+        if !is_folder || name.eq_ignore_ascii_case(".git") {
+            return Err(format!("the source has no folder {}", shown()));
+        }
+    }
+    Ok(place)
+}
+
+/// See [`super::Obtained::folders_with`].
+pub(super) fn folders_with(root: &Path, file: &str, most: usize) -> Vec<PathBuf> {
+    let (mut found, mut looked) = (Vec::new(), 0);
+    let mut ahead = std::collections::VecDeque::from([(root.to_path_buf(), 0)]);
+    while let Some((folder, depth)) = ahead.pop_front() {
+        if folder
+            .join(file)
+            .symlink_metadata()
+            .is_ok_and(|about| about.is_file())
+        {
+            found.push(folder.strip_prefix(root).unwrap_or(&folder).to_path_buf());
+        }
+        looked += 1;
+        if found.len() >= most || looked > MOST.entries || depth == DEPTH {
+            break;
+        }
+        let entries = std::fs::read_dir(&folder).into_iter().flatten().flatten();
+        let mut below: Vec<PathBuf> = entries
+            .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+            .filter(|entry| !entry.file_name().eq_ignore_ascii_case(".git"))
+            .map(|entry| entry.path())
+            .collect();
+        below.sort();
+        ahead.extend(below.into_iter().map(|below| (below, depth + 1)));
+    }
+    found
 }
 
 fn broken(error: io::Error) -> FetchError {

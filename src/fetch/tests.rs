@@ -13,6 +13,16 @@ use super::*;
 
 const LONG: Duration = Duration::from_secs(60);
 
+fn fetch_from(
+    source: &Source,
+    protocol: &str,
+    library: &Path,
+    time: Duration,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Fetched, FetchError> {
+    obtain_from(source, None, protocol, library, time, cancelled)?.take(None, cancelled)
+}
+
 fn folder_from(source: &Path, library: &Path) -> Result<Fetched, FetchError> {
     fetch(&source.display().to_string(), library, &|| false)
 }
@@ -549,7 +559,14 @@ fn a_server_that_never_answers_is_given_up() {
 /// Runs the calling test again, with this script as the only git in `PATH`, in a
 /// project that has another one in a folder that `PATH` names as a relative
 /// place. `None` in the parent, once that has passed.
+///
+/// Asked for the commit, it answers. What else it is asked is up to the script.
 fn with_git(name: &str, script: &str) -> Option<PathBuf> {
+    let script = format!(
+        "printf '%s ' \"$@\" >> \"$0.log\"; echo >> \"$0.log\"\n\
+         case \" $* \" in *' rev-parse '*) echo {COMMIT}; exit;; esac\n{script}"
+    );
+    let script = script.as_str();
     let name = format!("fetch::tests::{name}");
     if std::env::var(CHILD).as_deref() == Ok(&name) {
         return Some(std::env::current_dir().unwrap());
@@ -586,6 +603,8 @@ fn with_git(name: &str, script: &str) -> Option<PathBuf> {
     assert!(!base.path().join("project/tools/git.ran").exists());
     None
 }
+
+const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
 
 /// `fetch` itself, with an address nobody is asked for.
 fn from_stand_in(library: &Path, cancelled: &dyn Fn() -> bool) -> Result<Fetched, FetchError> {
@@ -656,6 +675,158 @@ https://example.com/skills
 ROOM/clone
 ";
     assert_eq!(seen, expected, "{}", project.display());
+}
+
+/// What it is asked, without the settings that are the same each time.
+#[test]
+fn a_reference_is_a_name_or_a_commit_and_nothing_else() {
+    let Some(_) = with_git(
+        "a_reference_is_a_name_or_a_commit_and_nothing_else",
+        r#"for last; do :; done
+case " $* " in *' clone '*|*' init '*) mkdir "$last";; esac"#,
+    ) else {
+        return;
+    };
+    let library = tempfile::tempdir().unwrap();
+    let source = Source::read("https://example.com/skills").unwrap();
+    let obtain = |reference: &str| {
+        let path = library.path();
+        obtain_from(&source, Some(reference), "https", path, LONG, &|| false)
+    };
+    let path = std::env::var("PATH").unwrap();
+    let programs = path.split(':').find(|entry| entry.ends_with("/programs"));
+    let log = Path::new(programs.unwrap()).join("git.log");
+    let mut asked = |reference: &str| {
+        let _ = std::fs::remove_file(&log);
+        let obtained = obtain(reference).ok().expect("obtained");
+        assert_eq!(obtained.commit.as_deref(), Some(COMMIT));
+        let room = obtained.room.path().display().to_string();
+        let said = std::fs::read_to_string(&log)
+            .unwrap()
+            .replace(&room, "ROOM");
+        let after = |line: &str| {
+            let settings = line.split_once("http.lowSpeedTime=60 ").unwrap();
+            settings.1.trim().to_string()
+        };
+        said.lines().map(after).collect::<Vec<_>>()
+    };
+    let verify = "-C ROOM/clone rev-parse --verify HEAD";
+    assert_eq!(
+        asked("v1.2/rc-3"),
+        [
+            "clone --quiet --depth=1 --single-branch --no-tags --no-recurse-submodules \
+             --template= --branch=v1.2/rc-3 -- https://example.com/skills ROOM/clone",
+            verify,
+        ]
+    );
+    assert_eq!(
+        asked(COMMIT),
+        [
+            "init --quiet --template= -- ROOM/clone".to_string(),
+            format!(
+                "-C ROOM/clone fetch --quiet --depth=1 --no-tags --no-recurse-submodules \
+                 -- https://example.com/skills {COMMIT}"
+            ),
+            "-C ROOM/clone checkout --quiet --detach FETCH_HEAD".to_string(),
+            verify.to_string(),
+        ]
+    );
+    let _ = std::fs::remove_file(&log);
+    for refused in [
+        "", "-x", "+main", "a..b", "a@{1}", "a b", "a:b", "a\nb", "a^", "~1", "/a", "*",
+    ] {
+        assert!(obtain(refused).is_err(), "{refused:?}");
+    }
+    assert!(!log.exists(), "git was asked");
+}
+
+#[test]
+fn a_repository_gives_the_state_that_is_asked_for() {
+    let base = tempfile::tempdir().unwrap();
+    let repository = base.path().join("repository");
+    std::fs::create_dir(&repository).unwrap();
+    let state = |text: &str| {
+        std::fs::write(repository.join("SKILL.md"), text).unwrap();
+        commit(&repository);
+        let head = Command::new("git")
+            .args(["rev-parse", "HEAD"])
+            .current_dir(&repository)
+            .output()
+            .unwrap();
+        String::from_utf8(head.stdout).unwrap().trim().to_string()
+    };
+    let first = state("first");
+    git(&repository, &["tag", "v1"]);
+    let second = state("second");
+    git(&repository, &["branch", "other"]);
+    let third = state("third");
+    // As the services for repositories do
+    git(
+        &repository,
+        &["config", "uploadpack.allowAnySHA1InWant", "true"],
+    );
+    let url = Source::Repository(Url::from_file_path(&repository).unwrap());
+    let library = tempfile::tempdir().unwrap();
+    for (reference, commit, text) in [
+        (None, &third, "third"),
+        (Some("v1"), &first, "first"),
+        (Some("other"), &second, "second"),
+        (Some(second.as_str()), &second, "second"),
+    ] {
+        let path = library.path();
+        let obtained = obtain_from(&url, reference, "file", path, LONG, &|| false);
+        let obtained = obtained.ok().expect("obtained");
+        assert_eq!(obtained.commit.as_ref(), Some(commit), "{reference:?}");
+        let fetched = obtained.take(None, &|| false).unwrap();
+        let read = std::fs::read_to_string(fetched.folder().join("SKILL.md"));
+        assert_eq!(read.unwrap(), text);
+        assert_eq!(all_in(&fetched.folder()), ["SKILL.md"]);
+    }
+    let missing = obtain_from(&url, Some("none"), "file", library.path(), LONG, &|| false);
+    assert!(missing.is_err());
+    assert!(is_empty(library.path()));
+}
+
+#[test]
+fn one_folder_of_a_source_is_chosen_without_leaving_it() {
+    let (from, library) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let outside = tempfile::tempdir().unwrap();
+    for folder in ["a/b", "c", ".git/d", "e"] {
+        std::fs::create_dir_all(from.path().join(folder)).unwrap();
+        std::fs::write(from.path().join(folder).join("SKILL.md"), folder).unwrap();
+    }
+    std::fs::write(outside.path().join("SKILL.md"), "outside").unwrap();
+    symlink(outside.path(), from.path().join("link")).unwrap();
+    symlink("SKILL.md", from.path().join("a/SKILL.md")).unwrap();
+    let source = from.path().display().to_string();
+    let obtain = || {
+        let obtained = obtain(&source, None, library.path(), &|| false);
+        obtained.ok().expect("obtained")
+    };
+    let all = obtain().folders_with("SKILL.md", 100);
+    assert_eq!(all, [Path::new("c"), Path::new("e"), Path::new("a/b")]);
+    assert_eq!(obtain().folders_with("SKILL.md", 2).len(), 2);
+    let take = |path: &str| obtain().take(Some(Path::new(path)), &|| false);
+    for path in ["a/b", "./a/b/"] {
+        let fetched = take(path).unwrap();
+        assert_eq!(all_in(&fetched.folder()), ["SKILL.md"]);
+        let read = std::fs::read_to_string(fetched.folder().join("SKILL.md"));
+        assert_eq!(read.unwrap(), "a/b");
+    }
+    let absolute = outside.path().display().to_string();
+    for path in [
+        "..",
+        "a/../..",
+        "link",
+        "none",
+        ".git/d",
+        ".GIT/d",
+        "c/SKILL.md",
+        &absolute,
+    ] {
+        why(take(path));
+    }
+    assert!(is_empty(library.path()));
 }
 
 #[test]

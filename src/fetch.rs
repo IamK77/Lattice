@@ -45,6 +45,17 @@ fn failed(why: impl Into<String>) -> FetchError {
     FetchError::Failed(why.into())
 }
 
+/// A source that is here, with nothing chosen from it yet. Dropping it takes
+/// away what was fetched.
+pub(crate) struct Obtained {
+    room: tempfile::TempDir,
+    library: PathBuf,
+    root: PathBuf,
+    begun: Instant,
+    /// Which one it is, if it came from a repository
+    pub commit: Option<String>,
+}
+
 /// What was fetched, still in a folder of its own within the library. Dropping
 /// it takes everything away that has not been put in place.
 #[derive(Debug)]
@@ -138,34 +149,57 @@ impl Source {
     }
 }
 
-/// Fetch `source` into a new folder within `library`, which has to exist.
+/// Fetch all of `source` into a new folder within `library`, which has to exist.
 pub(crate) fn fetch(
     source: &str,
     library: &Path,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<Fetched, FetchError> {
-    let source = Source::read(source).map_err(failed)?;
-    fetch_from(&source, "https", library, TIME, cancelled)
+    obtain(source, None, library, cancelled)?.take(None, cancelled)
 }
 
-/// `protocol` is the one that git may speak. Tests have no `https` server.
-fn fetch_from(
-    source: &Source,
-    protocol: &str,
+/// Get `source`, for a repository at `reference`: a branch, a tag or a commit.
+pub(crate) fn obtain(
+    source: &str,
+    reference: Option<&str>,
     library: &Path,
-    time: Duration,
     cancelled: &dyn Fn() -> bool,
-) -> Result<Fetched, FetchError> {
-    let begun = Instant::now();
-    let go_on = || match (cancelled(), begun.elapsed() > time) {
+) -> Result<Obtained, FetchError> {
+    let source = Source::read(source).map_err(failed)?;
+    obtain_from(&source, reference, "https", library, TIME, cancelled)
+}
+
+/// Whether a source is a repository, whatever is at its address.
+pub(crate) fn is_repository(source: &str) -> bool {
+    matches!(Source::read(source), Ok(Source::Repository(_)))
+}
+
+fn no_room(error: std::io::Error) -> FetchError {
+    failed(format!("cannot prepare the installation: {error}"))
+}
+
+/// Whether to go on, for what has begun at `begun` and may take `time`.
+fn go_on(begun: Instant, time: Duration, cancelled: &dyn Fn() -> bool) -> Result<(), FetchError> {
+    match (cancelled(), begun.elapsed() > time) {
         (true, _) => Err(FetchError::Cancelled),
         (_, true) => Err(failed(format!(
             "the source was not here after {} seconds",
             time.as_secs()
         ))),
         _ => Ok(()),
-    };
-    let no_room = |e: std::io::Error| failed(format!("cannot prepare the installation: {e}"));
+    }
+}
+
+/// `protocol` is the one that git may speak. Tests have no `https` server.
+fn obtain_from(
+    source: &Source,
+    reference: Option<&str>,
+    protocol: &str,
+    library: &Path,
+    time: Duration,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Obtained, FetchError> {
+    let begun = Instant::now();
     // Without links, for git, which runs somewhere else
     let library = library.canonicalize().map_err(no_room)?;
     clear(&library);
@@ -173,8 +207,7 @@ fn fetch_from(
         .prefix(&format!("{ROOM}-"))
         .tempdir_in(&library)
         .map_err(no_room)?;
-    let content = room.path().join("content");
-    let left_out = match source {
+    let (root, commit) = match source {
         // It would arrive as Git's own files, and not as those that are in it
         Source::Folder(folder)
             if folder.join("HEAD").is_file()
@@ -186,20 +219,68 @@ fn fetch_from(
                 "this is a Git repository without a working folder. Clone it and give the folder",
             ))
         }
-        Source::Folder(folder) => copy::folder(folder, &content, room.path(), &copy::MOST, &go_on)?,
+        Source::Folder(_) if reference.is_some() => {
+            return Err(failed(
+                "a folder has no branches or tags to choose from. It is taken as it is",
+            ))
+        }
+        Source::Folder(folder) if !folder.is_dir() => {
+            return Err(failed(format!(
+                "there is no folder {}: {FOLDER_OR_ADDRESS}",
+                quoted(&folder.display().to_string(), 200),
+            )))
+        }
+        Source::Folder(folder) => (folder.canonicalize().map_err(no_room)?, None),
         Source::Repository(url) => {
             let home = room.path().join("home");
             std::fs::create_dir(&home).map_err(no_room)?;
             let clone = room.path().join("clone");
-            git::clone(url.as_str(), protocol, &clone, &home, &go_on)?;
-            copy::folder(&clone, &content, room.path(), &copy::MOST, &go_on)?
+            let git = git::Git {
+                protocol,
+                home: &home,
+                go_on: &|| go_on(begun, time, cancelled),
+            };
+            let commit = git.clone(url.as_str(), reference, &clone)?;
+            (clone, Some(commit))
         }
     };
-    Ok(Fetched {
+    Ok(Obtained {
         room,
         library,
-        left_out,
+        root,
+        begun,
+        commit,
     })
+}
+
+impl Obtained {
+    /// The folders in it that have a file of this name, from the top, each as
+    /// its path in it. No more than `most`.
+    pub fn folders_with(&self, file: &str, most: usize) -> Vec<PathBuf> {
+        copy::folders_with(&self.root, file, most)
+    }
+
+    /// Copy one folder of it, or all of it, to where it can be put in place.
+    pub fn take(
+        self,
+        folder: Option<&Path>,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Fetched, FetchError> {
+        let from = match folder {
+            None => self.root.clone(),
+            Some(folder) => copy::within(&self.root, folder).map_err(failed)?,
+        };
+        let content = self.room.path().join("content");
+        let begun = self.begun;
+        let left_out = copy::folder(&from, &content, self.room.path(), &copy::MOST, &|| {
+            go_on(begun, TIME, cancelled)
+        })?;
+        Ok(Fetched {
+            room: self.room,
+            library: self.library,
+            left_out,
+        })
+    }
 }
 
 /// Take away what fetches left here that were killed.

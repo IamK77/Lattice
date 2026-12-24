@@ -27,6 +27,7 @@ pub mod experts;
 mod fetch;
 mod file_lock;
 pub mod input_latency;
+mod json_file;
 pub mod mathtext;
 pub mod mcp;
 pub mod models;
