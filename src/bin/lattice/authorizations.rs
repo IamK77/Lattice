@@ -2,7 +2,8 @@
 //! hides one question immediately; only a recorded outcome settles its fact.
 
 use lattice::{
-    components::{browser_tools, operation_policy, trust_policy},
+    components::{browser_tools, operation_policy, skill_library::asking, trust_policy},
+    contracts::document,
     core_events as ce,
     view::{AuthorizationChoice as Choice, AuthorizationPrompt, AuthorizationRequest},
     EventEnvelope,
@@ -31,6 +32,8 @@ pub(super) struct Authorizations {
 
 struct Details {
     asks: AuthorizationRequest,
+    /// False if what is asked about cannot be shown
+    once: bool,
     flow: bool,
     permanent: bool,
 }
@@ -38,12 +41,16 @@ struct Details {
 impl Details {
     /// `arguments` are those of the call that is held back.
     fn from_event(event: &EventEnvelope, arguments: &serde_json::Value) -> Self {
+        let is_skill = event.event_type == asking::AUTH_REQUESTED;
         Self {
             asks: lattice::view::authorization_request(&event.payload, arguments),
-            flow: event.event_type != operation_policy::AUTH_REQUESTED
-                || event.payload["grants"]
-                    .as_array()
-                    .is_some_and(|g| !g.is_empty()),
+            once: !is_skill || event.payload["instructions"].is_string(),
+            // The next skill is another one
+            flow: !is_skill
+                && (event.event_type != operation_policy::AUTH_REQUESTED
+                    || event.payload["grants"]
+                        .as_array()
+                        .is_some_and(|g| !g.is_empty())),
             permanent: event.event_type == trust_policy::AUTH_REQUESTED,
         }
     }
@@ -75,12 +82,17 @@ impl Authorizations {
         };
         if question.details.get().is_none() {
             let details = if let Some(reader) = &self.reader {
-                let event = reader.get(&question.request)?.ok_or_else(|| {
+                let mut event = reader.get(&question.request)?.ok_or_else(|| {
                     std::io::Error::new(
                         std::io::ErrorKind::InvalidData,
                         "authorization request is missing",
                     )
                 })?;
+                // They can be long, and are in a file beside the ledger then
+                if let Some(text) = event.payload.get_mut("instructions") {
+                    let shelves = reader.shelves();
+                    *text = document::resolve(text, shelves.as_ref()).unwrap_or_default();
+                }
                 let call = reader.get(&question.held)?;
                 let arguments = call.map(|call| call.payload["arguments"].clone());
                 Details::from_event(&event, &arguments.unwrap_or_default())
@@ -91,6 +103,7 @@ impl Authorizations {
                         title: format!("Request {}", question.request),
                         ..Default::default()
                     },
+                    once: true,
                     flow: false,
                     permanent: false,
                 }
@@ -100,7 +113,7 @@ impl Authorizations {
         let details = question.details.get().expect("resolved question");
         let mut choices = Vec::new();
         // Legacy admission answers persist trust. Never label that as once.
-        if self.scoped || !details.permanent {
+        if details.once && (self.scoped || !details.permanent) {
             choices.push(Choice::Once);
         }
         if self.scoped && details.flow {
@@ -262,6 +275,7 @@ impl Authorizations {
             || event.event_type == trust_policy::AUTH_REQUESTED
             || event.event_type == browser_tools::AUTH_REQUESTED
             || event.event_type == lattice::components::expert_definitions::AUTH_REQUESTED
+            || event.event_type == asking::AUTH_REQUESTED
         {
             let held = event.payload["held"]
                 .as_str()
@@ -285,6 +299,7 @@ impl Authorizations {
             || event.event_type == trust_policy::DECISION
             || event.event_type == browser_tools::DECISION
             || event.event_type == lattice::components::expert_definitions::DECISION
+            || event.event_type == asking::DECISION
             || ce::is_outcome(&event.event_type)
         {
             self.questions.retain(|question| {

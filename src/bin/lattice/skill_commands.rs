@@ -483,7 +483,7 @@ fn shown(found: &Candidate, hidden: &[String], width: usize) -> String {
         found.name,
         from(&found.origin)
     );
-    text += &barred(&printable(found.text.trim_end()), width);
+    text += &barred(&instructions(&found.text), width);
     text += &files(found, width);
     if !hidden.is_empty() {
         text += &format!(
@@ -493,6 +493,12 @@ fn shown(found: &Candidate, hidden: &[String], width: usize) -> String {
     }
     text += &format!("\n{TRUST}\n");
     text
+}
+
+/// All of a `SKILL.md`. Of a line that ends as in Windows, the end is not worth
+/// a mark.
+fn instructions(text: &str) -> String {
+    printable(&text.trim_end().replace("\r\n", "\n"))
 }
 
 fn files(found: &Candidate, width: usize) -> String {
@@ -577,7 +583,7 @@ fn changes(
         }
         None => {
             text += "\nWhat it tells the model:\n\n";
-            text += &barred(&printable(found.text.trim_end()), width);
+            text += &barred(&instructions(&found.text), width);
         }
     }
     text += &files(found, width);

@@ -1,6 +1,7 @@
 //! What a permission request asks, in the parts a card needs to show it.
 use serde_json::Value;
 
+use crate::components::skill_library::asking;
 use crate::experts::{activation, management};
 use crate::workshop::INSTALL_TOOL;
 
@@ -18,6 +19,18 @@ pub struct AuthorizationRequest {
     pub covers: String,
     /// What that permission does not look at; empty when there is nothing to say
     pub beyond: String,
+    /// More to read before answering, after the notes
+    pub passages: Vec<Passage>,
+    /// What the yes to it does; empty when that is just to allow it
+    pub yes: String,
+}
+
+/// Text of somebody else, with what we say about it. A card has to set the two
+/// apart on every row, or the text could speak for us.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Passage {
+    pub about: String,
+    pub text: String,
 }
 
 /// Read the question out of the event that asks it, and out of the arguments of
@@ -85,6 +98,8 @@ pub fn authorization_request(payload: &Value, arguments: &Value) -> Authorizatio
         }
     } else if payload["confirmation"] == "expert-delete" {
         request.title = "Delete this expert?".into();
+    } else if payload["confirmation"] == asking::CONFIRMATION {
+        a_skill(&mut request, payload);
     } else if let Some(admits) = payload["admits"].as_str().filter(|kind| !kind.is_empty()) {
         request.title = match (tool, admits) {
             (activation::ACTIVATE, _) => "Activate this expert?".into(),
@@ -131,7 +146,111 @@ pub fn authorization_request(payload: &Value, arguments: &Value) -> Authorizatio
         *note = printable(note).replace('\n', " ");
     }
     request.covers = printable(&request.covers).replace('\n', " ");
+    for passage in &mut request.passages {
+        passage.about = printable(&passage.about).replace('\n', " ");
+        passage.text = printable(passage.text.trim_end());
+    }
     request
+}
+
+/// So many files of a skill are named in a card.
+const NAMED: usize = 30;
+
+/// What there is to know about a skill before it is installed: first what we
+/// say, so that the skill cannot push it off the card, and then all that it
+/// tells the model.
+fn a_skill(request: &mut AuthorizationRequest, payload: &Value) {
+    let name = payload["name"].as_str().unwrap_or("?");
+    request.title = format!("Install the skill {name}?");
+    request.yes = "Install it for all projects".into();
+    request.covers = String::new();
+    request.subject = format!("From {}", argument(&payload["source"]));
+    for (key, what) in [("path", "folder "), ("ref", ""), ("commit", "commit ")] {
+        if payload[key].is_string() {
+            request.subject += &format!(", {what}{}", argument(&payload[key]));
+        }
+    }
+    let texts = |key: &str| -> Vec<String> {
+        let all = payload[key].as_array().into_iter().flatten();
+        all.filter_map(Value::as_str).map(one_line).collect()
+    };
+    let before = texts("before");
+    if !before.is_empty() {
+        let note = format!(
+            "It comes before the one of this project in {}.",
+            before.join(", ")
+        );
+        request.notes.push(note);
+    }
+    if let Some(what) = payload["leftOut"].as_str() {
+        request.notes.push(format!("Not complete: {what}"));
+    }
+    request.notes.push(
+        "The model will do what it says, with everything that Lattice may do. Install only what \
+         you trust."
+            .into(),
+    );
+    let mut say = |about: String, text: String| request.passages.push(Passage { about, text });
+    if let Some(reason) = payload["reason"].as_str() {
+        say("Why the model asks:".into(), reason.into());
+    }
+    let files = payload["files"].as_array().into_iter().flatten();
+    let mut others: Vec<_> = files.filter(|file| file["path"] != "SKILL.md").collect();
+    if !others.is_empty() {
+        // Those that run come first
+        others.sort_by_key(|file| file["script"] != true);
+        let scripts = others.iter().filter(|file| file["script"] == true).count();
+        let scripts = match (others.len(), scripts) {
+            (_, 0) => String::new(),
+            (1, _) => ", a script".into(),
+            (_, 1) => ", 1 of them a script".into(),
+            (_, many) => format!(", {many} of them scripts"),
+        };
+        let mut names: Vec<_> = others.iter().take(NAMED).map(|file| a_file(file)).collect();
+        if let Some(rest @ 1..) = others.len().checked_sub(NAMED) {
+            names.push(format!("and {rest} more"));
+        }
+        let folder = payload["folder"].as_str().unwrap_or("?");
+        let about = match others.len() {
+            1 => format!("1 other file{scripts}, which you can look at now in {folder}:"),
+            many => format!("{many} other files{scripts}, which you can look at now in {folder}:"),
+        };
+        say(about, names.join("\n"));
+    }
+    let mut unsupported = texts("unsupported");
+    if !unsupported.is_empty() {
+        if let Some(rest @ 1..) = unsupported.len().checked_sub(NAMED) {
+            unsupported.truncate(NAMED);
+            unsupported.push(format!("and {rest} more"));
+        }
+        let about = "Lattice does not support these parts of it:";
+        say(about.into(), unsupported.join("\n"));
+    }
+    match payload["instructions"].as_str() {
+        // Of a line that ends as in Windows, the end is not worth a mark
+        Some(text) => say("All of its SKILL.md:".into(), text.replace("\r\n", "\n")),
+        None => request
+            .notes
+            .push("Its SKILL.md cannot be read here, so it cannot be installed.".into()),
+    }
+}
+
+fn a_file(file: &Value) -> String {
+    let name = one_line(file["path"].as_str().unwrap_or("?"));
+    let size = match file["bytes"].as_u64().unwrap_or_default() {
+        bytes @ 0..=1023 => format!("{bytes} bytes"),
+        bytes => format!("{} KB", bytes.div_ceil(1024)),
+    };
+    let kind = match file["script"] == true {
+        true => ", a script",
+        false => "",
+    };
+    format!("{name}  {size}{kind}")
+}
+
+/// So that no part of a name looks like another one.
+fn one_line(text: &str) -> String {
+    printable(text).replace('\n', r"\u{a}")
 }
 
 /// A call to a tool that somebody else's server offers. What the server says

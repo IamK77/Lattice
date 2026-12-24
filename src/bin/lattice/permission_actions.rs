@@ -284,6 +284,9 @@ fn scoped_answer(ui: &mut Ui, session: Option<&Session>, permanent: bool) {
             session.authorize(&id, true);
             Ok(())
         } else {
+            if event.event_type == lattice::components::skill_library::asking::AUTH_REQUESTED {
+                return Err("Each skill is asked about, because it is another one".into());
+            }
             if event.event_type == lattice::components::operation_policy::AUTH_REQUESTED
                 && event.payload["grants"]
                     .as_array()

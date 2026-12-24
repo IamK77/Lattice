@@ -94,6 +94,9 @@ mod permission_actions;
 #[cfg(test)]
 #[path = "permission_actions/entry_tests.rs"]
 mod permission_entry_tests;
+#[cfg(test)]
+#[path = "skill_card_tests.rs"]
+mod skill_card_tests;
 #[path = "undo_controls.rs"]
 mod undo_controls;
 use model_state::ModelState;
