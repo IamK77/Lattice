@@ -99,7 +99,7 @@ fn no_tool_can_take_the_name_of_another() {
         "twice",
         "twice",
     ];
-    let offered = offer_all("s", &names.map(named));
+    let offered = offer_all("s", &names.map(named), true);
     let tools: Vec<_> = offered
         .tools
         .iter()
@@ -115,6 +115,25 @@ fn no_tool_can_take_the_name_of_another() {
         ["READ", "Read", "a b", "a.b", "a_b", "twice", "twice"]
     );
     assert!(offered.left_out[0].reason.contains("mcp__s__READ"));
+}
+
+/// Its server would refuse every call, or read another value than the person
+/// saw in the question.
+#[test]
+fn a_tool_that_wants_an_impossible_header_is_left_out() {
+    let marked = |kind: &str| {
+        let parameter = json!({"type": kind, "x-mcp-header": "Region"});
+        [with(
+            "inputSchema",
+            json!({"type": "object", "properties": {"region": parameter}}),
+        )]
+    };
+    assert_eq!(offer_all("s", &marked("string"), true).tools.len(), 1);
+    let left_out = offer_all("s", &marked("array"), true).left_out;
+    let reason = &left_out[0].reason;
+    assert!(reason.contains("a header is wanted for region"), "{reason}");
+    // A program on this machine gets no headers
+    assert_eq!(offer_all("s", &marked("array"), false).tools.len(), 1);
 }
 
 #[test]
@@ -243,7 +262,7 @@ fn what_is_no_tool_is_left_out() {
         json!({"name": "x", "inputSchema": {"type": ["object", "null"]}}),
     ] {
         assert!(offer("s", &listed(tool.clone())).is_err(), "{tool}");
-        assert_eq!(offer_all("s", &[listed(tool)]).left_out.len(), 1);
+        assert_eq!(offer_all("s", &[listed(tool)], true).left_out.len(), 1);
     }
 }
 

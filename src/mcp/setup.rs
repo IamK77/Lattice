@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use tokio_util::sync::CancellationToken;
 
-use super::config::{Confirmed, ConfirmedTool, Files, Launch, Server};
+use super::config::{Confirmed, ConfirmedTool, Files, Reach, Server};
 use super::era::find_era;
 use super::secrets::Secrets;
 use super::tools::{offer_all, LeftOut};
@@ -54,36 +54,35 @@ impl Said {
 pub fn look(
     files: &Files,
     name: &str,
-    launch: &Launch,
+    reach: &Reach,
     cancel: &CancellationToken,
 ) -> Result<Look, String> {
-    look_within(files, name, launch, None, cancel)
+    look_within(files, name, reach, None, cancel)
 }
 
 fn look_within(
     files: &Files,
     name: &str,
-    launch: &Launch,
+    reach: &Reach,
     start: Option<Duration>,
     cancel: &CancellationToken,
 ) -> Result<Look, String> {
-    let mut limits = Limits::local_server(Duration::from_secs(1));
+    let mut limits = Limits::own_server(Duration::from_secs(1));
     limits.start = start.unwrap_or(limits.start);
-    let secrets = Secrets::new(launch.fill(files, name)?.secrets);
+    let (_, secrets) = reach.fill(files, name)?;
     let fill = || {
-        let filled = launch.fill(files, name).expect("it could be filled before");
-        (filled.command, filled.environment)
+        let filled = reach.fill(files, name);
+        filled.expect("it could be filled before").0
     };
     // A server can put what it was given into its errors
     let clean = |failure: super::CallFailure| printable(&failure.said(&secrets));
     let era = find_era(fill, limits, cancel).map_err(clean)?;
-    let (command, environment) = fill();
-    let mut connection =
-        Connection::open(command, environment, era, limits, cancel).map_err(clean)?;
+    let mut connection = Connection::to(fill(), era, limits, cancel).map_err(clean)?;
     let listed = connection.list_tools(cancel).map_err(clean)?;
+    let marks = connection.marks();
     let about = connection.about();
     drop(connection);
-    Ok(Look::of(name, era, about, listed, &secrets))
+    Ok(Look::of(name, era, about, listed, marks, &secrets))
 }
 
 impl Look {
@@ -92,6 +91,7 @@ impl Look {
         era: Era,
         about: About,
         listed: Vec<ListedTool>,
+        marks: bool,
         secrets: &Secrets,
     ) -> Self {
         let safe = |text: &str| printable(&secrets.cover(text));
@@ -105,7 +105,7 @@ impl Look {
                      secret, write it into the configuration instead of the variable's name"
                 .into(),
         });
-        let offered = offer_all(server, &listed);
+        let offered = offer_all(server, &listed, marks);
         let said = |tool: &ConfirmedTool| {
             let own = listed.iter().find(|own| own.0["name"] == tool.name);
             Said::by(own.expect("it was offered from this list"))
@@ -177,14 +177,25 @@ pub fn without_asking<'a>(server: &Server, confirmed: &'a Confirmed) -> Vec<&'a 
 
 /// Where in a launch a key seems to be written out, instead of the name of a
 /// variable that holds it. This is a guess in both directions.
-pub fn keys_written_out(launch: &Launch) -> Vec<String> {
+pub fn keys_written_out(reach: &Reach) -> Vec<String> {
     let mut places = Vec::new();
+    let launch = match reach {
+        Reach::Local(launch) => launch,
+        Reach::Remote(remote) => {
+            for (name, value) in &remote.headers {
+                if like_a_key(value) || (tells_a_key(name) && !value.contains("${")) {
+                    places.push(format!("the header {}", printable(name)));
+                }
+            }
+            if remote.url.contains('?') && like_a_key(&remote.url) {
+                places.push("the address".into());
+            }
+            return places;
+        }
+    };
     for (name, value) in &launch.env {
-        let secret = ["KEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD", "CREDENTIAL"];
-        let named = secret
-            .iter()
-            .any(|word| name.to_ascii_uppercase().contains(word));
-        if like_a_key(value) || (named && !value.is_empty() && !value.contains("${")) {
+        let named = tells_a_key(name) && !value.is_empty() && !value.contains("${");
+        if like_a_key(value) || named {
             places.push(format!("the variable {}", printable(name)));
         }
     }
@@ -194,6 +205,22 @@ pub fn keys_written_out(launch: &Launch) -> Vec<String> {
         }
     }
     places
+}
+
+/// Whether what is under this name is probably a key.
+pub(super) fn tells_a_key(name: &str) -> bool {
+    let words = [
+        "KEY",
+        "TOKEN",
+        "SECRET",
+        "PASSWORD",
+        "PASSWD",
+        "CREDENTIAL",
+        "AUTHORIZATION",
+        "COOKIE",
+    ];
+    let name = name.to_ascii_uppercase();
+    words.iter().any(|word| name.contains(word))
 }
 
 fn like_a_key(text: &str) -> bool {

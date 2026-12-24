@@ -48,7 +48,10 @@ impl Fixture {
         };
         let launch = || {
             let environment = vec![("HERE".to_owned(), self.path().into())];
-            (self.command(&format!("{LATER}{script}")), environment)
+            Endpoint::Process {
+                command: self.command(&format!("{LATER}{script}")),
+                environment,
+            }
         };
         find_era(launch, limits, &CancellationToken::new())
     }
@@ -247,7 +250,10 @@ fn an_interrupt_ends_the_search() {
     let launch = || {
         let script = format!("{LATER}earlier(lambda r: open(here + '/working', 'w').close())");
         let environment = vec![("HERE".to_owned(), fixture.path().into())];
-        (fixture.command(&script), environment)
+        Endpoint::Process {
+            command: fixture.command(&script),
+            environment,
+        }
     };
     let failure = find_era(launch, limits(), &cancel).unwrap_err();
     person.join().unwrap();

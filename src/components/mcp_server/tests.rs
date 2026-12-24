@@ -100,7 +100,7 @@ impl Stage {
         }));
         let directory = tempfile::tempdir().unwrap();
         let set_up = crate::mcp::config::Server {
-            launch: Launch::default(),
+            reach: crate::mcp::config::Launch::default().into(),
             allow: vec![],
             timeout: Duration::from_secs(5),
         };

@@ -5,6 +5,7 @@
 //! hold open tells when the last of them is gone.
 
 mod eras;
+mod http;
 mod lists;
 mod unruly;
 

@@ -52,11 +52,15 @@ pub struct LeftOut {
 
 /// All of a server's tools that can be offered. Where two would have the same
 /// name but for letter case, neither is: which one a person meant could not be
-/// told.
-pub(crate) fn offer_all(server: &str, listed: &[ListedTool]) -> Offered {
+/// told. `marks` says whether it matters what the server wants to see in headers.
+pub(crate) fn offer_all(server: &str, listed: &[ListedTool], marks: bool) -> Offered {
     let mut offered = Offered::default();
     for tool in listed {
-        match offer(server, tool) {
+        let marked = match marks {
+            true => super::headers::marked(&tool.0["inputSchema"]).map(drop),
+            false => Ok(()),
+        };
+        match marked.and_then(|()| offer(server, tool)) {
             Ok(tool) => offered.tools.push(tool),
             Err(reason) => {
                 let name = tool.0["name"].as_str().unwrap_or("a tool without a name");
@@ -111,6 +115,7 @@ pub(crate) fn offer(server: &str, tool: &ListedTool) -> Result<ConfirmedTool, St
     if schema["type"] != "object" {
         return Err("its parameters are not described as an object".into());
     }
+
     let says = match text("description") {
         "" => text("title"),
         description => description,
@@ -150,8 +155,9 @@ pub(super) fn fingerprint_of(value: &Value) -> String {
     format!("sha256:{:x}", Sha256::digest(canonical_json(value)))
 }
 
-/// A program on this machine that runs as the person. What the server says of a
-/// tool does not change that.
+/// What a program on this machine can do that runs as the person. A server
+/// somewhere else can do less here, and nobody knows what it does there. What
+/// it says of a tool does not change that.
 fn effects() -> Value {
     json!({"executes": true, "reads": ["*"], "writes": ["*"], "network": ["*"]})
 }

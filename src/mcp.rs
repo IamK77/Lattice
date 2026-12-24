@@ -1,5 +1,5 @@
 //! A connection to a server that speaks the Model Context Protocol and runs as
-//! a local process. The messages and the greeting are the official SDK's. Here
+//! a local process, or somewhere else behind an address. The messages and the greeting are the official SDK's. Here
 //! is what a tool call needs around them: a deadline, limits on what a server
 //! can make us hold, and an end for the server and what it started.
 //!
@@ -8,6 +8,8 @@
 
 pub mod config;
 pub(crate) mod era;
+mod headers;
+pub(crate) mod http;
 mod incoming;
 mod process;
 pub(crate) mod secrets;
@@ -17,7 +19,7 @@ mod tests;
 pub mod tools;
 mod transport;
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::process::Command;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -36,6 +38,7 @@ use serde_json::Value;
 use tokio::runtime::{Builder, Runtime};
 use tokio_util::sync::CancellationToken;
 
+use http::{Address, HttpTransport};
 use process::ServerProcess;
 use secrets::Secrets;
 use transport::{SendError, State, Transport};
@@ -99,7 +102,7 @@ pub(crate) struct Limits {
 
 impl Limits {
     /// For a server that a person has set up.
-    pub fn local_server(call: Duration) -> Self {
+    pub fn own_server(call: Duration) -> Self {
         Self {
             // As in the SDK
             answer_bytes: 16 * 1024 * 1024,
@@ -180,13 +183,70 @@ pub(crate) struct Connection {
     limits: Limits,
 }
 
-/// Dropping it ends the connection, and the order of the fields is the order of
-/// that end: the runtime closes the server's input, and then the server leaves.
 struct Session {
     service: RunningService<RoleClient, ClientConfig>,
     runtime: Runtime,
-    server: ServerProcess,
+    server: Far,
     state: Arc<State>,
+}
+
+/// What there is of the server on this side.
+enum Far {
+    Process(ServerProcess),
+    Remote(http::Remote),
+}
+
+impl Far {
+    /// Ready when a server on this machine has exited.
+    async fn gone(&mut self) {
+        match self {
+            Self::Process(server) => server.gone().await,
+            Self::Remote(_) => std::future::pending().await,
+        }
+    }
+
+    /// Whether a server on this machine has exited.
+    fn has_left(&mut self) -> bool {
+        match self {
+            Self::Process(server) => server.has_left(),
+            Self::Remote(_) => false,
+        }
+    }
+
+    /// How long it has for its end. With no time a process is killed here.
+    fn allow(&mut self, time: Duration) {
+        if let Self::Process(server) = self {
+            server.allow(time);
+        }
+    }
+
+    /// Ends it, once the SDK's side of the connection is gone. The result says
+    /// what could not be ended.
+    fn end(self, runtime: Runtime, time: Duration) -> Option<String> {
+        match self {
+            Self::Process(mut server) => {
+                // It closes the server's input, and then the server leaves
+                drop(runtime);
+                server.end()
+            }
+            Self::Remote(remote) => {
+                runtime.block_on(remote.end(time));
+                // Looking up a name cannot be called off, and is not waited for
+                runtime.shutdown_background();
+                None
+            }
+        }
+    }
+}
+
+/// How a server is reached, with everything filled in.
+pub(crate) enum Endpoint {
+    Process {
+        command: Command,
+        /// All that the server gets
+        environment: Vec<(String, OsString)>,
+    },
+    Remote(Address),
 }
 
 /// Why there is no connection, and what that says about the server.
@@ -203,7 +263,8 @@ enum Sign {
     Refused,
     /// It said nothing for as long as it was given
     Silent,
-    /// It was not asked, or not for as long as it should have been
+    /// It was not asked, or not for as long as it should have been, or what is
+    /// wrong has nothing to do with the protocol
     Unasked,
 }
 
@@ -230,12 +291,30 @@ impl Connection {
         limits: Limits,
         cancel: &CancellationToken,
     ) -> Result<Self, CallFailure> {
-        Self::attempt(command, environment, era, limits, cancel).map_err(|not| not.failure)
+        let environment = environment.into_iter();
+        let environment = environment.map(|(name, value)| {
+            let name = name.as_ref().to_string_lossy().into_owned();
+            (name, value.as_ref().to_owned())
+        });
+        let server = Endpoint::Process {
+            command,
+            environment: environment.collect(),
+        };
+        Self::to(server, era, limits, cancel)
+    }
+
+    /// Connect to a server wherever it is.
+    pub fn to(
+        server: Endpoint,
+        era: Era,
+        limits: Limits,
+        cancel: &CancellationToken,
+    ) -> Result<Self, CallFailure> {
+        Self::attempt(server, era, limits, cancel).map_err(|not| not.failure)
     }
 
     fn attempt(
-        mut command: Command,
-        environment: impl IntoIterator<Item = (impl AsRef<OsStr>, impl AsRef<OsStr>)>,
+        server: Endpoint,
         era: Era,
         limits: Limits,
         cancel: &CancellationToken,
@@ -245,7 +324,10 @@ impl Connection {
                 "interrupted before the server started",
             ));
         }
-        command.env_clear().envs(environment);
+        let (missing, broken) = match &server {
+            Endpoint::Process { .. } => ("start", "start as an MCP server"),
+            Endpoint::Remote(_) => ("answer", "let Lattice connect"),
+        };
         let failed = |error: std::io::Error| {
             NotOpen::new(
                 Sign::Unasked,
@@ -259,11 +341,26 @@ impl Connection {
             .enable_all()
             .build()
             .map_err(failed)?;
-        let (mut server, output, input) =
-            ServerProcess::start(command, limits.leave).map_err(failed)?;
-        let (transport, state) = {
-            let _inside = runtime.enter();
-            Transport::new(output, input, era, &limits).map_err(failed)?
+        let (mut server, way, state) = match server {
+            Endpoint::Process {
+                mut command,
+                environment,
+            } => {
+                command.env_clear().envs(environment);
+                let (server, output, input) =
+                    ServerProcess::start(command, limits.leave).map_err(failed)?;
+                let _inside = runtime.enter();
+                let (transport, state) =
+                    Transport::new(output, input, era, &limits).map_err(failed)?;
+                (Far::Process(server), Way::Process(transport), state)
+            }
+            Endpoint::Remote(address) => {
+                let _inside = runtime.enter();
+                let made = HttpTransport::new(address, era, &limits);
+                let (transport, remote, state) =
+                    made.map_err(|error| NotOpen::new(Sign::Unasked, error))?;
+                (Far::Remote(remote), Way::Remote(transport), state)
+            }
         };
         let agreed = runtime.block_on(async {
             tokio::select! {
@@ -274,15 +371,15 @@ impl Connection {
                     Err(NotOpen::interrupted("interrupted while the server started"))
                 }
                 () = tokio::time::sleep(limits.start) => {
-                    let message = format!("the server did not start within {:?}", limits.start);
+                    let message = format!("the server did not {missing} within {:?}", limits.start);
                     Err(NotOpen::new(Sign::Silent, message))
                 }
                 () = server.gone() => {
                     Err(NotOpen::new(Sign::Refused, "the server exited while it started"))
                 }
-                agreed = agree(transport, era) => agreed.map_err(|(error, sign)| {
-                    let reason = state.ended().unwrap_or(&error);
-                    let message = format!("the server did not start as an MCP server: {reason}");
+                agreed = agree(way, era) => agreed.map_err(|(error, sign)| {
+                    let (reason, sign) = state.ended().unwrap_or((&error, sign));
+                    let message = format!("the server did not {broken}: {reason}");
                     NotOpen::new(sign, message)
                 }),
             }
@@ -299,9 +396,7 @@ impl Connection {
             }),
             Err(NotOpen { failure, sign }) => {
                 server.allow(limits.wind_down);
-                // In this order, as for a session
-                drop(runtime);
-                let failure = failure.and(server.end());
+                let failure = failure.and(server.end(runtime, limits.wind_down));
                 Err(NotOpen { failure, sign })
             }
         }
@@ -318,6 +413,15 @@ impl Connection {
             name: own.map(|own| format!("{} {}", own.name, own.version)),
             instructions: info.instructions.clone(),
         }
+    }
+
+    /// Whether the server wants to see marked parameters in headers.
+    pub fn marks(&self) -> bool {
+        let session = self.session.as_ref();
+        session.is_some_and(|session| match &session.server {
+            Far::Process(_) => false,
+            Far::Remote(remote) => remote.era == Era::Stateless,
+        })
     }
 
     /// Every tool the server has, from all pages of its list, in no more time
@@ -378,6 +482,17 @@ impl Connection {
                     ..failure.and(left)
                 })
             }
+        }
+    }
+}
+
+/// An idle server gets the time to leave by itself.
+impl Drop for Connection {
+    fn drop(&mut self) {
+        let session = self.session.take();
+        if let Some(left) = session.and_then(|session| session.end(self.limits.leave)) {
+            // Nobody is left to give it to
+            eprintln!("{left}");
         }
     }
 }
@@ -451,7 +566,12 @@ impl Session {
             }
             cursor = match &answer["nextCursor"] {
                 Value::String(next) if !next.is_empty() => Some(next.clone()),
-                _ => return Ok(tools),
+                _ => {
+                    if let Far::Remote(remote) = &self.server {
+                        remote.listed(&tools);
+                    }
+                    return Ok(tools);
+                }
             };
         }
         no_list(format!(
@@ -463,15 +583,19 @@ impl Session {
     fn end(mut self, time: Duration) -> Option<String> {
         self.server.allow(time);
         drop(self.service);
-        drop(self.runtime);
-        self.server.end()
+        self.server.end(self.runtime, time)
     }
+}
+
+enum Way {
+    Process(Transport),
+    Remote(HttpTransport),
 }
 
 /// What a protocol wants before the first request: the greeting, or a question
 /// that finds out which versions the server has.
 async fn agree(
-    transport: Transport,
+    way: Way,
     era: Era,
 ) -> Result<RunningService<RoleClient, ClientConfig>, (String, Sign)> {
     let client = ClientConfig::new(
@@ -485,13 +609,19 @@ async fn agree(
             preferred_versions: vec![ProtocolVersion::V_2026_07_28],
         },
     };
-    serve_client_with_lifecycle(client, transport, lifecycle)
-        .await
-        .map_err(|error| (error.to_string(), sign_of(&error)))
+    let agreed = match way {
+        Way::Process(way) => serve_client_with_lifecycle(client, way, lifecycle).await,
+        Way::Remote(way) => serve_client_with_lifecycle(client, way, lifecycle).await,
+    };
+    agreed.map_err(|error| (error.to_string(), sign_of(&error)))
 }
 
 fn sign_of(error: &ClientInitializeError) -> Sign {
     match error {
+        // It can know the later way to ask, and only the earlier versions
+        ClientInitializeError::NoCompatibleProtocolVersion {
+            server_supported, ..
+        } if server_supported.iter().any(era::has_a_greeting) => Sign::Refused,
         ClientInitializeError::NoCompatibleProtocolVersion { .. } => Sign::Stateless,
         ClientInitializeError::JsonRpcError(error) if era::is_later_error(error.code.0) => {
             Sign::Stateless
@@ -507,7 +637,7 @@ fn sign_of(error: &ClientInitializeError) -> Sign {
 /// a cancellation in a queue, which is lost when the connection ends next.
 async fn answer(
     service: &RunningService<RoleClient, ClientConfig>,
-    server: &mut ServerProcess,
+    server: &mut Far,
     request: ClientRequest,
     time: Duration,
     limits: &Limits,
@@ -563,7 +693,7 @@ fn understood(
             })
         }
         ServiceError::TransportSend(reason) => match reason.error.downcast_ref() {
-            Some(held_back @ SendError::TooLong { .. }) => {
+            Some(held_back @ SendError::HeldBack(_)) => {
                 NoAnswer::Settled(CallFailure::before(held_back.to_string()))
             }
             _ => {
@@ -574,7 +704,7 @@ fn understood(
         ServiceError::TransportClosed => {
             let message = state.ended().map_or_else(
                 || "the server closed the connection without an answer".to_owned(),
-                |reason| format!("the connection to the server is broken: {reason}"),
+                |(reason, _)| format!("the connection to the server is broken: {reason}"),
             );
             NoAnswer::Lost(CallFailure::after(message))
         }

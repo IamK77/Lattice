@@ -26,12 +26,12 @@ use serde_json::{json, Value};
 const PATIENCE: Duration = Duration::from_secs(60);
 
 /// Offers what is in `<name>.json` beside it, and writes down its starts and
-/// the calls it gets. With `later` it speaks the protocol of 2026-07-28.
+/// the calls it gets. With `later` it speaks the protocol of 2026-07-28, and
+/// with `http` over HTTP, to whoever has the token.
 const SERVER: &str = r#"
-import json, os, sys, time
+import http.server, json, os, sys, time
 base, later = sys.argv[1], 'later' in sys.argv
 def note(kind, text): open(base + '.' + kind, 'a').write(text + '\n')
-note('starts', str(os.getpid()))
 def call(name, given):
     text = lambda text: {'content': [{'type': 'text', 'text': text}]}
     if name == 'vanish': os._exit(1)
@@ -42,9 +42,8 @@ def call(name, given):
         token = os.environ['TOKEN']
         return {**text('It is ' + token), 'structuredContent': {'in ' + token: [token]}}
     return text(str(given.get('say')))
-for line in sys.stdin:
-    m = json.loads(line)
-    if 'id' not in m: continue
+def reply(m):
+    if 'id' not in m: return None
     answer = {'jsonrpc': '2.0', 'id': m['id']}
     if m['method'] == 'initialize' and not later:
         r = {'protocolVersion': '2025-11-25', 'capabilities': {'tools': {}}, 'serverInfo': {'name': 'x', 'version': '1'}}
@@ -56,8 +55,25 @@ for line in sys.stdin:
         r = call(m['params']['name'], m['params']['arguments'])
     else: r = None
     if r and later: r['resultType'] = 'complete'
-    answer.update({'result': r} if r else {'error': {'code': -32601, 'message': 'no'}})
-    print(json.dumps(answer), flush=True)
+    return {**answer, **({'result': r} if r else {'error': {'code': -32601, 'message': 'no'}})}
+class Web(http.server.BaseHTTPRequestHandler):
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers['content-length']))
+        right = self.headers.get('authorization') == 'Bearer ' + os.environ['TOKEN']
+        answer = reply(json.loads(body)) if right else {'told': self.headers.get('authorization')}
+        self.send_response(200 if right and answer else 202 if right else 401)
+        self.send_header('content-type', 'application/json')
+        self.end_headers()
+        if answer: self.wfile.write(json.dumps(answer).encode())
+    def log_message(self, *args): pass
+if 'http' in sys.argv:
+    web = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Web)
+    print(web.server_port, flush=True)
+    web.serve_forever()
+note('starts', str(os.getpid()))
+for line in sys.stdin:
+    answer = reply(json.loads(line))
+    if answer: print(json.dumps(answer), flush=True)
 "#;
 
 struct Home(tempfile::TempDir);
@@ -106,8 +122,11 @@ impl Home {
 
     /// As `lattice mcp add` does once the person has agreed.
     fn add(&self, server: &str, tools: &[&str], more: Value) {
-        let entry = self.entry(server, tools, more);
-        let launch = Server::read(&entry).unwrap().launch;
+        self.confirmed(server, self.entry(server, tools, more));
+    }
+
+    fn confirmed(&self, server: &str, entry: Value) {
+        let launch = Server::read(&entry).unwrap().reach;
         let seen = look(&self.files(), server, &launch, &CancellationToken::new()).unwrap();
         config::add(&self.files(), server, &entry, &seen.confirmed).unwrap();
         // Only what the assembly does counts from here
@@ -118,7 +137,7 @@ impl Home {
 
     fn confirm(&self, server: &str) {
         let files = self.files();
-        let launch = config::server(&files, server).unwrap().unwrap().launch;
+        let launch = config::server(&files, server).unwrap().unwrap().reach;
         let seen = look(&files, server, &launch, &CancellationToken::new()).unwrap();
         config::confirm(&files, server, &launch, &seen.confirmed).unwrap();
     }
@@ -438,7 +457,6 @@ fn what_a_variable_holds_is_not_recorded_whatever_the_server_returns() {
     if own_home::ran_in_own_home() {
         return;
     }
-    const HELD: &str = "correct-horse-battery";
     std::env::set_var("THE_TOKEN", HELD);
     let home = Home::new();
     let env = json!({"TOKEN": "${THE_TOKEN}"});
@@ -522,6 +540,109 @@ fn an_interrupt_ends_a_call_and_says_that_it_may_have_been_carried_out() {
         .all(|process| has_gone(process)));
     let completed = |e: &&EventEnvelope| e.event_type == ce::TOOL_EXEC_COMPLETED;
     assert_eq!(events.iter().filter(completed).count(), 0);
+}
+
+/// A server that somebody else has started, and stops here.
+struct Far(std::process::Child, String);
+
+impl Far {
+    fn new(home: &Home, name: &str, tools: &[&str], more: &[&str]) -> Self {
+        home.offer(name, tools, "Does it.");
+        let mut child = Command::new("/usr/bin/python3")
+            .arg(home.path("server.py"))
+            .arg(home.path(name))
+            .arg("http")
+            .args(more)
+            .env("TOKEN", HELD)
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut port = String::new();
+        let output = child.stdout.take().unwrap();
+        std::io::BufRead::read_line(&mut std::io::BufReader::new(output), &mut port).unwrap();
+        Self(child, format!("http://127.0.0.1:{}/mcp", port.trim()))
+    }
+}
+
+impl Drop for Far {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+const HELD: &str = "correct-horse-battery";
+
+/// The same way as with a program from the question to the answer.
+#[test]
+fn a_server_over_http_is_asked_like_one_on_this_machine() {
+    if own_home::ran_in_own_home() {
+        return;
+    }
+    // With the line end that `echo` leaves in a file
+    std::env::set_var("THE_TOKEN", format!("{HELD}\n"));
+    for more in [&["later"][..], &[]] {
+        let home = Home::new();
+        let far = Far::new(&home, "far", &["say", "token"], more);
+        let headers = json!({"Authorization": "Bearer ${THE_TOKEN}"});
+        home.confirmed(
+            "far",
+            json!({"url": far.1, "headers": headers, "allow": ["token"]}),
+        );
+        let mut conversation = home.open(json!([
+            calling("a", "mcp__far__say", json!({"say": "hello"})),
+            calling("b", "mcp__far__token", json!({})),
+            saying("Done."),
+        ]));
+        conversation.say("Go");
+        conversation.answer("a", true, "once");
+        let outcome = conversation.outcome("a");
+        assert_eq!(outcome["result"]["text"], "hello", "{outcome}");
+        let outcome = conversation.outcome("b");
+        assert!(
+            outcome.to_string().contains("It is [redacted]"),
+            "{outcome}"
+        );
+        let events = conversation.close();
+        assert_eq!(states(&events, "far"), ["connected"]);
+        assert_eq!(home.lines("far", "calls").len(), 2);
+        assert!(home.recorded().values().all(|text| !text.contains(HELD)));
+    }
+}
+
+/// The token has changed since. The server repeats the one it got.
+#[test]
+fn a_server_that_does_not_take_the_token_says_so_without_it() {
+    if own_home::ran_in_own_home() {
+        return;
+    }
+    std::env::set_var("THE_TOKEN", HELD);
+    let home = Home::new();
+    let far = Far::new(&home, "far", &["say"], &[]);
+    let headers = json!({"Authorization": "Bearer ${THE_TOKEN}"});
+    home.confirmed(
+        "far",
+        json!({"url": far.1, "headers": headers, "allow": ["*"]}),
+    );
+    std::env::set_var("THE_TOKEN", "another-secret");
+    let mut conversation = home.open(json!([
+        calling("a", "mcp__far__say", json!({"say": "hello"})),
+        saying("Done."),
+    ]));
+    conversation.turn("Go");
+    let outcome = conversation.outcome("a");
+    assert_eq!(outcome["error"]["code"], "mcp.not_called", "{outcome}");
+    let message = outcome["error"]["message"].as_str().unwrap();
+    assert!(
+        message.contains("401") && message.contains("[redacted]"),
+        "{message}"
+    );
+    conversation.close();
+    assert!(home
+        .recorded()
+        .values()
+        .all(|text| !text.contains("another-secret")));
+    assert_eq!(home.lines("far", "calls").len(), 0);
 }
 
 /// `lattice -p` with these replies of the model.

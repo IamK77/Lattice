@@ -15,6 +15,10 @@ impl Secrets {
     const SHORTEST: usize = 6;
 
     pub fn new(mut values: Vec<String>) -> Self {
+        // A line end after a key is lost on the way, in a header for one
+        for value in &mut values {
+            *value = value.trim().to_owned();
+        }
         values.retain(|value| value.len() >= Self::SHORTEST);
         // One may be the beginning of another
         values.sort_by_key(|value| std::cmp::Reverse(value.len()));

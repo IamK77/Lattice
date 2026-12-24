@@ -52,7 +52,7 @@ fn ready(name: &str, tools: &[&str], allow: &[&str]) -> Entry {
         tools: tools.collect(),
     };
     let server = Server {
-        launch: Launch::default(),
+        reach: Launch::default().into(),
         allow: allow.iter().map(|tool| tool.to_string()).collect(),
         timeout: Duration::from_secs(120),
     };

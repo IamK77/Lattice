@@ -37,6 +37,12 @@ impl<R: AsyncRead + Unpin> Lines<R> {
         }
     }
 
+    /// The latest line again. After the last one it is what follows without an
+    /// end of its own.
+    pub fn latest(&self) -> &[u8] {
+        &self.line
+    }
+
     /// The next line, or none at the end of the output. A line over the limit
     /// is an error as soon as it is, not when it ends: nothing can tell whether
     /// it was the answer.

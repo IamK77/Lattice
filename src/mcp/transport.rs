@@ -22,7 +22,7 @@ use tokio::process::{ChildStdin, ChildStdout};
 use tokio::sync::{mpsc, oneshot};
 
 use super::incoming::{understand, Asked, Line, Lines};
-use super::{Era, Limits};
+use super::{Era, Limits, Sign};
 
 /// How many replies may wait to be written. A server can ask faster than it
 /// reads, and what it asks beyond that gets none.
@@ -48,8 +48,9 @@ pub(super) struct State {
     begun: AtomicBool,
     /// Replies to the server that are not written yet
     replying: AtomicUsize,
-    /// Why nothing more is read, unless the server closed its output
-    ended: OnceLock<String>,
+    /// Why nothing more is read, unless the server closed its output, and what
+    /// that says about the server
+    ended: OnceLock<(String, Sign)>,
 }
 
 impl State {
@@ -64,8 +65,28 @@ impl State {
         self.begun.load(Ordering::SeqCst)
     }
 
-    pub fn ended(&self) -> Option<&str> {
-        self.ended.get().map(String::as_str)
+    pub fn begin(&self) {
+        self.begun.store(true, Ordering::SeqCst);
+    }
+
+    pub fn ended(&self) -> Option<(&str, Sign)> {
+        self.ended
+            .get()
+            .map(|(reason, sign)| (reason.as_str(), *sign))
+    }
+
+    pub fn end(&self, reason: String, sign: Sign) {
+        let _ = self.ended.set((reason, sign));
+    }
+
+    pub fn ask(&self, asked: Asked) {
+        *self.asked.lock().expect("no panic while held") = Some(asked);
+    }
+
+    /// The latest request, answered or not.
+    pub fn asked(&self) -> Asked {
+        let asked = self.asked.lock().expect("no panic while held");
+        asked.clone().expect("a request is on its way")
     }
 }
 
@@ -84,22 +105,23 @@ enum Kind {
 
 #[derive(Debug)]
 pub(super) enum SendError {
-    /// Held back here. Nothing of the message reached the server.
-    TooLong {
-        limit: usize,
-    },
+    /// Held back here, and why. Nothing of the message reached the server.
+    HeldBack(String),
     Io(io::Error),
+}
+
+impl SendError {
+    pub fn too_long(limit: usize) -> Self {
+        Self::HeldBack(format!(
+            "the message is longer than {limit} bytes and was not sent"
+        ))
+    }
 }
 
 impl fmt::Display for SendError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::TooLong { limit } => {
-                write!(
-                    f,
-                    "the message is longer than {limit} bytes and was not sent"
-                )
-            }
+            Self::HeldBack(reason) => reason.fmt(f),
             Self::Io(error) => error.fmt(f),
         }
     }
@@ -148,19 +170,12 @@ impl rmcp::transport::Transport<RoleClient> for Transport {
         &mut self,
         message: ClientJsonRpcMessage,
     ) -> impl Future<Output = Result<(), SendError>> + Send + 'static {
-        let kind = match &message {
-            JsonRpcMessage::Request(request) => {
-                let asked = Asked {
-                    id: request.id.clone(),
-                    greeting: matches!(
-                        request.request,
-                        ClientRequest::InitializeRequest(_) | ClientRequest::DiscoverRequest(_)
-                    ),
-                };
-                *self.state.asked.lock().expect("no panic while held") = Some(asked);
+        let kind = match asked_by(&message) {
+            Some(asked) => {
+                self.state.ask(asked);
                 Kind::Request
             }
-            _ => Kind::Notification,
+            None => Kind::Notification,
         };
         let queued = enqueue(&self.queue, &message, kind, self.request_bytes);
         async move {
@@ -179,17 +194,30 @@ impl rmcp::transport::Transport<RoleClient> for Transport {
     }
 }
 
+pub(super) fn asked_by(message: &ClientJsonRpcMessage) -> Option<Asked> {
+    let JsonRpcMessage::Request(request) = message else {
+        return None;
+    };
+    Some(Asked {
+        id: request.id.clone(),
+        greeting: matches!(
+            request.request,
+            ClientRequest::InitializeRequest(_) | ClientRequest::DiscoverRequest(_)
+        ),
+    })
+}
+
 fn enqueue(
     queue: &mpsc::Sender<Outgoing>,
     message: &ClientJsonRpcMessage,
     kind: Kind,
     limit: usize,
 ) -> Result<oneshot::Receiver<io::Result<()>>, SendError> {
-    let mut json =
-        without_progress_token(message).map_err(|error| SendError::Io(io::Error::other(error)))?;
+    let json = without_progress_token(message).and_then(|json| serde_json::to_vec(&json));
+    let mut json = json.map_err(|error| SendError::Io(io::Error::other(error)))?;
     json.push(b'\n');
     if json.len() > limit {
-        return Err(SendError::TooLong { limit });
+        return Err(SendError::too_long(limit));
     }
     let (written, wait) = oneshot::channel();
     let outgoing = Outgoing {
@@ -203,7 +231,7 @@ fn enqueue(
 }
 
 /// The SDK asks for progress on every request, and nobody here listens to it.
-fn without_progress_token(message: &ClientJsonRpcMessage) -> serde_json::Result<Vec<u8>> {
+pub(super) fn without_progress_token(message: &ClientJsonRpcMessage) -> serde_json::Result<Value> {
     let mut json = serde_json::to_value(message)?;
     if let Some(params) = json.get_mut("params").and_then(Value::as_object_mut) {
         if let Some(meta) = params.get_mut("_meta").and_then(Value::as_object_mut) {
@@ -213,7 +241,7 @@ fn without_progress_token(message: &ClientJsonRpcMessage) -> serde_json::Result<
             }
         }
     }
-    serde_json::to_vec(&json)
+    Ok(json)
 }
 
 async fn write(mut input: ChildStdin, mut queued: mpsc::Receiver<Outgoing>, state: Arc<State>) {
@@ -227,7 +255,7 @@ async fn write(mut input: ChildStdin, mut queued: mpsc::Receiver<Outgoing>, stat
                 Ok(0) => break Err(io::ErrorKind::WriteZero.into()),
                 Ok(bytes) => {
                     if outgoing.kind == Kind::Request {
-                        state.begun.store(true, Ordering::SeqCst);
+                        state.begin();
                     }
                     rest = &rest[bytes..];
                 }
@@ -267,7 +295,19 @@ async fn read(
             Err(reason) => break format!("its answer cannot be read: {reason}"),
         }
     };
-    let _ = state.ended.set(ended);
+    state.end(ended, Sign::Refused);
+}
+
+/// Lattice offers a server nothing but to be there.
+pub(super) fn reply_to(id: RequestId, method: &str) -> ClientJsonRpcMessage {
+    match method {
+        "ping" => JsonRpcMessage::response(ClientResult::empty(()), id),
+        _ => {
+            let message = "Method not found";
+            let error = ErrorData::new(ErrorCode::METHOD_NOT_FOUND, message, None);
+            JsonRpcMessage::error(error, Some(id))
+        }
+    }
 }
 
 struct Replies {
@@ -278,7 +318,6 @@ struct Replies {
 }
 
 impl Replies {
-    /// Lattice offers a server nothing but to be there.
     fn reply(&self, id: RequestId, method: &str) {
         let replying = &self.state.replying;
         // Only the reader adds to it, one line after the other
@@ -286,14 +325,7 @@ impl Replies {
             return;
         }
         replying.fetch_add(1, Ordering::SeqCst);
-        let reply = match method {
-            "ping" => JsonRpcMessage::response(ClientResult::empty(()), id),
-            _ => {
-                let message = "Method not found";
-                let error = ErrorData::new(ErrorCode::METHOD_NOT_FOUND, message, None);
-                JsonRpcMessage::error(error, Some(id))
-            }
-        };
+        let reply = reply_to(id, method);
         if enqueue(&self.queue, &reply, Kind::Reply, self.request_bytes).is_err() {
             replying.fetch_sub(1, Ordering::SeqCst);
         }
