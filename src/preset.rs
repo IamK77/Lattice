@@ -606,6 +606,12 @@ pub fn standard(cfg: &PresetConfig) -> Result<StandardAssembly, String> {
     standard_at_depth(cfg, 0)
 }
 
+/// The same for a program that shows a person what is in a skill, and asks. An
+/// assembly of the person's own stays as it is.
+pub fn with_cards(cfg: &PresetConfig) -> Result<StandardAssembly, String> {
+    assemble(cfg, 0, cfg.assembly.is_none())
+}
+
 /// Export the selected baseline, excluding installation additions. Re-importing
 /// it with the same overlay must not turn installs into protected baseline slots.
 pub fn assembly_document(cfg: &PresetConfig) -> Result<Value, String> {
@@ -658,6 +664,61 @@ pub(crate) fn offer_the_command(
     if let Some(manifest) = registry.get_mut(skill_library::INSTALLER) {
         manifest.tools = vec![skill_library::command_decl()];
     }
+}
+
+/// The wires of an installer that asks, besides those of any installer.
+fn wires_to_ask() -> [Wire; 3] {
+    [
+        Wire::new("operations.answered", "skill-installer.answer"),
+        Wire::new("ui.interrupt", "skill-installer.control"),
+        Wire::new("skill-installer.interrupted", "loop.faults"),
+    ]
+}
+
+/// Declared only here, and not for every installer: an expert that was captured
+/// earlier starts only if the declarations of its components are as they were.
+fn let_the_installer_ask(
+    registry: &mut HashMap<String, ComponentManifest>,
+    assembly: &mut AssemblyManifest,
+    root: Option<&str>,
+) {
+    let Some(installer) = assembly.instances.get_mut("skill-installer") else {
+        return;
+    };
+    let mut config = json!({"asks": true});
+    if let Some(root) = root {
+        config["root"] = json!(root);
+    }
+    installer.config = Some(config);
+    assembly.wires.extend(wires_to_ask());
+    let asking = skill_library::asking::asking_manifest();
+    registry.insert(asking.name.clone(), asking);
+}
+
+/// An overlay can bring an installer that asks nobody. What makes the gate ask
+/// about that one is its declaration, and there is one for all of them. So the
+/// standard one goes back to naming the command.
+fn ask_only_if_all_do(
+    registry: &mut HashMap<String, ComponentManifest>,
+    assembly: &mut AssemblyManifest,
+) {
+    let mut installers = assembly
+        .instances
+        .iter()
+        .filter(|(_, instance)| instance.component == skill_library::INSTALLER);
+    if installers.all(|(name, _)| name == "skill-installer") {
+        return;
+    }
+    if let Some(installer) = assembly.instances.get_mut("skill-installer") {
+        installer.config = Some(json!({"byCommand": true}));
+    }
+    let asks = |wire: &Wire| {
+        let mut these = wires_to_ask().into_iter();
+        these.any(|other| other.from == wire.from && other.to == wire.to)
+    };
+    assembly.wires.retain(|wire| !asks(wire));
+    let plain = skill_library::installer_manifest();
+    registry.insert(plain.name.clone(), plain);
 }
 
 /// Local implementations, without consulting mutable product configuration.
@@ -893,6 +954,11 @@ pub(crate) fn builtin_implementations(
 
 /// Build the independent standard recipe at the requested delegation depth.
 pub fn standard_at_depth(cfg: &PresetConfig, depth: u64) -> Result<StandardAssembly, String> {
+    assemble(cfg, depth, false)
+}
+
+/// With `cards`, `InstallSkill` asks the person by itself.
+fn assemble(cfg: &PresetConfig, depth: u64, cards: bool) -> Result<StandardAssembly, String> {
     validate_model_endpoint(&cfg.adapter, &cfg.model, &cfg.base_url)?;
     let brain = brain_name(&cfg.adapter);
     let (registry, factories) = builtin_implementations();
@@ -1143,6 +1209,9 @@ pub fn standard_at_depth(cfg: &PresetConfig, depth: u64) -> Result<StandardAssem
 
     let mut registry = registry;
     let mut assembly = assembly;
+    if cards {
+        let_the_installer_ask(&mut registry, &mut assembly, cfg.workspace.as_deref());
+    }
     if let Some(path) = &cfg.assembly {
         if cfg.overlay.as_ref().is_some_and(|overlay| {
             path == overlay
@@ -1175,7 +1244,18 @@ pub fn standard_at_depth(cfg: &PresetConfig, depth: u64) -> Result<StandardAssem
     // of an editable overlay. This is service configuration, not kernel policy.
     let baseline: std::collections::HashSet<_> = assembly.instances.keys().cloned().collect();
     if let Some(path) = &cfg.overlay {
-        if let Err(problem) = crate::overlay::apply(&mut registry, &mut assembly, path) {
+        let before = (registry.clone(), assembly.clone());
+        let applied = crate::overlay::apply(&mut registry, &mut assembly, path);
+        let applied = applied.map(drop).and_then(|()| {
+            let mut new = assembly.instances.iter();
+            // Only the one of the standard assembly can
+            match new.find(|(name, one)| !baseline.contains(*name) && asks(one)) {
+                Some((name, _)) => Err(format!("{name:?} has the setting `asks`")),
+                None => Ok(()),
+            }
+        });
+        if let Err(problem) = applied {
+            (registry, assembly) = before;
             eprintln!(
                 "warning: assembly overlay {} skipped: {problem}",
                 path.display()
@@ -1184,7 +1264,11 @@ pub fn standard_at_depth(cfg: &PresetConfig, depth: u64) -> Result<StandardAssem
     }
 
     // After the last instance has come
+    if cards {
+        ask_only_if_all_do(&mut registry, &mut assembly);
+    }
     offer_the_command(&mut registry, &assembly);
+    check_that_installers_can_ask(&registry, &assembly)?;
 
     let installed: Vec<_> = assembly
         .instances
@@ -1312,6 +1396,37 @@ fn check_ask_has_an_answerer(
                  wire into {answer_port} comes from a component implementing the \
                  frontend-authorize profile — its questions would hang forever. Wire in a \
                  frontend that can answer, or set the stance to \"deny\"."
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Whether this is an installer that asks the person by itself.
+fn asks(instance: &ComponentInstance) -> bool {
+    let config = instance.config.as_ref();
+    instance.component == skill_library::INSTALLER
+        && config.is_some_and(|config| config["asks"] == true)
+}
+
+/// One that asks without a way for the answer would hold the turn for good.
+fn check_that_installers_can_ask(
+    registry: &HashMap<String, ComponentManifest>,
+    assembly: &AssemblyManifest,
+) -> Result<(), String> {
+    for (name, instance) in &assembly.instances {
+        let has_port = || {
+            let manifest = registry.get(skill_library::INSTALLER);
+            manifest.is_some_and(|m| m.inputs.iter().any(|port| port.name == "answer"))
+        };
+        let answer = format!("{name}.answer");
+        if asks(instance)
+            && !(has_port() && has_authorization_frontend(registry, assembly, &answer))
+        {
+            return Err(format!(
+                "assembly contradiction: \"{name}\" has the setting `asks`, which works only in \
+                 the standard assembly of the terminal: nobody could answer it here. Leave it \
+                 out, and the gate asks before a skill is installed, or set `byCommand`."
             ));
         }
     }

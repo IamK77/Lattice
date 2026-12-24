@@ -1,6 +1,6 @@
 //! Running git on an address that somebody else chose.
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::io::{self, Read};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
@@ -8,6 +8,7 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use super::copy::{exceeds, GoOn, Most, MOST};
+use super::public::{Route, PROXIES};
 use super::{failed, quoted, FetchError};
 
 /// All that git gets of Lattice's environment: where programs are, and how to
@@ -48,6 +49,8 @@ const WHOLE: Most = Most {
 pub(super) struct Git<'a> {
     pub protocol: &'a str,
     pub home: &'a Path,
+    /// Only for an address that has to be on the public network
+    pub route: Option<&'a Route>,
     pub go_on: GoOn<'a>,
 }
 
@@ -164,11 +167,9 @@ impl Git<'_> {
     fn command(&self) -> Command {
         let mut git = Command::new("git");
         git.env_clear();
-        for name in PASSED_ON {
-            if let Some(value) = std::env::var_os(name) {
-                git.env(name, value);
-            }
-        }
+        git.envs(passed_on(self.route.is_some(), |name| {
+            std::env::var_os(name)
+        }));
         git.env("HOME", self.home)
             .env("LC_ALL", "C")
             .env("GIT_CONFIG_NOSYSTEM", "1")
@@ -192,6 +193,14 @@ impl Git<'_> {
             "http.lowSpeedTime=60",
         ] {
             git.args(["-c", setting]);
+        }
+        if let Some(route) = self.route {
+            // Nobody has looked at where that would lead
+            git.args(["-c", "http.followRedirects=false"]);
+            if let Route::Direct(addresses) = route {
+                git.arg("-c")
+                    .arg(format!("http.curloptResolve={addresses}"));
+            }
         }
         git.stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -218,6 +227,37 @@ impl Git<'_> {
         }
         git
     }
+}
+
+/// What git gets of our environment. If it has to stay on its route, it gets
+/// nothing that leads around the proxy, to an address of its own choice: no
+/// list of exceptions, and no empty name of a proxy, which hides another one.
+fn passed_on(
+    has_route: bool,
+    variable: impl Fn(&str) -> Option<OsString>,
+) -> Vec<(&'static str, OsString)> {
+    let is_kept = |name: &str, value: &OsString| {
+        let leads_around = ["no_proxy", "NO_PROXY"].contains(&name)
+            || (PROXIES.contains(&name) && value.is_empty());
+        !(has_route && leads_around)
+    };
+    let all = PASSED_ON.iter().map(|name| (*name, variable(name)));
+    all.filter_map(|(name, value)| Some((name, value.filter(|value| is_kept(name, value))?)))
+        .collect()
+}
+
+/// What git says about its version.
+pub(super) fn version(go_on: GoOn) -> Result<String, FetchError> {
+    // It needs no folder for that, and there is none that would be watched
+    let nowhere = Path::new("/dev/null");
+    let git = Git {
+        protocol: "none",
+        home: nowhere,
+        route: None,
+        go_on,
+    };
+    let said = git.finish(git.command(), "version", &[], &[], nowhere)?;
+    Ok(String::from_utf8_lossy(&said).into_owned())
 }
 
 const CLONE: [&str; 6] = [
@@ -299,4 +339,27 @@ fn listen(mut from: impl Read + Send + 'static) -> mpsc::Receiver<Vec<u8>> {
         let _ = io::copy(&mut from, &mut io::sink());
     });
     said
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn on_its_route_git_gets_nothing_that_leads_around_the_proxy() {
+        let set = |name: &str| match name {
+            "https_proxy" => Some(OsString::new()),
+            "HTTPS_PROXY" => Some("http://p".into()),
+            "no_proxy" | "NO_PROXY" => Some("example.com".into()),
+            "PATH" => Some("/bin".into()),
+            _ => None,
+        };
+        let names = |has_route| -> Vec<_> {
+            let all = passed_on(has_route, set).into_iter();
+            all.map(|(name, _)| name).collect()
+        };
+        assert_eq!(names(true), ["PATH", "HTTPS_PROXY"]);
+        let all = ["PATH", "https_proxy", "HTTPS_PROXY", "no_proxy", "NO_PROXY"];
+        assert_eq!(names(false), all);
+    }
 }

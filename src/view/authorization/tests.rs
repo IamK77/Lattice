@@ -337,3 +337,14 @@ fn a_server_cannot_break_out_of_the_title() {
         request.title
     );
 }
+
+#[test]
+fn without_a_card_a_skill_is_named_with_where_it_is_from() {
+    let text = authorization_description(&json!({
+        "tool": "InstallSkill", "confirmation": "skill-install", "summary": "s", "name": "review",
+        "source": "https://example.com/skills", "instructions": "STEPS", "files": [],
+    }));
+    assert!(text.starts_with("Install the skill review?"), "{text}");
+    assert!(text.contains("│ https://example.com/skills"), "{text}");
+    assert!(!text.contains("STEPS"), "{text}");
+}

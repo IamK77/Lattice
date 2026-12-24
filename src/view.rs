@@ -25,7 +25,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::components::subagent::{is_receipt, sends_an_expert};
-use crate::components::trust_policy;
+use crate::components::{skill_library::asking, trust_policy};
 use crate::contracts::core_events as ce;
 use crate::contracts::event::EventEnvelope;
 
@@ -1067,9 +1067,16 @@ pub fn ingest(entries: &mut Vec<Entry>, event: &EventEnvelope) -> bool {
         t if t == crate::components::operation_policy::AUTH_REQUESTED
             || t == trust_policy::AUTH_REQUESTED
             || t == crate::components::browser_tools::AUTH_REQUESTED
-            || t == crate::components::expert_definitions::AUTH_REQUESTED =>
+            || t == crate::components::expert_definitions::AUTH_REQUESTED
+            || t == asking::AUTH_REQUESTED =>
         {
             entries.push(Entry::Approval(approval_text(&event.payload)));
+            return true;
+        }
+        // The other two answers are what the call got
+        t if t == asking::DECISION && event.payload["verdict"] == "expired" => {
+            let why = event.reason.as_deref().unwrap_or("");
+            entries.push(Entry::Notice(format!("The skill was not installed: {why}")));
             return true;
         }
         t if t == crate::components::browser_tools::DECISION => {

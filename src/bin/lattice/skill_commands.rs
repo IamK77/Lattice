@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use lattice::components::skill_library;
 use lattice::skills::{
-    self, Candidate, Differences, FileRecords, Installed, Origin, Place, Sought,
+    self, Candidate, Differences, FileRecords, Installed, Origin, Place, Reach, Sought,
 };
 use lattice::view::printable;
 use lattice::CancellationToken;
@@ -169,7 +169,7 @@ fn add(place: &Place, wanted: &Wanted) -> Result<(), String> {
     }
     let hidden = match wanted.project {
         true => Vec::new(),
-        false => hidden_by(&name),
+        false => skill_library::in_project(&name),
     };
     let mut text = shown(&found, &hidden, terminal.width());
     if wanted.project && skills_of(place, &name) {
@@ -432,8 +432,16 @@ fn seek(
     let cancel = CancellationToken::new();
     terminal.say(&format!("Getting {}\n", quoted(source)))?;
     let _interruptible = terminal::interrupts(&cancel);
-    skills::seek(library, source, path, reference, &|| cancel.is_cancelled())
-        .map_err(|problem| printable(&problem))
+    let cancelled = || cancel.is_cancelled();
+    skills::seek(
+        library,
+        source,
+        path,
+        reference,
+        Reach::Anywhere,
+        &cancelled,
+    )
+    .map_err(|problem| printable(&problem))
 }
 
 fn several(folders: &[String], more: bool) -> String {
@@ -450,16 +458,6 @@ fn several(folders: &[String], more: bool) -> String {
         "it has several skills. Choose one of them:\n{}{more}",
         folders.join("\n")
     )
-}
-
-/// The folders of this project with a skill of the name, which a skill of the
-/// person's own comes before.
-fn hidden_by(name: &str) -> Vec<String> {
-    let there = skill_library::default_dirs().into_iter();
-    there
-        .map(|library| format!("{}/{name}", library.trim_start_matches("./")))
-        .filter(|folder| Path::new(folder).join("SKILL.md").is_file())
-        .collect()
 }
 
 fn from(origin: &Origin) -> String {
@@ -485,7 +483,7 @@ fn shown(found: &Candidate, hidden: &[String], width: usize) -> String {
         found.name,
         from(&found.origin)
     );
-    text += &barred(&printable(found.text.trim_end()), width);
+    text += &barred(&instructions(&found.text), width);
     text += &files(found, width);
     if !hidden.is_empty() {
         text += &format!(
@@ -495,6 +493,12 @@ fn shown(found: &Candidate, hidden: &[String], width: usize) -> String {
     }
     text += &format!("\n{TRUST}\n");
     text
+}
+
+/// All of a `SKILL.md`. Of a line that ends as in Windows, the end is not worth
+/// a mark.
+fn instructions(text: &str) -> String {
+    printable(&text.trim_end().replace("\r\n", "\n"))
 }
 
 fn files(found: &Candidate, width: usize) -> String {
@@ -525,7 +529,9 @@ fn files(found: &Candidate, width: usize) -> String {
         }
     }
     if let Some(what) = &found.left_out {
-        text += &format!("\nNot complete: {}\n", printable(what));
+        // With names out of the source
+        text += "\nNot complete:\n";
+        text += &barred(&printable(what), width);
     }
     if !found.unsupported.is_empty() {
         text += "\nLattice does not support these parts of it:\n";
@@ -579,7 +585,7 @@ fn changes(
         }
         None => {
             text += "\nWhat it tells the model:\n\n";
-            text += &barred(&printable(found.text.trim_end()), width);
+            text += &barred(&instructions(&found.text), width);
         }
     }
     text += &files(found, width);

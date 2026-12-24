@@ -10,7 +10,7 @@ use std::sync::mpsc::Sender;
 /// A best-effort display snapshot, not a validated kernel or reusable factories.
 /// Only overlay instances are removable. Debug configurations have no overlay.
 pub(super) fn preview(cfg: &PresetConfig) -> Vec<lattice::Assembled> {
-    preset::standard(cfg)
+    preset::with_cards(cfg)
         .map(|(registry, _, assembly)| {
             let installed: std::collections::HashSet<String> = cfg
                 .overlay
@@ -116,7 +116,7 @@ fn observing_storage(
     create_new: bool,
     takes_over: bool,
 ) -> Result<Kernel, KernelError> {
-    let (registry, mut factories, assembly) = preset::standard(cfg).map_err(|problem| {
+    let (registry, mut factories, assembly) = preset::with_cards(cfg).map_err(|problem| {
         KernelError::Inspection(vec![lattice::InspectionIssue {
             location: "preset".to_string(),
             problem,

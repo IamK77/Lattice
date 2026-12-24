@@ -3,6 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use lattice::components::skill_library::asking;
 use lattice::components::{browser_tools, expert_definitions, operation_policy, trust_policy};
 use lattice::usage::Counts;
 use lattice::{core_events as ce, preset, EventEnvelope, LogReader};
@@ -129,7 +130,8 @@ impl Watch {
             operation_policy::AUTH_REQUESTED
             | trust_policy::AUTH_REQUESTED
             | browser_tools::AUTH_REQUESTED
-            | expert_definitions::AUTH_REQUESTED => Some(format!(
+            | expert_definitions::AUTH_REQUESTED
+            | asking::AUTH_REQUESTED => Some(format!(
                 "`{}` asks for permission, and nobody can answer",
                 event.source
             )),

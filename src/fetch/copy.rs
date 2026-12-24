@@ -277,10 +277,16 @@ pub(super) fn within(root: &Path, path: &Path) -> Result<PathBuf, String> {
 }
 
 /// See [`super::Obtained::folders_with`].
-pub(super) fn folders_with(root: &Path, file: &str, most: usize) -> Vec<PathBuf> {
+pub(super) fn folders_with(
+    root: &Path,
+    file: &str,
+    most: usize,
+    go_on: GoOn,
+) -> Result<Vec<PathBuf>, FetchError> {
     let (mut found, mut looked) = (Vec::new(), 0);
     let mut ahead = std::collections::VecDeque::from([(root.to_path_buf(), 0)]);
     while let Some((folder, depth)) = ahead.pop_front() {
+        go_on()?;
         if folder
             .join(file)
             .symlink_metadata()
@@ -301,7 +307,7 @@ pub(super) fn folders_with(root: &Path, file: &str, most: usize) -> Vec<PathBuf>
         below.sort();
         ahead.extend(below.into_iter().map(|below| (below, depth + 1)));
     }
-    found
+    Ok(found)
 }
 
 fn broken(error: io::Error) -> FetchError {

@@ -1388,7 +1388,8 @@ pub fn render_line(event: &EventEnvelope) -> Option<(&'static str, String)> {
         t if t == crate::components::operation_policy::AUTH_REQUESTED
             || t == crate::components::trust_policy::AUTH_REQUESTED
             || t == crate::components::browser_tools::AUTH_REQUESTED
-            || t == crate::components::expert_definitions::AUTH_REQUESTED =>
+            || t == crate::components::expert_definitions::AUTH_REQUESTED
+            || t == crate::components::skill_library::asking::AUTH_REQUESTED =>
         {
             Some((
                 "notice",

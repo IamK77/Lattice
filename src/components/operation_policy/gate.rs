@@ -5,7 +5,8 @@ use serde_json::{json, Value};
 use crate::components::branch::Branch;
 use crate::components::shell_tools::MOVE_CHANNEL;
 use crate::components::{
-    browser_tools, expert_definitions, interface_permissions, interruption, subagent, trust_policy,
+    browser_tools, expert_definitions, interface_permissions, interruption, skill_library,
+    subagent, trust_policy,
 };
 use crate::contracts::event::EventTypeDecl;
 use crate::{
@@ -726,11 +727,31 @@ impl OperationPolicy {
                     self.release(answer, ctx)?;
                 }
             }
+        } else if question.event_type == skill_library::asking::AUTH_REQUESTED
+            && answer.payload["approve"] == true
+            && answer.payload["scope"] == "flow"
+        {
+            // The next one is another skill
+            ctx.emit(
+                "decision",
+                EventDraft::new(
+                    DECISION,
+                    &[&answer.id],
+                    json!({
+                        "verdict":"denied", "answer":answer.id,
+                        "error":"Each skill is asked about, so this can only be allowed once"
+                    }),
+                )
+                .with_reason(
+                    "Rejected an invalid answer without consuming the pending authorization",
+                ),
+            );
         } else if matches!(
             question.event_type.as_str(),
             trust_policy::AUTH_REQUESTED
                 | browser_tools::AUTH_REQUESTED
                 | expert_definitions::AUTH_REQUESTED
+                | skill_library::asking::AUTH_REQUESTED
         ) && question.seq > self.restored_through
             && self.answered_questions.insert(question.id.clone())
         {

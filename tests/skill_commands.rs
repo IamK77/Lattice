@@ -111,7 +111,7 @@ fn a_person_sees_all_of_a_skill_and_then_has_it() {
         r"    | \u{1b}[2JHidden\u{200b}.",
         "    | notes.md  1 bytes\n",
         "    | tools/check.sh  18 bytes, a script\n",
-        "Not complete: left out, because they are links or no regular files: linked",
+        "Not complete:\n    | left out, because they are links or no regular files: linked",
         "Lattice does not support these parts of it:\n    | the setting `hooks`\n",
         "It comes before the one of this project in .claude/skills/review.",
         "Install only what you trust.",

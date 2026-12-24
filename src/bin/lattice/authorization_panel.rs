@@ -1,7 +1,10 @@
 //! Transient authorization choices and scrollable details, never transcript text.
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use super::text::clip;
 use super::theme::{ACCENT, DIM, FG, WARM};
-use lattice::view::{AuthorizationChoice as Choice, AuthorizationPrompt};
+use lattice::view::{AuthorizationChoice as Choice, AuthorizationPrompt, AuthorizationRequest};
 use lattice::wrap::{self, Run};
 use ratatui::{
     style::{Color, Modifier, Style},
@@ -18,18 +21,19 @@ const BORDERS: usize = 2;
 /// As many rows as the card has text for, within its share of the window.
 pub(super) fn height(prompt: &AuthorizationPrompt, width: usize, window: usize) -> usize {
     let most = (window / 2).saturating_sub(BORDERS).max(LEAST);
-    whole(prompt, width).min(most)
+    whole(prompt, detail_rows(prompt, width).len()).min(most)
 }
 
-/// The title, the details, a blank row and the choices.
-fn whole(prompt: &AuthorizationPrompt, width: usize) -> usize {
-    detail_rows(prompt, width).len() + prompt.choices.len() + 2
+/// The title, so many rows of details, a blank row and the choices.
+fn whole(prompt: &AuthorizationPrompt, details: usize) -> usize {
+    details + prompt.choices.len() + 2
 }
 
 /// What a choice says in its one row. A permission that does not fit is not
 /// shown in part, which could be read as all of it; the text above has it.
 fn label(prompt: &AuthorizationPrompt, choice: Choice, width: usize, paged: bool) -> String {
     match choice {
+        Choice::Once if !prompt.asks.yes.is_empty() => prompt.asks.yes.clone(),
         Choice::Once => "Allow once".into(),
         Choice::Flow if prompt.asks.covers.is_empty() => "Allow for this conversation".into(),
         Choice::Flow if covers_fit(prompt, width) => {
@@ -55,7 +59,43 @@ fn label_room(width: usize) -> usize {
     width.saturating_sub(2)
 }
 
-fn detail_rows(prompt: &AuthorizationPrompt, width: usize) -> Vec<(String, Color)> {
+type Rows = Vec<(String, Color)>;
+
+/// What was laid out last, and for what.
+struct LaidOut {
+    asks: AuthorizationRequest,
+    has_flow: bool,
+    width: usize,
+    rows: Rc<Rows>,
+}
+
+thread_local! {
+    /// The card is drawn many times a second while it waits, and what is in a
+    /// skill can be long.
+    static LAID_OUT: RefCell<Option<LaidOut>> = const { RefCell::new(None) };
+}
+
+fn detail_rows(prompt: &AuthorizationPrompt, width: usize) -> Rc<Rows> {
+    let has_flow = prompt.choices.contains(&Choice::Flow);
+    LAID_OUT.with_borrow_mut(|last| {
+        let same = last.as_ref().filter(|last| {
+            (last.width, last.has_flow) == (width, has_flow) && last.asks == prompt.asks
+        });
+        if let Some(same) = same {
+            return Rc::clone(&same.rows);
+        }
+        let rows = Rc::new(lay_out(prompt, width));
+        *last = Some(LaidOut {
+            asks: prompt.asks.clone(),
+            has_flow,
+            width,
+            rows: Rc::clone(&rows),
+        });
+        rows
+    })
+}
+
+fn lay_out(prompt: &AuthorizationPrompt, width: usize) -> Rows {
     let asks = &prompt.asks;
     let mut parts = vec![(asks.subject.clone(), FG)];
     parts.extend(asks.notes.iter().map(|note| (note.clone(), DIM)));
@@ -71,15 +111,32 @@ fn detail_rows(prompt: &AuthorizationPrompt, width: usize) -> Vec<(String, Color
         let kept = format!("For this conversation: also after reopening{beyond}.");
         parts.push((kept, DIM));
     }
-    parts
-        .iter()
-        .flat_map(|(text, color)| text.lines().map(move |line| (line, *color)))
-        .flat_map(|(line, color)| {
-            wrap::wrap(&[Run::new(line, 0)], width.max(1))
-                .into_iter()
-                .map(move |runs| (runs.into_iter().map(|run| run.text).collect(), color))
-        })
-        .collect()
+    let mut rows = Vec::new();
+    for (text, color) in &parts {
+        broken(text, "", *color, width, &mut rows);
+    }
+    for (at, passage) in asks.passages.iter().enumerate() {
+        if at > 0 {
+            rows.push((String::new(), DIM));
+        }
+        broken(&passage.about, "", FG, width, &mut rows);
+        broken(&passage.text, BAR, FG, width, &mut rows);
+    }
+    rows
+}
+
+/// Before each row of a text that is not ours. The rows are broken here, so
+/// none is without it.
+const BAR: &str = "│ ";
+
+fn broken(text: &str, before: &str, color: Color, width: usize, rows: &mut Rows) {
+    let room = width.saturating_sub(wrap::str_cols(before)).max(1);
+    for line in text.lines() {
+        for runs in wrap::wrap(&[Run::new(line, 0)], room) {
+            let row = runs.into_iter().map(|run| run.text);
+            rows.push((before.chars().map(String::from).chain(row).collect(), color));
+        }
+    }
 }
 
 /// Rows for details when they do not all fit: the title, where one is in the
@@ -94,11 +151,12 @@ pub(super) fn scroll(
     height: usize,
     down: bool,
 ) -> usize {
-    if whole(prompt, width) <= height {
+    let details = detail_rows(prompt, width).len();
+    if whole(prompt, details) <= height {
         return 0;
     }
     let room = detail_room(prompt, height).max(1);
-    let maximum = detail_rows(prompt, width).len().saturating_sub(room);
+    let maximum = details.saturating_sub(room);
     let current = prompt.detail_line.min(maximum);
     if down {
         current.saturating_add(room).min(maximum)
@@ -115,7 +173,8 @@ pub(super) fn lines(
     if width == 0 || height == 0 {
         return Vec::new();
     }
-    let complete = whole(prompt, width) <= height;
+    let details = detail_rows(prompt, width);
+    let complete = whole(prompt, details.len()) <= height;
     let option = |choice: Choice| {
         let selected = prompt.selected == choice;
         let label = clip(&label(prompt, choice, width, !complete), label_room(width));
@@ -153,7 +212,6 @@ pub(super) fn lines(
             Style::default().fg(WARM).add_modifier(Modifier::BOLD),
         )));
     }
-    let details = detail_rows(prompt, width);
     let room = if complete {
         details.len()
     } else {

@@ -44,6 +44,8 @@ impl Fixture {
     fn era(&self, script: &str, start: Duration) -> Result<Era, CallFailure> {
         let limits = Limits {
             start,
+            // On a busy machine, a server needs time to read what it was told last
+            leave: Duration::from_secs(2),
             ..impatient()
         };
         let launch = || {

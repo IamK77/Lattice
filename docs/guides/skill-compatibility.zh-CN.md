@@ -21,7 +21,7 @@
 
 - 先扫描你自己的 `~/.lattice/skills`，再依次扫描项目的 `.lattice/skills`、`.agents/skills`、`.claude/skills`，同名的以先找到的为准。不看用户主目录里的其他位置，也不看祖先目录。机器上有文件不等于已安装到当前技能库。
 - 项目里的技能，只有 `SKILL.md` 真正在项目里才读：项目指所在的仓库，不在仓库里时指工作目录。项目内部的链接照常跟随。链接到项目外的技能不读，在给模型的清单里标为不可用并写明原因。自己的整套装配用 `dirs` 写明的项目外技能库，里面的链接不受限制。
-- 用 `lattice skill add` 从本机文件夹或 Git 仓库的 `https://` 地址安装，装之前先显示 `SKILL.md` 全文、其他文件的名字，以及 Lattice 不支持的部分，见[技能](skills.zh-CN.md)。标准装配里，模型调用的 `InstallSkill` 只给出这条命令。你自己的装配里，`skill-installer` 部件仍会在你同意来源后直接安装。
+- 用 `lattice skill add` 从本机文件夹或 Git 仓库的 `https://` 地址安装，装之前先显示 `SKILL.md` 全文、其他文件的名字，以及 Lattice 不支持的部分，见[技能](skills.zh-CN.md)。在终端的对话里，模型可以用 `InstallSkill` 提出要装，卡片会给你看同样的内容。`lattice -p` 和专家里，这个工具只给出这条命令。你自己的装配里，`skill-installer` 部件仍会在你同意来源后直接安装。
 - 装给所有项目用的技能，每次加载都和安装记录比对。变了就停用，更新或删掉以后才行。
 - 遵守 `disable-model-invocation: true`（只能用 `/名称` 启动）和 `user-invocable: false`（只有模型能用）。
 - 每个技能在给模型的清单里只占一行：描述里的换行变成空格，看不见的字符去掉；用不了的技能写明原因，但不重复它自己的文字，详情由 `LoadSkill` 给出。

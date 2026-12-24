@@ -1,6 +1,7 @@
 //! What a permission request asks, in the parts a card needs to show it.
 use serde_json::Value;
 
+use crate::components::skill_library::asking;
 use crate::experts::{activation, management};
 use crate::workshop::INSTALL_TOOL;
 
@@ -18,6 +19,18 @@ pub struct AuthorizationRequest {
     pub covers: String,
     /// What that permission does not look at; empty when there is nothing to say
     pub beyond: String,
+    /// More to read before answering, after the notes
+    pub passages: Vec<Passage>,
+    /// What the yes to it does; empty when that is just to allow it
+    pub yes: String,
+}
+
+/// Text of somebody else, with what we say about it. A card has to set the two
+/// apart on every row, or the text could speak for us.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Passage {
+    pub about: String,
+    pub text: String,
 }
 
 /// Read the question out of the event that asks it, and out of the arguments of
@@ -85,6 +98,8 @@ pub fn authorization_request(payload: &Value, arguments: &Value) -> Authorizatio
         }
     } else if payload["confirmation"] == "expert-delete" {
         request.title = "Delete this expert?".into();
+    } else if payload["confirmation"] == asking::CONFIRMATION {
+        a_skill(&mut request, payload);
     } else if let Some(admits) = payload["admits"].as_str().filter(|kind| !kind.is_empty()) {
         request.title = match (tool, admits) {
             (activation::ACTIVATE, _) => "Activate this expert?".into(),
@@ -131,7 +146,132 @@ pub fn authorization_request(payload: &Value, arguments: &Value) -> Authorizatio
         *note = printable(note).replace('\n', " ");
     }
     request.covers = printable(&request.covers).replace('\n', " ");
+    for passage in &mut request.passages {
+        passage.about = printable(&passage.about).replace('\n', " ");
+        passage.text = printable(passage.text.trim_end());
+    }
     request
+}
+
+/// So many files of a skill are named in a card.
+const NAMED: usize = 30;
+
+/// What there is to know about a skill before it is installed: first what we
+/// say, so that nobody else can push it off the card, and all that the skill
+/// tells the model in the end.
+fn a_skill(request: &mut AuthorizationRequest, payload: &Value) {
+    let name = payload["name"].as_str().unwrap_or("?");
+    request.title = format!("Install the skill {name}?");
+    request.yes = "Install it for all projects".into();
+    request.covers = String::new();
+    // In one row of a small window, which has six for all of this
+    request.subject = "Install only what you trust: the model will do what it says.".into();
+    let texts = |key: &str| -> Vec<String> {
+        let all = payload[key].as_array().into_iter().flatten();
+        all.filter_map(Value::as_str).map(one_line).collect()
+    };
+    let before = texts("before");
+    if !before.is_empty() {
+        let note = format!(
+            "It comes before the one of this project in {}.",
+            before.join(", ")
+        );
+        request.notes.push(note);
+    }
+    let started_by = &payload["startedBy"];
+    let note = match (started_by["model"] == false, started_by["person"] == false) {
+        (false, false) => None,
+        (true, false) => Some(format!("Only you can start it, with /{name}.")),
+        (false, true) => Some("Only the model can start it.".into()),
+        (true, true) => Some("It says that neither you nor the model may start it.".into()),
+    };
+    request.notes.extend(note);
+    if !payload["instructions"].is_string() {
+        let note = "Its SKILL.md cannot be read here, so it cannot be installed.";
+        request.notes.push(note.into());
+    }
+    let mut passages = Vec::new();
+    let mut say = |about: &str, text: String| {
+        let about = about.into();
+        passages.push(Passage { about, text });
+    };
+    // Even the name of a folder is somebody else's choice
+    let mut from = one_line(payload["source"].as_str().unwrap_or("?"));
+    for (key, what) in [("path", "folder"), ("ref", "at"), ("commit", "commit")] {
+        // In quotes if it is not plain, or it could go on as if it were the next
+        if payload[key].is_string() {
+            from += &format!("\n{what} {}", argument(&payload[key]));
+        }
+    }
+    say("From:", from);
+    let files = payload["files"].as_array().into_iter().flatten();
+    let mut others: Vec<_> = files.filter(|file| file["path"] != "SKILL.md").collect();
+    if !others.is_empty() {
+        // Those that run come first
+        others.sort_by_key(|file| file["script"] != true);
+        let scripts = others.iter().filter(|file| file["script"] == true).count();
+        let scripts = match (others.len(), scripts) {
+            (_, 0) => String::new(),
+            (1, _) => ", a script".into(),
+            (_, 1) => ", 1 of them a script".into(),
+            (_, many) => format!(", {many} of them scripts"),
+        };
+        let mut names: Vec<_> = others.iter().take(NAMED).map(|file| a_file(file)).collect();
+        if let Some(rest @ 1..) = others.len().checked_sub(NAMED) {
+            names.push(format!("and {rest} more"));
+        }
+        let many = match others.len() {
+            1 => "1 other file".to_string(),
+            many => format!("{many} other files"),
+        };
+        request.notes.push(format!("It has {many}{scripts}."));
+        // Not in the note: with it, where the skill is from would not fit on the
+        // first page of a small window
+        let folder = payload["folder"].as_str().unwrap_or("?");
+        let about = format!("The other files, which you can look at now in {folder}:");
+        say(&about, names.join("\n"));
+    }
+    if let Some(what) = payload["leftOut"].as_str() {
+        // With names out of the source
+        say("Not complete:", what.into());
+    }
+    let mut unsupported = texts("unsupported");
+    if !unsupported.is_empty() {
+        if let Some(rest @ 1..) = unsupported.len().checked_sub(NAMED) {
+            unsupported.truncate(NAMED);
+            unsupported.push(format!("and {rest} more"));
+        }
+        let about = "Lattice does not support these parts of it:";
+        say(about, unsupported.join("\n"));
+    }
+    if let Some(reason) = payload["reason"].as_str() {
+        let words: Vec<_> = reason.split_whitespace().collect();
+        say("Why the model asks:", words.join(" "));
+    }
+    if let Some(text) = payload["instructions"].as_str() {
+        // Of a line that ends as in Windows, the end is not worth a mark
+        let text = text.replace("\r\n", "\n");
+        say("All of its SKILL.md:", text);
+    }
+    request.passages = passages;
+}
+
+fn a_file(file: &Value) -> String {
+    let name = one_line(file["path"].as_str().unwrap_or("?"));
+    let size = match file["bytes"].as_u64().unwrap_or_default() {
+        bytes @ 0..=1023 => format!("{bytes} bytes"),
+        bytes => format!("{} KB", bytes.div_ceil(1024)),
+    };
+    let kind = match file["script"] == true {
+        true => ", a script",
+        false => "",
+    };
+    format!("{name}  {size}{kind}")
+}
+
+/// So that no part of a name looks like another one.
+fn one_line(text: &str) -> String {
+    printable(text).replace('\n', r"\u{a}")
 }
 
 /// A call to a tool that somebody else's server offers. What the server says
@@ -178,8 +318,18 @@ pub fn authorization_description(payload: &Value) -> String {
         "" => String::new(),
         covers => format!("for this conversation: {covers}"),
     };
+    // Of what is not ours, only what it begins with: where a skill is from
+    let from = request.passages.first().map(|passage| {
+        let lines = passage.text.lines().map(|line| format!("\n│ {line}"));
+        lines.fold(passage.about.clone(), |text, line| text + &line)
+    });
     let mut text = request.title;
-    for part in [request.subject, request.notes.join("\n"), covers] {
+    for part in [
+        request.subject,
+        request.notes.join("\n"),
+        from.unwrap_or_default(),
+        covers,
+    ] {
         for line in part.lines() {
             text.push_str("\n    ");
             text.push_str(line);
