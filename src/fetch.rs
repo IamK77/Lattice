@@ -16,6 +16,7 @@ use crate::view::printable;
 
 mod copy;
 mod git;
+mod public;
 
 pub(crate) use copy::{is_byproduct, may_be_byproduct, Most};
 #[cfg(test)]
@@ -34,6 +35,15 @@ const LEFT: Duration = Duration::from_secs(60 * 60);
 const FOLDER_OR_ADDRESS: &str = "a source is a folder on this machine or an https:// address of \
      a Git repository. For a private repository, or one reached another way, clone it yourself \
      and give the folder";
+
+/// Where the address of a source may lead.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reach {
+    /// The person gave it.
+    Anywhere,
+    /// The model chose it, so to the public network only.
+    Public,
+}
 
 #[derive(Debug)]
 pub(crate) enum FetchError {
@@ -174,18 +184,31 @@ pub(crate) fn fetch(
     library: &Path,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<Fetched, FetchError> {
-    obtain(source, None, library, cancelled)?.take(None, &copy::MOST, cancelled)
+    obtain(source, None, Reach::Anywhere, library, cancelled)?.take(None, &copy::MOST, cancelled)
 }
 
 /// Get `source`, for a repository at `reference`: a branch, a tag or a commit.
 pub(crate) fn obtain(
     source: &str,
     reference: Option<&str>,
+    reach: Reach,
     library: &Path,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<Obtained, FetchError> {
     let source = Source::read(source).map_err(failed)?;
-    obtain_from(&source, reference, "https", library, TIME, cancelled)
+    let begun = Instant::now();
+    let route = match (&source, reach) {
+        (Source::Repository(url), Reach::Public) => {
+            Some(public::route(url, &|| go_on(begun, TIME, cancelled))?)
+        }
+        _ => None,
+    };
+    let by = By {
+        protocol: "https",
+        route,
+    };
+    let left = TIME.saturating_sub(begun.elapsed());
+    obtain_from(&source, reference, &by, library, left, cancelled)
 }
 
 /// Whether a source is a repository, whatever is at its address.
@@ -209,11 +232,17 @@ fn go_on(begun: Instant, time: Duration, cancelled: &dyn Fn() -> bool) -> Result
     }
 }
 
-/// `protocol` is the one that git may speak. Tests have no `https` server.
+/// How git may get to a repository.
+struct By<'a> {
+    /// The one that it may speak. Tests have no `https` server.
+    protocol: &'a str,
+    route: Option<public::Route>,
+}
+
 fn obtain_from(
     source: &Source,
     reference: Option<&str>,
-    protocol: &str,
+    by: &By,
     library: &Path,
     time: Duration,
     cancelled: &dyn Fn() -> bool,
@@ -255,8 +284,9 @@ fn obtain_from(
             std::fs::create_dir(&home).map_err(no_room)?;
             let clone = room.path().join("clone");
             let git = git::Git {
-                protocol,
+                protocol: by.protocol,
                 home: &home,
+                route: by.route.as_ref(),
                 go_on: &|| go_on(begun, time, cancelled),
             };
             let commit = git.clone(url.as_str(), reference, &clone)?;

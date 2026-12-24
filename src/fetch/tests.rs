@@ -20,11 +20,19 @@ fn fetch_from(
     time: Duration,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<Fetched, FetchError> {
-    obtain_from(source, None, protocol, library, time, cancelled)?.take(
+    obtain_from(source, None, &by(protocol), library, time, cancelled)?.take(
         None,
         &copy::MOST,
         cancelled,
     )
+}
+
+/// As for an address that a person gave.
+fn by(protocol: &str) -> By<'_> {
+    By {
+        protocol,
+        route: None,
+    }
 }
 
 fn folder_from(source: &Path, library: &Path) -> Result<Fetched, FetchError> {
@@ -703,7 +711,9 @@ case " $* " in *' clone '*|*' init '*) mkdir "$last";; esac"#,
     let source = Source::read("https://example.com/skills").unwrap();
     let obtain = |reference: &str| {
         let path = library.path();
-        obtain_from(&source, Some(reference), "https", path, LONG, &|| false)
+        obtain_from(&source, Some(reference), &by("https"), path, LONG, &|| {
+            false
+        })
     };
     let path = std::env::var("PATH").unwrap();
     let programs = path.split(':').find(|entry| entry.ends_with("/programs"));
@@ -786,7 +796,7 @@ fn a_repository_gives_the_state_that_is_asked_for() {
         (Some(second.as_str()), &second, "second"),
     ] {
         let path = library.path();
-        let obtained = obtain_from(&url, reference, "file", path, LONG, &|| false);
+        let obtained = obtain_from(&url, reference, &by("file"), path, LONG, &|| false);
         let obtained = obtained.expect("obtained");
         assert_eq!(obtained.commit.as_ref(), Some(commit), "{reference:?}");
         let fetched = obtained.take(None, &copy::MOST, &|| false).unwrap();
@@ -794,7 +804,14 @@ fn a_repository_gives_the_state_that_is_asked_for() {
         assert_eq!(read.unwrap(), text);
         assert_eq!(all_in(&fetched.folder()), ["SKILL.md"]);
     }
-    let missing = obtain_from(&url, Some("none"), "file", library.path(), LONG, &|| false);
+    let missing = obtain_from(
+        &url,
+        Some("none"),
+        &by("file"),
+        library.path(),
+        LONG,
+        &|| false,
+    );
     assert!(missing.is_err());
     assert!(is_empty(library.path()));
 }
@@ -812,7 +829,7 @@ fn one_folder_of_a_source_is_chosen_without_leaving_it() {
     symlink("SKILL.md", from.path().join("a/SKILL.md")).unwrap();
     let source = from.path().display().to_string();
     let obtain = || {
-        let obtained = obtain(&source, None, library.path(), &|| false);
+        let obtained = obtain(&source, None, Reach::Anywhere, library.path(), &|| false);
         obtained.expect("obtained")
     };
     let all = obtain().folders_with("SKILL.md", 100);
@@ -997,4 +1014,65 @@ fn what_a_killed_fetch_left_goes_after_an_hour() {
         "a-skill/",
     ];
     assert_eq!(folders, expected);
+}
+
+#[test]
+fn an_address_that_the_model_chose_has_to_be_public() {
+    let library = tempfile::tempdir().unwrap();
+    for host in [
+        "localhost",
+        "127.0.0.1:8443",
+        "2130706433",
+        "192.168.1.1",
+        "169.254.169.254",
+        "[::1]",
+        "[fd00::1]",
+        "git.internal",
+        "nas.local",
+    ] {
+        let source = format!("https://{host}/skills");
+        let refused = obtain(&source, None, Reach::Public, library.path(), &|| false);
+        let Err(FetchError::Failed(why)) = refused else {
+            panic!("{host}");
+        };
+        assert!(why.contains("private network"), "{host}: {why}");
+        assert!(why.contains("lattice skill add"), "{host}: {why}");
+    }
+    assert!(is_empty(library.path()));
+    // A folder is no address
+    let folder = tempfile::tempdir().unwrap();
+    std::fs::write(folder.path().join("SKILL.md"), "text").unwrap();
+    let source = folder.path().display().to_string();
+    obtain(&source, None, Reach::Public, library.path(), &|| false).unwrap();
+}
+
+/// Nobody can look this name up, so git got there by what it was told.
+#[test]
+fn git_connects_where_it_is_told_and_is_not_sent_on() {
+    let library = tempfile::tempdir().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    drop(listener);
+    let not_there = format!("http://skills.invalid:{port}/elsewhere");
+    let (port, asked) = server(format!(
+        "HTTP/1.1 302 Found\r\nLocation: {not_there}\r\nContent-Length: 0\r\n\
+         Connection: close\r\n\r\n"
+    ));
+    let url = Url::parse(&format!("http://skills.invalid:{port}/skills")).unwrap();
+    let by = By {
+        protocol: "http",
+        route: Some(public::Route::Direct(format!(
+            "skills.invalid:{port}:127.0.0.1"
+        ))),
+    };
+    let source = Source::Repository(url);
+    let went = obtain_from(&source, None, &by, library.path(), LONG, &|| false);
+    let Err(FetchError::Failed(why)) = went else {
+        panic!("nothing is there");
+    };
+    let asked = asked.lock().unwrap();
+    assert_eq!(asked.len(), 1, "{why}");
+    let host = format!("host: skills.invalid:{port}");
+    assert!(asked[0].to_lowercase().contains(&host), "{}", asked[0]);
+    assert!(why.contains("302"), "it says what the server did: {why}");
 }

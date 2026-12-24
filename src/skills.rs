@@ -20,6 +20,7 @@ use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 
 use crate::components::skill_library::{self, Starts};
+pub use crate::fetch::Reach;
 use crate::fetch::{self, FetchError, Fetched, Most, NotPlaced};
 use crate::json_file::{self, Document};
 use crate::view::printable;
@@ -140,13 +141,14 @@ pub fn seek(
     source: &str,
     path: Option<&str>,
     reference: Option<&str>,
+    reach: Reach,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<Sought, String> {
     let said = |error: FetchError| match error {
         FetchError::Cancelled => "interrupted".to_string(),
         FetchError::Failed(why) => why,
     };
-    let obtained = fetch::obtain(source, reference, library, cancelled).map_err(said)?;
+    let obtained = fetch::obtain(source, reference, reach, library, cancelled).map_err(said)?;
     let mut path = path.map(str::to_string);
     if path.is_none() {
         let folders = obtained.folders_with("SKILL.md", NAMED + 1);

@@ -36,7 +36,14 @@ impl Here {
 
     fn seek(&self, path: Option<&str>) -> Result<Sought, String> {
         let source = self.source.display().to_string();
-        seek(&self.place.skills(), &source, path, None, &|| false)
+        seek(
+            &self.place.skills(),
+            &source,
+            path,
+            None,
+            Reach::Anywhere,
+            &|| false,
+        )
     }
 
     fn one(&self, path: Option<&str>) -> Candidate {
@@ -190,6 +197,7 @@ fn a_skill_holds_no_more_than_somebody_can_look_at() {
         &here.source.display().to_string(),
         None,
         Some("v1"),
+        Reach::Anywhere,
         &|| false,
     );
     assert!(reference.is_err_and(|why| why.contains("no branches")));

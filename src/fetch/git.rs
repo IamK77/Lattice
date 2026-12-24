@@ -8,6 +8,7 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use super::copy::{exceeds, GoOn, Most, MOST};
+use super::public::Route;
 use super::{failed, quoted, FetchError};
 
 /// All that git gets of Lattice's environment: where programs are, and how to
@@ -48,6 +49,8 @@ const WHOLE: Most = Most {
 pub(super) struct Git<'a> {
     pub protocol: &'a str,
     pub home: &'a Path,
+    /// Only for an address that has to be on the public network
+    pub route: Option<&'a Route>,
     pub go_on: GoOn<'a>,
 }
 
@@ -192,6 +195,16 @@ impl Git<'_> {
             "http.lowSpeedTime=60",
         ] {
             git.args(["-c", setting]);
+        }
+        if let Some(route) = self.route {
+            // Nobody has looked at where that would lead
+            git.args(["-c", "http.followRedirects=false"]);
+            if let Route::Direct(addresses) = route {
+                git.arg("-c")
+                    .arg(format!("http.curloptResolve={addresses}"));
+            }
+            // These let it go around the proxy, to an address of its own choice
+            git.env_remove("no_proxy").env_remove("NO_PROXY");
         }
         git.stdin(Stdio::null())
             .stdout(Stdio::piped())

@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use lattice::components::skill_library;
 use lattice::skills::{
-    self, Candidate, Differences, FileRecords, Installed, Origin, Place, Sought,
+    self, Candidate, Differences, FileRecords, Installed, Origin, Place, Reach, Sought,
 };
 use lattice::view::printable;
 use lattice::CancellationToken;
@@ -432,8 +432,16 @@ fn seek(
     let cancel = CancellationToken::new();
     terminal.say(&format!("Getting {}\n", quoted(source)))?;
     let _interruptible = terminal::interrupts(&cancel);
-    skills::seek(library, source, path, reference, &|| cancel.is_cancelled())
-        .map_err(|problem| printable(&problem))
+    let cancelled = || cancel.is_cancelled();
+    skills::seek(
+        library,
+        source,
+        path,
+        reference,
+        Reach::Anywhere,
+        &cancelled,
+    )
+    .map_err(|problem| printable(&problem))
 }
 
 fn several(folders: &[String], more: bool) -> String {

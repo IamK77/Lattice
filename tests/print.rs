@@ -507,7 +507,7 @@ fn a_skill_starts_by_its_name_only_if_it_may() {
 /// Whatever is different: the instructions, a file beside them, or the record.
 #[test]
 fn a_skill_that_is_not_what_was_agreed_to_does_not_reach_the_model() {
-    use lattice::skills::{self, Sought};
+    use lattice::skills::{self, Reach, Sought};
     type Change = fn(&Path);
     let changes: [(&str, Change); 5] = [
         ("SKILL.md", |home| {
@@ -545,7 +545,9 @@ fn a_skill_that_is_not_what_was_agreed_to_does_not_reach_the_model() {
         let home = skills::Place(place.home().join(".lattice"));
         std::fs::create_dir_all(home.skills()).unwrap();
         let from = source.display().to_string();
-        let found = skills::seek(&home.skills(), &from, None, None, &|| false);
+        let found = skills::seek(&home.skills(), &from, None, None, Reach::Anywhere, &|| {
+            false
+        });
         let Ok(Sought::One(found)) = found else {
             panic!("not found");
         };

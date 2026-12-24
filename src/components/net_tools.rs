@@ -20,6 +20,8 @@ use crate::kernel::host::{Component, Ctx};
 
 mod public_only;
 
+pub(crate) use public_only::{only_public, public_address};
+
 pub const NAME: &str = "net-tools";
 
 pub fn tool_decls(network: &[String]) -> Vec<Value> {

@@ -99,6 +99,18 @@ impl Resolve for Guard {
     }
 }
 
+/// Refuse a URL that itself names this machine or a private network.
+pub(crate) fn public_address(url: &Url) -> Result<(), Refused> {
+    Guard::default().start(url)
+}
+
+/// The same as for `Fetch`, for whoever looked the name up already.
+pub(crate) fn only_public(found: Vec<IpAddr>) -> Option<Vec<IpAddr>> {
+    let found = found.into_iter().map(|address| SocketAddr::new(address, 0));
+    let usable = usable(found.collect())?;
+    Some(usable.iter().map(SocketAddr::ip).collect())
+}
+
 /// Where to connect for a name with these addresses. None when it is not public.
 ///
 /// A device on the local network can have a public IPv6 address besides its
