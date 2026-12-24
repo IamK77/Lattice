@@ -13,8 +13,8 @@ use futures_util::StreamExt;
 use serde_json::{json, Map, Value};
 
 use crate::components::model_common::{
-    error_info, off_as_effort, place, stream_notice, thinking_for_call, thinking_from_config,
-    Effort, Fragment, Thinking,
+    error_info, off_as_effort, place, retry_notice, stream_notice, thinking_for_call,
+    thinking_from_config, Effort, Fragment, Thinking,
 };
 pub use crate::components::model_common::{verify_fingerprint, SseParser};
 
@@ -116,16 +116,7 @@ impl AnthropicModel {
                 .enable_all()
                 .build()
                 .expect("failed to build the adapter's async runtime"),
-            // A connect timeout, and nothing else: a model may legitimately
-            // take minutes to answer, so an overall timeout would cut off
-            // real work. The gap this closes is a connection that never
-            // establishes — without it the adapter waited forever, past its
-            // own watchman deadline, and the kernel eventually declared the
-            // whole adapter unresponsive over one unreachable endpoint.
-            client: reqwest::Client::builder()
-                .connect_timeout(std::time::Duration::from_secs(30))
-                .build()
-                .expect("the HTTP client builds with a connect timeout"),
+            client: super::model_http::client(),
         }
     }
 }
@@ -271,9 +262,10 @@ impl Component for AnthropicModel {
         let mut accepted = self.refused;
         let payload = self.runtime.block_on(async {
             let mut refused = accepted;
+            let tell = |words| ctx.notify(retry_notice(event, words));
             let response = loop {
                 let (body, beta) = refused.request(&body);
-                match send_with_retries(&client, &url, &api_key, &body, beta, &token).await {
+                match send_with_retries(&client, &url, &api_key, &body, beta, &token, &tell).await {
                     Ok(response) => {
                         refused = refused.settled(&body);
                         break response;
@@ -346,12 +338,13 @@ async fn send_with_retries(
     body: &Value,
     beta: Option<&str>,
     token: &tokio_util::sync::CancellationToken,
+    tell: &dyn Fn(String),
 ) -> Result<reqwest::Response, Value> {
     let mut request = super::model_compat::messages_auth(client.post(url), url, api_key).json(body);
     if let Some(beta) = beta {
         request = request.header("anthropic-beta", beta);
     }
-    super::model_http::send_chat(client, request, url, token).await
+    super::model_http::send_chat(client, request, url, token, tell).await
 }
 
 /// This wire's own default rungs, for a model with no profile.

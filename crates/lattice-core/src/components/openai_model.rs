@@ -19,8 +19,8 @@ use futures_util::StreamExt;
 use serde_json::{json, Map, Value};
 
 use crate::components::model_common::{
-    error_info, off_as_effort, place, stream_notice, thinking_for_call, thinking_from_config,
-    verify_fingerprint, Effort, Fragment, SseParser, Thinking,
+    error_info, off_as_effort, place, retry_notice, stream_notice, thinking_for_call,
+    thinking_from_config, verify_fingerprint, Effort, Fragment, SseParser, Thinking,
 };
 use crate::contracts::component::{ComponentManifest, PortDecl, RuntimeKind};
 use crate::contracts::core_events as ce;
@@ -116,16 +116,7 @@ impl OpenAiModel {
                 .enable_all()
                 .build()
                 .expect("failed to build the adapter's async runtime"),
-            // A connect timeout, and nothing else: a model may legitimately
-            // take minutes to answer, so an overall timeout would cut off
-            // real work. The gap this closes is a connection that never
-            // establishes — without it the adapter waited forever, past its
-            // own watchman deadline, and the kernel eventually declared the
-            // whole adapter unresponsive over one unreachable endpoint.
-            client: reqwest::Client::builder()
-                .connect_timeout(std::time::Duration::from_secs(30))
-                .build()
-                .expect("the HTTP client builds with a connect timeout"),
+            client: super::model_http::client(),
         }
     }
 }
@@ -263,11 +254,12 @@ impl Component for OpenAiModel {
         let mut shared = self.shared;
         let payload = self.runtime.block_on(async {
             let mut told = shared;
+            let tell = |words| ctx.notify(retry_notice(event, words));
             let response = loop {
                 if let Some(told) = told {
                     body["max_tokens"] = json!(told.limit(&body, most));
                 }
-                match send_with_retries(&client, &url, &api_key, &body, &token).await {
+                match send_with_retries(&client, &url, &api_key, &body, &token, &tell).await {
                     Ok(response) => break response,
                     Err(failure) => {
                         let next = output_limit::Shared::told_by(&failure, &body);
@@ -343,9 +335,10 @@ async fn send_with_retries(
     api_key: &str,
     body: &Value,
     token: &tokio_util::sync::CancellationToken,
+    tell: &dyn Fn(String),
 ) -> Result<reqwest::Response, Value> {
     let request = client.post(url).bearer_auth(api_key).json(body);
-    super::model_http::send_chat(client, request, url, token).await
+    super::model_http::send_chat(client, request, url, token, tell).await
 }
 
 /// This wire's own default rungs, for a model with no profile to declare its

@@ -600,8 +600,60 @@ fn events_are_the_ledger_s_own_and_the_answer_comes_in_pieces() {
     assert_eq!(printed, recorded, "from the task to the end, none left out");
 }
 
+/// A run that has to wait says what for, beside its output.
+#[test]
+fn a_service_that_does_not_answer_is_reported_while_it_waits() {
+    let place = Place::new();
+    let ask = |address: String| {
+        let mut command = place.command(json!([]), &["-p", "x"]);
+        command
+            .env_remove("LATTICE_SCRIPTED")
+            .env("LATTICE_ADAPTER", "openai")
+            .env("LATTICE_MODEL", "local")
+            .env("LATTICE_BASE_URL", address)
+            .env("LATTICE_API_KEY_ENV", "LOCAL_KEY")
+            .env("LOCAL_KEY", "synthetic-secret-value")
+            // Or a proxy of the machine answers for a server that is not there
+            .env("NO_PROXY", "127.0.0.1");
+        command
+    };
+    let address = serve_two_pieces_after(2);
+    let ran = Ran::of(ask(address.clone()).output().unwrap());
+    assert_eq!((ran.code, ran.stdout.trim()), (Some(0), "Hello"), "{ran:?}");
+    let service = address.strip_prefix("http://").unwrap();
+    let busy = format!("lattice: {service} answered 503 Service Unavailable. Trying again in");
+    assert_eq!(
+        ran.stderr.lines().collect::<Vec<_>>(),
+        [
+            format!("{busy} 200ms (retry 1 of 10)"),
+            format!("{busy} 400ms (retry 2 of 10)"),
+            format!("lattice: {service} answers now"),
+        ]
+    );
+
+    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let service = closed.local_addr().unwrap();
+    drop(closed);
+    let mut child = ask(format!("http://{service}"))
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut told = BufReader::new(child.stderr.take().unwrap()).lines();
+    let first = told.next().unwrap().unwrap();
+    let expected = format!("lattice: cannot reach {service}: Connection refused");
+    assert!(first.starts_with(&expected), "{first}");
+    unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGTERM) };
+    assert_eq!(child.wait().unwrap().code(), Some(143));
+}
+
 /// A Chat Completions endpoint with one answer. Returns its address.
 fn serve_two_pieces() -> String {
+    serve_two_pieces_after(0)
+}
+
+/// The same after so many requests that it has no time for.
+fn serve_two_pieces_after(mut busy: usize) -> String {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let address = format!("http://{}", listener.local_addr().unwrap());
     std::thread::spawn(move || {
@@ -617,6 +669,12 @@ fn serve_two_pieces() -> String {
                 line.clear();
             }
             reader.read_exact(&mut vec![0; length]).unwrap();
+            if busy > 0 {
+                busy -= 1;
+                let head = "HTTP/1.1 503 X\r\nconnection: close\r\ncontent-length: 0";
+                let _ = write!(connection, "{head}\r\n\r\n");
+                continue;
+            }
             let piece = |delta: Value, finish: Value| {
                 json!({"id": "1", "object": "chat.completion.chunk", "model": "local",
                     "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]})

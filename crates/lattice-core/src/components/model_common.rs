@@ -94,6 +94,12 @@ pub(crate) fn stream_notice(event: &crate::EventEnvelope, mut payload: Value) ->
     payload
 }
 
+/// Word that an adapter is trying again. It has no `purpose`, which would keep
+/// it from the person: the conversation waits for a summary too.
+pub(crate) fn retry_notice(event: &crate::EventEnvelope, words: String) -> Value {
+    json!({"call": event.id, "note": words})
+}
+
 /// Lattice's effort ruler: every rung any known provider offers, weakest
 /// first. Deliberately WIDE — wider than any single model — because a model
 /// declares which of these it actually has, and a request for one it lacks
