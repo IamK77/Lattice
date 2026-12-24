@@ -283,6 +283,13 @@ pub fn validate_target(spec: &Value) -> Result<(), String> {
 /// Adapters append their own path, which a query or a fragment would swallow.
 /// A login would be shown in the panel and recorded with the host name.
 pub fn validate_endpoint(address: &str) -> Result<(), String> {
+    // Parsing drops line breaks and encodes blanks, and would take what follows
+    // for a part of the address, such as a key that was copied with it. At the
+    // end, as from a variable, they do no harm.
+    let gap = |c: char| c.is_whitespace() || c.is_control();
+    if address.trim().contains(gap) {
+        return Err("the endpoint address cannot contain blanks or line breaks".into());
+    }
     let url = reqwest::Url::parse(address)
         .ok()
         .filter(|url| matches!(url.scheme(), "http" | "https") && url.host_str().is_some())

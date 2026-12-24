@@ -79,6 +79,14 @@ fn an_unusable_new_entry_is_refused_and_the_file_is_left_alone() {
         with("baseUrl", json!("")),
         with("baseUrl", json!("example.invalid/v1")),
         with("baseUrl", json!("file:///tmp/model")),
+        with(
+            "baseUrl",
+            json!("https://example.invalid/v1\nsynthetic-secret"),
+        ),
+        with(
+            "baseUrl",
+            json!("https://example.invalid/v1 synthetic-secret"),
+        ),
         with("baseUrl", json!("https://synthetic-secret@example.invalid")),
         with(
             "baseUrl",
