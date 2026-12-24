@@ -2,11 +2,17 @@
 use super::*;
 
 impl Terminal {
-    /// Send keys and wait until the page is painted with `text` on it.
+    /// Send keys and wait until the page is painted with `text` on it. Only a
+    /// page that is finished counts: what was there before can still stand
+    /// below the rows painted so far.
     fn send_and_see(&mut self, bytes: &[u8], text: &str) -> String {
         self.send(bytes);
         let deadline = Instant::now() + Duration::from_secs(30);
         loop {
+            self.take_more(text, deadline);
+            if !self.bytes.ends_with(b"\x1b[?25h") {
+                continue;
+            }
             let page = self.parser.screen().contents();
             let page: String = page
                 .lines()
@@ -15,9 +21,6 @@ impl Terminal {
             if page.contains(text) {
                 return page;
             }
-            assert!(Instant::now() < deadline, "missing {text:?}: {page}");
-            self.mark = self.bytes.len();
-            self.wait("\x1b[?25h");
         }
     }
 }
