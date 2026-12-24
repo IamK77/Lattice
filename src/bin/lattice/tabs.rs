@@ -1060,6 +1060,7 @@ mod tests {
         assert!(ui.domain.authorizations.next().is_none());
         assert_eq!(ui.draft.editor().expanded(), "parent draft");
         assert_eq!(ui.draft.references()[0]["file"], "parent.png");
+        ui.domain.authorizations.settle();
         on_key(
             &mut ui,
             Some(tabs.session()),

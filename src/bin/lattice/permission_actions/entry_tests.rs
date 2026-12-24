@@ -23,6 +23,9 @@ fn fixture() -> (Ui, Live) {
         script.push(json!({"status":"ok","toolCalls":[{"id":format!("run-{n}"),"tool":"Run","arguments":{"command":"printf permission-test"}}]}));
         script.push(json!({"status":"ok","text":"done"}));
     }
+    with_script(script)
+}
+fn with_script(script: Vec<Value>) -> (Ui, Live) {
     let cfg = PresetConfig {
         adapter: "scripted".into(),
         model: "scripted".into(),
@@ -80,6 +83,19 @@ fn press(ui: &mut Ui, live: &Live, key: KeyCode) {
         &Hit::default()
     ));
 }
+/// The person has seen the card, and goes this far up from the refusal.
+fn choose(ui: &mut Ui, live: &Live, up: usize) -> view::AuthorizationChoice {
+    ui.domain.authorizations.settle();
+    for _ in 0..up {
+        press(ui, live, KeyCode::Up);
+    }
+    ui.authorization_prompt().unwrap().unwrap().selected
+}
+fn type_text(ui: &mut Ui, live: &Live, text: &str) {
+    for letter in text.chars() {
+        press(ui, live, KeyCode::Char(letter));
+    }
+}
 fn command(ui: &mut Ui, live: &Live, text: &str) {
     run_slash(ui, text, Some(live.session()));
 }
@@ -114,7 +130,7 @@ fn permission_commands_and_modal_toggle_change_only_the_live_interface() {
         let question = until(&mut ui, &live, |e| e.event_type == op::AUTH_REQUESTED);
         let draft = ui.input().to_string();
         let cursor = ui.cursor();
-        press(&mut ui, &live, KeyCode::Char('i'));
+        press(&mut ui, &live, KeyCode::BackTab);
         until(&mut ui, &live, |e| {
             e.event_type == ip::STATE && e.payload["action"] == "set"
         });
@@ -123,12 +139,8 @@ fn permission_commands_and_modal_toggle_change_only_the_live_interface() {
         assert_eq!(ui.input(), draft);
         assert_eq!(ui.cursor(), cursor);
         assert!(live.session().flow_grants().unwrap().grants.is_empty());
-        press(&mut ui, &live, KeyCode::Up);
-        press(&mut ui, &live, KeyCode::Up);
-        assert_eq!(
-            ui.authorization_prompt().unwrap().unwrap().selected,
-            view::AuthorizationChoice::Once
-        );
+        let chosen = choose(&mut ui, &live, 2);
+        assert_eq!(chosen, view::AuthorizationChoice::Once);
         press(&mut ui, &live, KeyCode::Enter);
         let answer = until(&mut ui, &live, |e| {
             e.event_type == lattice::core_events::EXTERNAL_INPUT
@@ -264,11 +276,8 @@ fn authorization_panel_selection_saves_a_flow_grant_and_disappears() {
         assert!(shown.contains("  Allow for this conversation: "), "{shown}");
         assert!(!shown.contains("Trust permanently"));
         assert!(shown.contains("> Refuse request"));
-        press(&mut ui, &live, KeyCode::Up);
-        assert_eq!(
-            ui.authorization_prompt().unwrap().unwrap().selected,
-            view::AuthorizationChoice::Flow
-        );
+        let chosen = choose(&mut ui, &live, 1);
+        assert_eq!(chosen, view::AuthorizationChoice::Flow);
         press(&mut ui, &live, KeyCode::Enter);
         assert!(ui.authorization_prompt().unwrap().is_none());
         assert_eq!(ui.input(), "unsent draft");
@@ -332,8 +341,10 @@ fn grants_panel_lists_confirms_and_waits_for_authoritative_revocation() {
         press(&mut ui, &live, KeyCode::Esc);
         live.session().send_text("first command");
         until(&mut ui, &live, |e| e.event_type == op::AUTH_REQUESTED);
-        press(&mut ui, &live, KeyCode::Char('f'));
+        choose(&mut ui, &live, 1);
+        press(&mut ui, &live, KeyCode::Enter);
         finish(&mut ui, &live);
+        ui.domain.authorizations.settle();
         command(&mut ui, &live, "/grants");
         let id = ui.grants.display().selected.clone().unwrap();
         let mut term = Terminal::new(ratatui::backend::TestBackend::new(100, 35)).unwrap();
@@ -403,15 +414,13 @@ fn grants_panel_without_a_live_session_shows_an_error_not_an_empty_success() {
 }
 
 #[test]
-fn flow_key_and_grant_commands_manage_a_real_persistent_scope() {
+fn flow_choice_and_grant_commands_manage_a_real_persistent_scope() {
     test_support::isolated(|| {
         let (mut ui, live) = fixture();
         live.session().send_text("first command");
         let question = until(&mut ui, &live, |e| e.event_type == op::AUTH_REQUESTED);
-        press(&mut ui, &live, KeyCode::Char('p'));
-        assert_eq!(ui.pending_auth(), Some(question.id.as_str()));
-        assert!(ui.flash.as_deref().unwrap().contains("only for admission"));
-        press(&mut ui, &live, KeyCode::Char('f'));
+        choose(&mut ui, &live, 1);
+        press(&mut ui, &live, KeyCode::Enter);
         until(&mut ui, &live, |e| {
             e.event_type == op::STATE
                 && e.payload["grants"]
@@ -442,5 +451,139 @@ fn flow_key_and_grant_commands_manage_a_real_persistent_scope() {
         until(&mut ui, &live, |e| e.event_type == op::AUTH_REQUESTED);
         press(&mut ui, &live, KeyCode::Esc);
         finish(&mut ui, &live);
+    });
+}
+
+/// Whole words, as they are typed when a card opens in the middle of a sentence.
+#[test]
+fn a_sentence_typed_on_under_a_card_answers_nothing() {
+    test_support::isolated(|| {
+        let (mut ui, live) = fixture();
+        type_text(&mut ui, &live, "please ");
+        live.session().send_text("first command");
+        let question = until(&mut ui, &live, |e| e.event_type == op::AUTH_REQUESTED);
+        for (typed, message) in [
+            ("fix ", "please fix "),
+            ("if ", "please fix if "),
+            ("the rest", "please fix if the rest"),
+        ] {
+            type_text(&mut ui, &live, typed);
+            press(&mut ui, &live, KeyCode::Enter);
+            assert_eq!(ui.input(), message);
+            assert_eq!(ui.pending_auth(), Some(question.id.as_str()), "{typed}");
+        }
+        assert_eq!(live.session().permission_enabled().unwrap(), Some(false));
+        assert!(live.session().flow_grants().unwrap().grants.is_empty());
+        choose(&mut ui, &live, 2);
+        press(&mut ui, &live, KeyCode::Enter);
+        let answer = until(&mut ui, &live, |e| {
+            e.event_type == lattice::core_events::EXTERNAL_INPUT
+                && e.payload["request"] == question.id
+        });
+        assert_eq!(answer.payload["scope"], "once", "the first answer there is");
+        finish(&mut ui, &live);
+        assert_eq!(ui.input(), "please fix if the rest");
+        assert_eq!(live.session().permission_enabled().unwrap(), Some(false));
+        assert!(live.session().flow_grants().unwrap().grants.is_empty());
+        live.session().send_text("second command");
+        until(&mut ui, &live, |e| e.event_type == op::AUTH_REQUESTED);
+        press(&mut ui, &live, KeyCode::Esc);
+        finish(&mut ui, &live);
+    });
+}
+
+#[test]
+fn a_component_is_trusted_for_good_only_by_choosing_that() {
+    use lattice::components::trust_policy;
+    test_support::isolated(|| {
+        let install = |id: &str| {
+            json!({"status":"ok","toolCalls":[{"id":id,"tool":"InstallComponent","arguments":{
+                "instance":id, "tool_name":format!("Count{id}"), "tool_description":"x",
+                "tool_parameters":{"type":"object"},
+                "handler":"def handle(tool, arguments):\n    return 1", "reason":"test",
+            }}]})
+        };
+        let done = json!({"status":"ok","text":"done"});
+        let script = vec![install("one"), done.clone(), install("two"), done];
+        let (mut ui, live) = with_script(script);
+        let trusted = std::path::PathBuf::from(std::env::var_os("HOME").unwrap())
+            .join(".lattice")
+            .join("trust.json");
+        let asked = |e: &lattice::EventEnvelope| e.event_type == trust_policy::AUTH_REQUESTED;
+        live.session().send_text("install it");
+        let question = until(&mut ui, &live, asked);
+        type_text(&mut ui, &live, "stop");
+        press(&mut ui, &live, KeyCode::Enter);
+        assert_eq!(ui.pending_auth(), Some(question.id.as_str()));
+        press(&mut ui, &live, KeyCode::Esc);
+        finish(&mut ui, &live);
+        assert!(!trusted.exists());
+        assert_eq!(ui.input(), "stop");
+        live.session().send_text("install the other");
+        until(&mut ui, &live, asked);
+        let chosen = choose(&mut ui, &live, 1);
+        assert_eq!(chosen, view::AuthorizationChoice::Permanent);
+        press(&mut ui, &live, KeyCode::Enter);
+        until(&mut ui, &live, |e| e.event_type == trust_policy::DECISION);
+        let grants: Value = serde_json::from_slice(&std::fs::read(&trusted).unwrap()).unwrap();
+        assert_eq!(grants["grants"].as_array().unwrap().len(), 1, "{grants}");
+    });
+}
+
+#[test]
+fn enter_again_after_one_that_came_too_soon_refuses() {
+    test_support::isolated(|| {
+        let (mut ui, live) = fixture();
+        live.session().send_text("first command");
+        let question = until(&mut ui, &live, |e| e.event_type == op::AUTH_REQUESTED);
+        press(&mut ui, &live, KeyCode::Up);
+        press(&mut ui, &live, KeyCode::Enter);
+        assert_eq!(ui.pending_auth(), Some(question.id.as_str()));
+        choose(&mut ui, &live, 0);
+        press(&mut ui, &live, KeyCode::Enter);
+        let decided = until(&mut ui, &live, |e| e.event_type == op::DECISION);
+        assert_eq!(decided.payload["verdict"], "denied", "{}", decided.payload);
+        finish(&mut ui, &live);
+        assert!(live.session().flow_grants().unwrap().grants.is_empty());
+    });
+}
+
+#[test]
+fn shift_tab_in_a_form_under_a_card_leaves_the_permission_alone() {
+    test_support::isolated(|| {
+        let (mut ui, live) = fixture();
+        command(&mut ui, &live, "/model");
+        ui.controls.open_form();
+        live.session().send_text("first command");
+        until(&mut ui, &live, |e| e.event_type == op::AUTH_REQUESTED);
+        for _ in 0..2 {
+            press(&mut ui, &live, KeyCode::BackTab);
+            ui.domain.authorizations.settle();
+        }
+        assert_eq!(ui.controls.form().unwrap().at, model_controls::KEY - 1);
+        press(&mut ui, &live, KeyCode::Esc);
+        finish(&mut ui, &live);
+        assert_eq!(live.session().permission_enabled().unwrap(), Some(false));
+        assert!(ui.controls.form().is_some());
+    });
+}
+
+/// The person writes that it should stop instead of answering.
+#[test]
+fn a_choice_made_before_the_typing_is_not_confirmed_by_the_next_enter() {
+    test_support::isolated(|| {
+        let (mut ui, live) = fixture();
+        live.session().send_text("first command");
+        until(&mut ui, &live, |e| e.event_type == op::AUTH_REQUESTED);
+        choose(&mut ui, &live, 1);
+        type_text(&mut ui, &live, "no, stop");
+        choose(&mut ui, &live, 0);
+        press(&mut ui, &live, KeyCode::Enter);
+        let decided = until(&mut ui, &live, |e| e.event_type == op::DECISION);
+        assert_eq!(decided.payload["verdict"], "denied", "{}", decided.payload);
+        press(&mut ui, &live, KeyCode::Enter);
+        finish(&mut ui, &live);
+        assert_eq!(ui.input(), "no, stop", "not sent by the second Enter");
+        assert!(live.session().flow_grants().unwrap().grants.is_empty());
     });
 }

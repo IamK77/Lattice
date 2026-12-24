@@ -779,6 +779,7 @@ fn warm_state_matches_full_replay_and_never_saves_live_mutations() {
         reference.authorization_prompt().unwrap().unwrap().asks,
         "warm recovery resolves the same pending request details as full replay"
     );
+    warm.domain.authorizations.settle();
     for key in [
         crate::terminal_host::KeyCode::Up,
         crate::terminal_host::KeyCode::Enter,

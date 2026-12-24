@@ -233,3 +233,31 @@ fn activation_supplies_exact_state_for_deletion_without_another_inspection() {
     assert_eq!(ui.outgoing[0].2["fileVersion"], activated["fileVersion"]);
     assert!(ui.outgoing[0].2.get("definition").is_none());
 }
+
+/// The card that asks whether to save it is over the form, which waits.
+#[test]
+fn nothing_takes_what_is_typed_under_a_card_while_an_expert_is_being_saved() {
+    use crate::terminal_host::{absorb_paste, on_key, panels, Hit, Ui};
+    let mut host = Ui::replayed(&[]);
+    host.panel.show(panels::AT_EXPERTS);
+    host.experts.form = Some(Form::new(&definition(), None));
+    let card = vec![("question".to_string(), "call".to_string())];
+    host.domain.authorizations.restore(card);
+    let mut typed = |waits: bool| {
+        host.experts.pending = waits.then(|| ("request".into(), "save".into()));
+        let mut told = Vec::new();
+        on_key(&mut host, None, KeyCode::Char('x').into(), &Hit::default());
+        told.push(host.flash.take().unwrap());
+        absorb_paste(&mut host, "y");
+        told.push(host.flash.take().unwrap());
+        assert!(host.draft.editor().is_empty());
+        let form = host.experts.form.as_ref().unwrap();
+        (told, form.values[1].clone())
+    };
+    let (told, id) = typed(true);
+    assert!(told.iter().all(|line| line.starts_with("Nothing takes")));
+    assert_eq!(id, "reviewer");
+    let (told, id) = typed(false);
+    assert!(told.iter().all(|line| line.contains("into the form")));
+    assert_eq!(id, "reviewerxy");
+}

@@ -23,6 +23,7 @@ release. Published artifacts and their publication dates are recorded in
 - `InstallSkill`, which the model calls, no longer installs from an address that is all you got to see. It gives the model the `lattice skill add` command for you to run. The expert `worker` can no longer install skills. An assembly of your own keeps the tool as it was.
 - The model can load a skill at once. `LoadSkill` was among the tools that it has to look up first, although the system prompt tells it to call it, so the first use in each conversation cost one more request.
 - A skill that the model loads again is not repeated while its instructions are unchanged and still in the conversation as the model sees it. When a compaction has taken them away, or the skill has changed, they come in full.
+- A permission request is answered with the arrow keys and Enter, or refused with Esc. The keys `f`, `p` and `i`, which no screen named, are gone. What you type while a request is open, or the text you paste, goes into your message instead of being dropped, or on into the form that was open; over a list it does nothing. A line above the request says which. Shift+Tab turns the permission of the interface on and off as before, but over a form it goes to the field before. The arrow keys and Enter count one second after the request has come on the screen and after the last thing that was typed; typing sets the choice back to the refusal. For a second after a request has gone, Enter does not send your message or submit a form.
 
 ### Changed in the Rust API
 

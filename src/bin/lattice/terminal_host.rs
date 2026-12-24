@@ -1060,7 +1060,7 @@ fn attachments(ui: &mut Ui) -> attachment_actions::Attachments<'_> {
 
 /// Live and headless paste share modal routing before any attachment action.
 fn absorb_paste(ui: &mut Ui, text: &str) {
-    if ui.pending_auth().is_some() {
+    if ui.pending_auth().is_some() && !permission_actions::goes_on(ui) {
         return;
     }
     if ui.panel.active() == Some(panels::AT_EXPERTS) {
@@ -1228,6 +1228,7 @@ fn tui_loop(
     let mut cost = RenderCost::default();
     let mut settled_at = ui.domain.turns.done_at();
     let mut shown_second = activity::clock_second(&ui);
+    let mut shown_card = None;
     let mut tabs = tabs::Tabs::interactive(session, tab_config, &main_ledger, &mut ui, true);
     let way = notify::Way::of(|name| std::env::var(name).ok());
     let mut watch = notify::Watch::new(way, std::time::Instant::now());
@@ -1296,6 +1297,7 @@ fn tui_loop(
                     &mut startup,
                     &mut cost,
                 )?;
+                ui.domain.authorizations.drawn(&mut shown_card);
             } else {
                 cost.skipped += 1;
             }
@@ -1308,7 +1310,15 @@ fn tui_loop(
                 session.note_render_cost(cost.take(ui.entry_count()));
             }
 
-            let Some(event) = input.next(Duration::from_millis(50))? else {
+            // Asked before the wait, which would find no rest while the mouse
+            // moves. The answer may come late, with keys pressed since.
+            let asked = std::time::Instant::now();
+            let mut event = input.next(Duration::ZERO)?;
+            if event.is_none() {
+                ui.domain.authorizations.quiet(asked);
+                event = input.next(Duration::from_millis(50))?;
+            }
+            let Some(event) = event else {
                 continue;
             };
             // Anything the person did can change what is on screen. Rather than
@@ -1626,15 +1636,23 @@ fn on_key(
     ui.flash = None;
     ui.draft.settle_hints();
     if ui.pending_auth().is_some() {
-        // Authorization owns the keyboard, including modified edit/submit keys.
+        // Authorization owns the keyboard, but for what is being typed.
         // Details scroll inside the transient panel, not in the transcript.
         ui.domain.commands.forget_closed_list();
+        if permission_actions::typed(ui, session, key, hit) {
+            return false;
+        }
         if permission_actions::is_shortcut(key) {
             ack(ui, permission_actions::toggle_permission(session));
             return false;
         }
         if key.modifiers.is_empty() {
             match key.code {
+                KeyCode::Up | KeyCode::Down | KeyCode::Enter
+                    if !ui.domain.authorizations.is_settled() =>
+                {
+                    permission_actions::too_soon(ui);
+                }
                 KeyCode::Up | KeyCode::Down => {
                     let delta = if key.code == KeyCode::Up { -1 } else { 1 };
                     if let Err(error) = ui.domain.authorizations.move_selection(delta) {
@@ -1647,9 +1665,6 @@ fn on_key(
                     }
                     permission_actions::answer_selected(ui, session);
                 }
-                KeyCode::Char('f') => permission_actions::scoped_answer(ui, session, false),
-                KeyCode::Char('p') => permission_actions::scoped_answer(ui, session, true),
-                KeyCode::Char('i') => ack(ui, permission_actions::toggle_permission(session)),
                 KeyCode::PageUp | KeyCode::PageDown => match ui.authorization_prompt() {
                     Ok(Some(prompt)) => {
                         let (width, height) = hit.authorization_size;
@@ -1669,7 +1684,7 @@ fn on_key(
         }
         return false;
     }
-    if running_commands::key(ui, session, key) {
+    if permission_actions::too_late(ui, key) || running_commands::key(ui, session, key) {
         return false;
     }
     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
