@@ -22,7 +22,8 @@ struct Options {
     /// A successful result from one of these ends the turn.
     #[serde(default)]
     tools: Vec<String>,
-    /// After this many rounds of tool calls, offer only the finish tools.
+    /// After this many rounds of tool calls, only the finish tools may be
+    /// called.
     max_tool_rounds: Option<NonZeroUsize>,
     /// A plain answer does not end the turn: remind the model once.
     require: Option<Require>,
@@ -138,16 +139,23 @@ impl Finish {
         Ok(())
     }
 
-    /// The tools to offer on the next request of this turn.
-    pub fn offer(&self, mut tools: Vec<Value>) -> Vec<Value> {
-        if self
-            .options
-            .max_tool_rounds
-            .is_some_and(|limit| self.rounds >= limit.get())
-        {
-            tools.retain(|tool| self.ends_turn(tool["name"].as_str()));
+    /// Put the tools into the next request of this turn.
+    ///
+    /// With no finish tool, all of them stay after the limit, and `toolChoice`
+    /// says that none may be called: a service that sees other tools than
+    /// before reads nothing from its prompt cache, and Claude refuses its
+    /// earlier thinking. Finish tools are offered alone, because `tool_choice`
+    /// in the Messages format cannot allow some tools and rule out the others.
+    pub fn offer(&self, mut tools: Vec<Value>, request: &mut Value) {
+        let limit = self.options.max_tool_rounds;
+        if limit.is_some_and(|limit| self.rounds >= limit.get()) {
+            if self.options.tools.is_empty() {
+                request["toolChoice"] = json!("none");
+            } else {
+                tools.retain(|tool| self.ends_turn(tool["name"].as_str()));
+            }
         }
-        tools
+        request["tools"] = json!(tools);
     }
 
     pub fn round_started(&mut self, answer: &str) {

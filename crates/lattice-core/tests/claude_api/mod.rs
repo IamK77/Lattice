@@ -58,6 +58,8 @@ pub enum Endpoint {
     /// A service that takes a cache marker on the system prompt and refuses
     /// one in the conversation, with this status.
     RefusesMarkers(u16),
+    /// A gateway that fails with a 500 of its own at a tool choice.
+    FailsAtChoice,
     /// Refuses this system prompt and takes any other.
     RefusesPrompt(&'static str),
     /// Answers every request with this 400.
@@ -315,7 +317,8 @@ struct Cache(HashSet<String>);
 impl Cache {
     fn serve(&mut self, body: &Value) -> Cached {
         // Tools and system prompt are the first place. A change of the
-        // thinking setting or the effort keeps them and nothing after them.
+        // thinking setting, the effort or the tool choice keeps them and
+        // nothing after them.
         let system = &body["system"][0];
         let mut places = vec![(
             json!([body["model"], body["tools"], unmarked(system)]),
@@ -323,7 +326,7 @@ impl Cache {
         )];
         // These models think adaptively when a request does not say.
         let thinking = body["thinking"]["type"].as_str().unwrap_or("adaptive");
-        let setting = json!([thinking, body["output_config"]]);
+        let setting = json!([thinking, body["output_config"], body["tool_choice"]]);
         places.extend(blocks(body).into_iter().map(|(_, role, block)| {
             let content = json!([setting, role, unmarked(&block)]);
             (content, is_marked(&block))
@@ -414,6 +417,9 @@ fn judge(endpoint: Endpoint, request: &mut Seen) -> Result<(), (u16, String)> {
         if request.body["system"][0]["text"] == prompt {
             return refuse("prompt is too long".into());
         }
+    }
+    if endpoint == Endpoint::FailsAtChoice && !request.body["tool_choice"].is_null() {
+        return Err((500, "internal error".into()));
     }
     if endpoint == Endpoint::NeedsThinking {
         return match tool_turn_without_thinking(&request.body) {
