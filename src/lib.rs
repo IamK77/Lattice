@@ -25,6 +25,7 @@ pub mod edit_diff;
 pub mod editor;
 pub mod experts;
 mod fetch;
+mod file_lock;
 pub mod input_latency;
 pub mod mathtext;
 pub mod mcp;

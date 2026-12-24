@@ -80,8 +80,7 @@ pub fn set_in(path: &std::path::Path, key: &str, value: Value) -> Result<PathBuf
         .write(true)
         .open(path.with_extension("json.lock"))
         .map_err(|e| e.to_string())?;
-    lock.try_lock()
-        .map_err(|_| "preferences are being edited; try again".to_string())?;
+    crate::file_lock::lock(&lock, "preferences are being edited; try again")?;
     let original = match std::fs::read(path) {
         Ok(bytes) => Some(bytes),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,

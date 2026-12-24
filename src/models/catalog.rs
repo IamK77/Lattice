@@ -1,5 +1,6 @@
 //! Optimistic, non-destructive catalog editing shared by frontend writers.
 //! The lock coordinates participating writers, not arbitrary external editors.
+use crate::file_lock;
 use crate::kernel::log::REDACTED;
 use serde_json::{json, Value};
 use std::io::Write;
@@ -130,8 +131,7 @@ impl Snapshot {
         let lock = options
             .open(self.path.with_extension("json.lock"))
             .map_err(|e| format!("cannot open catalog lock: {e}"))?;
-        lock.try_lock()
-            .map_err(|_| "catalog is being edited; reload and try again".to_string())?;
+        file_lock::lock(&lock, "catalog is being edited; reload and try again")?;
         if bytes(&self.path)? != self.original {
             return Err("catalog changed during setup; reload before saving".into());
         }
