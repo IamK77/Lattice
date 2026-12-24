@@ -267,24 +267,7 @@ fn split_frontmatter(text: &str) -> Option<(&str, &str)> {
 /// one, per the specification.
 /// Returns (frontmatter, body) or the reason the skill is unusable.
 fn read_skill_text(text: &str, dir_name: &str) -> Result<(Value, String), Unusable> {
-    let (yaml, body) = split_frontmatter(text)
-        .ok_or_else(|| Unusable::because("SKILL.md has no YAML frontmatter"))?;
-    let mut front: Value = serde_saphyr::from_str_with_options(
-        yaml,
-        serde_saphyr::options! {
-            with_snippet: false,
-            strict_booleans: true,
-            duplicate_keys: serde_saphyr::DuplicateKeyPolicy::Error,
-            merge_keys: serde_saphyr::MergeKeyPolicy::AsOrdinary,
-            reject_unsupported_tags: true,
-            non_finite_float_policy: serde_saphyr::NonFiniteFloatPolicy::Reject,
-            budget: serde_saphyr::budget! { max_documents: 1 },
-        },
-    )
-    .map_err(|e| Unusable::in_detail("frontmatter is not valid YAML", e))?;
-    if !front.is_object() {
-        return Err(Unusable::because("frontmatter is not a YAML mapping"));
-    }
+    let (mut front, body) = parsed(text)?;
     if front.get("name").is_none() {
         front["name"] = json!(dir_name);
     }
@@ -304,7 +287,42 @@ fn read_skill_text(text: &str, dir_name: &str) -> Result<(Value, String), Unusab
             format!("{} in {dir_name:?}", front["name"]),
         ));
     }
+    Ok((front, body))
+}
+
+/// The frontmatter as it stands, whether or not it keeps to the rules, and the
+/// body.
+fn parsed(text: &str) -> Result<(Value, String), Unusable> {
+    let (yaml, body) = split_frontmatter(text)
+        .ok_or_else(|| Unusable::because("SKILL.md has no YAML frontmatter"))?;
+    let front: Value = serde_saphyr::from_str_with_options(
+        yaml,
+        serde_saphyr::options! {
+            with_snippet: false,
+            strict_booleans: true,
+            duplicate_keys: serde_saphyr::DuplicateKeyPolicy::Error,
+            merge_keys: serde_saphyr::MergeKeyPolicy::AsOrdinary,
+            reject_unsupported_tags: true,
+            non_finite_float_policy: serde_saphyr::NonFiniteFloatPolicy::Reject,
+            budget: serde_saphyr::budget! { max_documents: 1 },
+        },
+    )
+    .map_err(|e| Unusable::in_detail("frontmatter is not valid YAML", e))?;
+    if !front.is_object() {
+        return Err(Unusable::because("frontmatter is not a YAML mapping"));
+    }
     Ok((front, body.to_string()))
+}
+
+/// The name of a skill that is not in a library yet, which is its own if it has
+/// one and that of its folder otherwise, and its frontmatter.
+pub(crate) fn identify(text: &str, folder: &str) -> Result<(String, Value), String> {
+    let own = parsed(text)
+        .ok()
+        .and_then(|(front, _)| front["name"].as_str().map(str::to_string));
+    let name = own.unwrap_or_else(|| folder.to_string());
+    let (front, _) = read_skill_text(text, &name).map_err(|why| why.in_full())?;
+    Ok((name, front))
 }
 
 fn read_skill_dir(library: &str, dir: &Path) -> Result<(Value, String), Unusable> {

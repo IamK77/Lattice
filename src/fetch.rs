@@ -77,6 +77,16 @@ impl Fetched {
         self.room.path().join("content")
     }
 
+    /// Take what has this name in the library out of the way. It goes when this
+    /// is dropped.
+    pub fn set_aside(&self, name: &str) -> std::io::Result<()> {
+        let old = self.room.path().join("old");
+        match std::fs::rename(self.library.join(name), old) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            moved => moved,
+        }
+    }
+
     /// Put it into the library under this name, whole or not at all.
     pub fn place(self, name: &str) -> Result<(), NotPlaced> {
         if !is_folder_name(name) {

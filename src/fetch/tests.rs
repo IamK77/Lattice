@@ -696,7 +696,7 @@ case " $* " in *' clone '*|*' init '*) mkdir "$last";; esac"#,
     let path = std::env::var("PATH").unwrap();
     let programs = path.split(':').find(|entry| entry.ends_with("/programs"));
     let log = Path::new(programs.unwrap()).join("git.log");
-    let mut asked = |reference: &str| {
+    let asked = |reference: &str| {
         let _ = std::fs::remove_file(&log);
         let obtained = obtain(reference).ok().expect("obtained");
         assert_eq!(obtained.commit.as_deref(), Some(COMMIT));

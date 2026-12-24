@@ -44,6 +44,7 @@ pub mod recovery;
 pub const VERSION: &str = env!("LATTICE_VERSION");
 pub mod richtext;
 pub mod session;
+pub mod skills;
 pub mod subagent_host;
 pub mod view;
 pub mod workshop;
