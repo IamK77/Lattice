@@ -529,7 +529,9 @@ fn files(found: &Candidate, width: usize) -> String {
         }
     }
     if let Some(what) = &found.left_out {
-        text += &format!("\nNot complete: {}\n", printable(what));
+        // With names out of the source
+        text += "\nNot complete:\n";
+        text += &barred(&printable(what), width);
     }
     if !found.unsupported.is_empty() {
         text += "\nLattice does not support these parts of it:\n";

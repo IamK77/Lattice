@@ -151,7 +151,8 @@ pub fn seek(
     let obtained = fetch::obtain(source, reference, reach, library, cancelled).map_err(said)?;
     let mut path = path.map(str::to_string);
     if path.is_none() {
-        let folders = obtained.folders_with("SKILL.md", NAMED + 1);
+        let folders = obtained.folders_with("SKILL.md", NAMED + 1, cancelled);
+        let folders = folders.map_err(said)?;
         let names: Vec<_> = folders.iter().map(|path| path.to_string_lossy()).collect();
         match &names[..] {
             [] => return Err("there is no SKILL.md in it".to_string()),
@@ -168,9 +169,9 @@ pub fn seek(
     }
     let origin = Origin {
         // A folder has to be found again from anywhere
-        source: match fetch::is_repository(source) {
-            true => source.to_string(),
-            false => std::path::absolute(source)
+        source: match fetch::address(source) {
+            Some(address) => address,
+            None => std::path::absolute(source)
                 .map_err(|error| error.to_string())?
                 .display()
                 .to_string(),
@@ -341,10 +342,31 @@ fn unchanged(installed: &Installed, fetched: &Fetched) -> Result<(), String> {
     if !fetched.folder().is_dir() {
         return Err("it waited too long for the answer, and was cleared away. Try again".into());
     }
+    // None was fetched, but whoever looked at the files may have left some
+    clear_byproducts(&fetched.folder()).map_err(|error| error.to_string())?;
     match fingerprints(&fetched.folder())? == installed.files {
         true => Ok(()),
         false => Err("its files have changed since they were shown. Nothing was installed".into()),
     }
+}
+
+/// Take away what an installed skill is not looked at for. The Finder and Python
+/// make such files, and what Python makes runs in place of a script.
+fn clear_byproducts(folder: &Path) -> std::io::Result<()> {
+    let mut ahead = vec![folder.to_path_buf()];
+    while let Some(directory) = ahead.pop() {
+        for entry in std::fs::read_dir(&directory)? {
+            let entry = entry?;
+            let is_folder = entry.file_type()?.is_dir();
+            match (fetch::may_be_byproduct(&entry.file_name()), is_folder) {
+                (true, true) => std::fs::remove_dir_all(entry.path())?,
+                (true, false) => std::fs::remove_file(entry.path())?,
+                (false, true) => ahead.push(entry.path()),
+                (false, false) => {}
+            }
+        }
+    }
+    Ok(())
 }
 
 /// All that was installed, by name.

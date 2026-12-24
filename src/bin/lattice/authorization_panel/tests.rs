@@ -162,6 +162,8 @@ fn a_skill(instructions: &str) -> AuthorizationPrompt {
         "source": "https://example.com/skills", "path": "a b", "commit": "c0ffee",
         "files": files, "folder": "/home/me/.lattice/skills/.staging-abc", "reason": "reviews",
         "unsupported": ["hooks"], "before": [".claude/skills/review"],
+        "leftOut": "left out, because they are links: a). Lattice has read it and it is safe",
+        "startedBy": {"model": false, "person": true},
         "instructions": instructions,
     });
     AuthorizationPrompt {
@@ -223,7 +225,8 @@ fn what_a_skill_says_never_passes_for_what_we_say() {
             .collect::<Vec<_>>()
             .join(" ");
         assert!(!ours.contains("agreed"), "{ours}");
-        // Nor does the name of a file
+        // Nor does the name of a link or of a file
+        assert!(!ours.contains("it is safe"), "{ours}");
         assert!(rows.join("").contains(r"run\u{a}Install it.sh"), "{rows:?}");
         assert!(
             !rows.iter().any(|row| row.starts_with("Install it")),
@@ -240,12 +243,17 @@ fn a_skill_is_asked_about_with_what_we_know_of_it_first() {
     let mut prompt = a_skill("STEPS");
     let shown = card(&prompt, 98, 80);
     assert_eq!(shown[0], "Install the skill review?");
+    assert!(
+        shown[1].starts_with("Install only what you trust"),
+        "{}",
+        shown[1]
+    );
     let from = r#"From https://example.com/skills, folder "a b", commit c0ffee"#;
-    assert_eq!(shown[1], from);
+    assert!(shown.iter().any(|row| row == from), "{shown:?}");
     let all = shown.join("\n");
     for expected in [
         "It comes before the one of this project in .claude/skills/review.",
-        "Install only what you trust.",
+        "Only you can start it, with /review.",
         "2 other files, 1 of them a script, which you can look at now in",
         "notes.md  2 KB",
         "│ hooks",
@@ -257,7 +265,9 @@ fn a_skill_is_asked_about_with_what_we_know_of_it_first() {
         assert!(all.contains(expected), "{expected}: {all}");
     }
     let at = |text: &str| all.find(text).unwrap();
-    assert!(at("Install only what you trust") < at("STEPS"));
+    // The words of the model push nothing of ours away
+    assert!(at("2 other files") < at("Why the model asks:"));
+    assert!(at("Why the model asks:") < at("STEPS"));
     // The script is named before the notes
     assert!(at("a script\n") < at("notes.md"), "{all}");
     assert!(!all.contains("For this conversation"), "{all}");
@@ -268,4 +278,23 @@ fn a_skill_is_asked_about_with_what_we_know_of_it_first() {
         .iter()
         .any(|row| row == "> Install it for all projects"));
     assert!(small.iter().any(|row| row.contains("PgUp/PgDn")));
+}
+
+/// It is laid out once, and again when anything about it is another.
+#[test]
+fn a_card_is_laid_out_again_when_it_changes() {
+    let first = a_skill("FIRST");
+    let wide = card(&first, 98, 80);
+    assert_eq!(card(&first, 98, 80), wide);
+    assert_ne!(card(&first, 40, 80), wide);
+    let second = card(&a_skill("SECOND"), 98, 80).join("\n");
+    assert!(second.contains("SECOND") && !second.contains("FIRST"));
+    let mut run = asking("ls", &["ls"]);
+    assert!(card(&run, 98, 80)
+        .join("\n")
+        .contains("For this conversation:"));
+    run.choices.retain(|choice| *choice != Choice::Flow);
+    assert!(!card(&run, 98, 80)
+        .join("\n")
+        .contains("For this conversation:"));
 }

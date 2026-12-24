@@ -28,6 +28,10 @@ pub const CONFIRMATION: &str = "skill-install";
 /// So many can wait for an answer. Each of them holds a folder.
 const OPEN: usize = 5;
 
+/// Of each thing that the model says, in characters. The card has room for more
+/// than this only if one pages through it.
+const LONGEST: usize = 500;
+
 /// The installer with what it needs to ask.
 pub fn asking_manifest() -> ComponentManifest {
     let mut manifest = installer_manifest();
@@ -87,6 +91,12 @@ fn declarations() -> [EventTypeDecl; 2] {
             "files": {"type": "array", "items": file},
             "folder": {"type": "string", "description": "where the files are until the answer"},
             "leftOut": {"type": "string", "description": "what of the source did not come along"},
+            "startedBy": {
+                "type": "object",
+                "description": "who may start it",
+                "required": ["model", "person"],
+                "properties": {"model": {"type": "boolean"}, "person": {"type": "boolean"}},
+            },
             "unsupported": {"type": "array", "items": {"type": "string"}},
             "before": {
                 "type": "array",
@@ -118,11 +128,21 @@ struct Open {
 
 #[derive(Default)]
 pub(super) struct Asking {
+    /// The folder that the tools for files keep to, if they do. A source on this
+    /// machine has to be in it as well.
+    root: Option<String>,
     /// By the call that is held back
     open: HashMap<String, Open>,
 }
 
 impl Asking {
+    pub fn within(root: Option<String>) -> Self {
+        Self {
+            root,
+            ..Self::default()
+        }
+    }
+
     /// Questions from before are not answered any more: what they were about
     /// went with the program that asked.
     pub fn restore(&self, ctx: &mut Ctx) -> std::io::Result<()> {
@@ -183,12 +203,31 @@ impl Asking {
         let text = |name: &str| match &arguments[name] {
             Value::Null => Ok(None),
             Value::String(text) if text.trim().is_empty() => Ok(None),
+            Value::String(text) if text.chars().count() > LONGEST => Err(bad(&format!(
+                "`{name}` has more than {LONGEST} characters. The user has to read it"
+            ))),
             Value::String(text) => Ok(Some(text.as_str())),
             _ => Err(bad(&format!("`{name}` has to be text"))),
         };
         let source = text("source")?.ok_or_else(|| bad("InstallSkill requires a `source`"))?;
         text("reason")?.ok_or_else(|| bad("InstallSkill requires a `reason`, for the user"))?;
         let (path, reference) = (text("path")?, text("ref")?);
+        if let Some(root) = self.root.as_deref().filter(|_| !source.contains("://")) {
+            let is_within = |root: std::path::PathBuf| {
+                let place = std::path::Path::new(source).canonicalize();
+                place.is_ok_and(|place| place.starts_with(root))
+            };
+            if !std::path::Path::new(root)
+                .canonicalize()
+                .is_ok_and(is_within)
+            {
+                let why = format!(
+                    "there is no such folder in {root}, which you are kept to. The user can \
+                     install one from elsewhere with `lattice skill add`"
+                );
+                return Err(bad(&why));
+            }
+        }
         if self.open.len() >= OPEN {
             let why = "the user has not answered about the skills before this one. Wait for that";
             return Err(error("skill.too_many", why, "request"));
@@ -249,8 +288,14 @@ impl Asking {
         if has_ended {
             return Ok(());
         }
+        // The answer can have waited here while another skill was fetched
+        let is_stopped = interruption::covers(ctx.log(), &request).map_err(|e| e.to_string())?;
+        if is_stopped || ctx.cancelled() {
+            not_run(&request, Some(answer), ctx);
+            return Ok(());
+        }
         let causes = [held, question.id.as_str(), answer.id.as_str()];
-        if answer.payload["approve"] != true || ctx.cancelled() {
+        if answer.payload["approve"] != true {
             decide(&causes, held, "refused", "The user did not agree", ctx);
             let why = "The user refused this skill. Do not ask for it again, and do not install \
                        it in another way.";
@@ -260,6 +305,7 @@ impl Asking {
         }
         decide(&causes, held, "granted", "The user agreed", ctx);
         let (name, origin) = (candidate.name.clone(), candidate.origin.clone());
+        let is_for_model = candidate.starts.model;
         if let Err(why) = skills::install(&Place::of_person(), candidate) {
             let payload = error("skill.install_failed", &why, "environment");
             finish(&request, Some(answer), payload, ctx);
@@ -280,10 +326,14 @@ impl Asking {
             "source": "skill-installer", "summary": "skill installed", "body": {"name": name},
         });
         ctx.emit("changed", EventDraft::new(ce::WAKE, &[held], changed));
-        let result = json!({"status": "ok", "result": {
-            "installed": name,
-            "note": "The user agreed to it. LoadSkill can load it now, in all projects.",
-        }});
+        let note = match is_for_model {
+            true => "The user agreed to it. LoadSkill can load it now, in all projects.".into(),
+            false => format!(
+                "The user agreed to it. It says that you may not start it: the user does that, \
+                 with /{name}."
+            ),
+        };
+        let result = json!({"status": "ok", "result": {"installed": name, "note": note}});
         finish(&request, Some(answer), result, ctx);
         Ok(())
     }
@@ -326,6 +376,7 @@ fn question(call: &EventEnvelope, candidate: &Candidate) -> Value {
         "unsupported": candidate.unsupported,
         "before": super::in_project(&candidate.name),
         "reason": call.payload["arguments"]["reason"],
+        "startedBy": {"model": candidate.starts.model, "person": candidate.starts.person},
     });
     with(&mut question, "path", &origin.path);
     with(&mut question, "ref", &origin.reference);

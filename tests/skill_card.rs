@@ -111,7 +111,11 @@ impl Talk {
 }
 
 fn open(base: &Path, script: Value) -> Kernel {
-    let (registry, mut factories, assembly) = preset::with_cards(&scripted(script)).unwrap();
+    open_with(base, &scripted(script))
+}
+
+fn open_with(base: &Path, cfg: &PresetConfig) -> Kernel {
+    let (registry, mut factories, assembly) = preset::with_cards(cfg).unwrap();
     let options = KernelOptions {
         stream: Some("skills".into()),
         log_file: Some(base.join("ledger.jsonl")),
@@ -550,4 +554,235 @@ fn others_keep_the_installer_that_they_had() {
     let (config, is_wired, manifest) = installer(&cfg, true);
     assert_eq!((config, is_wired), (json!({"byCommand": true}), false));
     assert_eq!(manifest["tools"][0]["effects"]["admits"], "skills");
+}
+
+/// From now on, git takes long. No name is looked up, because of the proxy.
+fn a_slow_git(base: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let git = base.join("programs/git");
+    write(base, "programs/git", "#!/bin/sh\nsleep 60\n");
+    std::fs::set_permissions(&git, PermissionsExt::from_mode(0o755)).unwrap();
+    let programs = git.parent().unwrap().display();
+    std::env::set_var("PATH", format!("{programs}:/usr/bin:/bin"));
+    std::env::set_var("https_proxy", "http://127.0.0.1:1");
+}
+
+/// Something is on the ledger, as the terminal would see it meanwhile.
+fn wait(reader: &lattice::LogReader, found: impl Fn(&EventEnvelope) -> bool) -> EventEnvelope {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        let events = reader.replay(1).unwrap();
+        if let Some(event) = events.into_iter().find(&found) {
+            return event;
+        }
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+/// The answer waits while another skill is fetched, and that is stopped.
+#[test]
+fn a_yes_that_still_waits_does_not_outlast_an_interruption() {
+    if own_home::ran_in_own_home() {
+        return;
+    }
+    let slow = install("b", json!({"source": "https://example.com/skills"}));
+    let quick = install("a", json!({"source": "../source"}));
+    let mut talk = Talk::new(json!([turn(&[quick, slow]), says("done")]));
+    a_slow_git(talk.base.path());
+    skill(&talk.source(), "review");
+    let (ui, reader) = (talk.kernel.injector("ui"), talk.kernel.log().reader());
+    let person = std::thread::spawn(move || {
+        let question = wait(&reader, |event| event.event_type == AUTH_REQUESTED);
+        let answer = json!({
+            "channel": ANSWER_CHANNEL, "interface": INTERFACE, "request": question.id,
+            "approve": true, "scope": "once",
+        });
+        ui.emit("answer", EventDraft::new(ce::EXTERNAL_INPUT, &[], answer));
+        wait(&reader, |event| {
+            event.source == "operations" && event.event_type == ce::EXTERNAL_INPUT
+        });
+        let stop = EventDraft::new(ce::INTERRUPTED, &[], json!({"by": "user"}));
+        ui.emit("interrupt", stop);
+    });
+    talk.say();
+    person.join().unwrap();
+    assert!(in_library().is_empty(), "{:?}", in_library());
+    assert!(talk.all(skill_library::SKILL_INSTALLED).is_empty());
+    assert!(talk.all(DECISION).is_empty());
+    talk.kernel.shutdown();
+}
+
+#[test]
+fn nothing_is_asked_after_an_interruption() {
+    if own_home::ran_in_own_home() {
+        return;
+    }
+    let slow = install("a", json!({"source": "https://example.com/skills"}));
+    let next = install("b", json!({"source": "../source"}));
+    let mut talk = Talk::new(json!([turn(&[slow, next]), says("done")]));
+    a_slow_git(talk.base.path());
+    skill(&talk.source(), "review");
+    let (ui, reader) = (talk.kernel.injector("ui"), talk.kernel.log().reader());
+    let person = std::thread::spawn(move || {
+        // Both are on their way to the installer
+        for call in ["a", "b"] {
+            wait(&reader, |event| {
+                let is_call = event.event_type == ce::TOOL_EXEC_STARTED;
+                is_call && event.source == "trust" && event.payload["call"] == call
+            });
+        }
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let stop = EventDraft::new(ce::INTERRUPTED, &[], json!({"by": "user"}));
+        ui.emit("interrupt", stop);
+    });
+    talk.say();
+    person.join().unwrap();
+    assert!(talk.all(AUTH_REQUESTED).is_empty());
+    assert!(in_library().is_empty(), "{:?}", in_library());
+    talk.kernel.shutdown();
+}
+
+/// The Finder and Python leave files where one looks. The rest is as it was.
+#[test]
+fn what_looking_at_it_leaves_is_not_installed() {
+    if own_home::ran_in_own_home() {
+        return;
+    }
+    let mut talk = Talk::new(one(&[]));
+    skill(&talk.source(), "review");
+    write(&talk.source(), "scripts/check.py", "print()\n");
+    talk.say();
+    let question = talk.question();
+    let folder = PathBuf::from(question.payload["folder"].as_str().unwrap());
+    write(&folder, ".DS_Store", "x");
+    write(&folder, "scripts/__PyCache__/check.cpython-312.pyc", "OBEY");
+    talk.answer(&question, true, "once");
+    assert_eq!(talk.outcome("a")["status"], "ok");
+    let installed = library().join("review");
+    assert!(installed.join("scripts/check.py").is_file());
+    assert!(!installed.join(".DS_Store").exists());
+    assert!(!installed.join("scripts/__PyCache__").exists());
+    talk.kernel.shutdown();
+}
+
+#[test]
+fn a_skill_that_only_the_person_starts_is_not_offered_to_the_model() {
+    if own_home::ran_in_own_home() {
+        return;
+    }
+    let mut talk = Talk::new(one(&[]));
+    let text = "---\nname: review\ndescription: x\ndisable-model-invocation: true\n---\nSTEPS\n";
+    write(&talk.source(), "SKILL.md", text);
+    talk.say();
+    let question = talk.question();
+    let started_by = json!({"model": false, "person": true});
+    assert_eq!(question.payload["startedBy"], started_by);
+    talk.answer(&question, true, "once");
+    let note = talk.outcome("a")["result"]["note"].to_string();
+    assert!(note.contains("you may not start it"), "{note}");
+    assert!(!note.contains("LoadSkill"), "{note}");
+    talk.kernel.shutdown();
+}
+
+/// Whoever has to answer reads all of it.
+#[test]
+fn the_model_cannot_fill_the_card_with_its_words() {
+    if own_home::ran_in_own_home() {
+        return;
+    }
+    let long = "x".repeat(501);
+    let call = |id: &str, arguments: Value| json!({"id": id, "tool": "InstallSkill", "arguments": arguments});
+    let mut talk = Talk::new(json!([
+        turn(&[
+            call("a", json!({"source": "../source", "reason": long})),
+            call(
+                "b",
+                json!({"source": format!("https://example.com/{long}"), "reason": "r"})
+            ),
+        ]),
+        says("done"),
+    ]));
+    skill(&talk.source(), "review");
+    talk.say();
+    for id in ["a", "b"] {
+        let outcome = talk.outcome(id).to_string();
+        assert!(outcome.contains("more than 500 characters"), "{outcome}");
+    }
+    assert!(talk.all(AUTH_REQUESTED).is_empty());
+    talk.kernel.shutdown();
+}
+
+/// A no is a no, whatever comes with it.
+#[test]
+fn a_no_for_the_whole_conversation_is_a_no() {
+    if own_home::ran_in_own_home() {
+        return;
+    }
+    let mut talk = Talk::new(one(&[]));
+    skill(&talk.source(), "review");
+    talk.say();
+    let question = talk.question();
+    talk.answer(&question, false, "flow");
+    assert_eq!(talk.outcome("a")["error"]["code"], "skill.refused");
+    assert!(in_library().is_empty());
+    talk.kernel.shutdown();
+}
+
+/// The tools for files keep to the workspace, so this one does not tell what
+/// else there is.
+#[test]
+fn a_model_that_is_kept_to_a_folder_finds_no_skills_outside() {
+    if own_home::ran_in_own_home() {
+        return;
+    }
+    let base = tempfile::tempdir().unwrap();
+    let inside = base.path().join("work");
+    skill(&inside.join("source"), "inside");
+    skill(&base.path().join("outside"), "outside");
+    std::os::unix::fs::symlink(base.path().join("outside"), inside.join("link")).unwrap();
+    std::env::set_current_dir(&inside).unwrap();
+    let calls: Vec<_> = [
+        ("a", "../outside"),
+        ("b", "link"),
+        ("c", ".."),
+        ("d", "source"),
+    ]
+    .iter()
+    .map(|(id, source)| install(id, json!({"source": source})))
+    .collect();
+    let mut cfg = scripted(json!([turn(&calls), says("done")]));
+    cfg.workspace = Some(inside.display().to_string());
+    let kernel = open_with(base.path(), &cfg);
+    let mut talk = Talk { base, kernel };
+    talk.say();
+    for id in ["a", "b", "c"] {
+        let outcome = talk.outcome(id).to_string();
+        assert!(outcome.contains("kept to"), "{outcome}");
+        assert!(!outcome.contains("SKILL.md"), "{outcome}");
+    }
+    assert_eq!(talk.question().payload["name"], "inside");
+    talk.kernel.shutdown();
+}
+
+/// Nobody could answer, and the turn would never end.
+#[test]
+fn an_assembly_of_ones_own_cannot_ask() {
+    if own_home::ran_in_own_home() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = scripted(json!([]));
+    let (_, _, mut own) = preset::standard(&cfg).unwrap();
+    let installer = own.instances.get_mut("skill-installer").unwrap();
+    installer.config = Some(json!({"asks": true}));
+    let slots = ["model", "cmodel", "ctx"];
+    let document = json!({"components": [], "assembly": own, "runtimeSlots": slots});
+    let path = dir.path().join("own.json");
+    std::fs::write(&path, document.to_string()).unwrap();
+    cfg.assembly = Some(path);
+    for parts in [preset::with_cards(&cfg), preset::standard(&cfg)] {
+        let refused = parts.err().expect("nobody could answer");
+        assert!(refused.contains("`asks`"), "{refused}");
+    }
 }

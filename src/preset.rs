@@ -680,11 +680,16 @@ fn wires_to_ask() -> [Wire; 3] {
 fn let_the_installer_ask(
     registry: &mut HashMap<String, ComponentManifest>,
     assembly: &mut AssemblyManifest,
+    root: Option<&str>,
 ) {
     let Some(installer) = assembly.instances.get_mut("skill-installer") else {
         return;
     };
-    installer.config = Some(json!({"asks": true}));
+    let mut config = json!({"asks": true});
+    if let Some(root) = root {
+        config["root"] = json!(root);
+    }
+    installer.config = Some(config);
     assembly.wires.extend(wires_to_ask());
     let asking = skill_library::asking::asking_manifest();
     registry.insert(asking.name.clone(), asking);
@@ -1205,7 +1210,7 @@ fn assemble(cfg: &PresetConfig, depth: u64, cards: bool) -> Result<StandardAssem
     let mut registry = registry;
     let mut assembly = assembly;
     if cards {
-        let_the_installer_ask(&mut registry, &mut assembly);
+        let_the_installer_ask(&mut registry, &mut assembly, cfg.workspace.as_deref());
     }
     if let Some(path) = &cfg.assembly {
         if cfg.overlay.as_ref().is_some_and(|overlay| {
@@ -1252,6 +1257,7 @@ fn assemble(cfg: &PresetConfig, depth: u64, cards: bool) -> Result<StandardAssem
         ask_only_if_all_do(&mut registry, &mut assembly);
     }
     offer_the_command(&mut registry, &assembly);
+    check_that_installers_can_ask(&registry, &assembly)?;
 
     let installed: Vec<_> = assembly
         .instances
@@ -1312,6 +1318,30 @@ fn check_ask_has_an_answerer(
                  wire into {answer_port} comes from a component implementing the \
                  frontend-authorize profile — its questions would hang forever. Wire in a \
                  frontend that can answer, or set the stance to \"deny\"."
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// One that asks without a way for the answer would hold the turn for good.
+fn check_that_installers_can_ask(
+    registry: &HashMap<String, ComponentManifest>,
+    assembly: &AssemblyManifest,
+) -> Result<(), String> {
+    for (name, instance) in &assembly.instances {
+        let asks = instance.component == skill_library::INSTALLER
+            && instance.config.as_ref().is_some_and(|c| c["asks"] == true);
+        let has_port = || {
+            let manifest = registry.get(skill_library::INSTALLER);
+            manifest.is_some_and(|m| m.inputs.iter().any(|port| port.name == "answer"))
+        };
+        let answer = format!("{name}.answer");
+        if asks && !(has_port() && has_authorization_frontend(registry, assembly, &answer)) {
+            return Err(format!(
+                "assembly contradiction: \"{name}\" has the setting `asks`, which works only in \
+                 the standard assembly of the terminal: nobody could answer it here. Leave it \
+                 out, and the gate asks before a skill is installed, or set `byCommand`."
             ));
         }
     }

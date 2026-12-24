@@ -157,14 +157,17 @@ pub fn authorization_request(payload: &Value, arguments: &Value) -> Authorizatio
 const NAMED: usize = 30;
 
 /// What there is to know about a skill before it is installed: first what we
-/// say, so that the skill cannot push it off the card, and then all that it
-/// tells the model.
+/// say, so that nobody else can push it off the card, and all that the skill
+/// tells the model in the end.
 fn a_skill(request: &mut AuthorizationRequest, payload: &Value) {
     let name = payload["name"].as_str().unwrap_or("?");
     request.title = format!("Install the skill {name}?");
     request.yes = "Install it for all projects".into();
     request.covers = String::new();
-    request.subject = format!("From {}", argument(&payload["source"]));
+    request.subject = "Install only what you trust: the model will do what it says, with \
+                       everything that Lattice may do."
+        .into();
+    request.subject += &format!("\nFrom {}", argument(&payload["source"]));
     for (key, what) in [("path", "folder "), ("ref", ""), ("commit", "commit ")] {
         if payload[key].is_string() {
             request.subject += &format!(", {what}{}", argument(&payload[key]));
@@ -182,18 +185,19 @@ fn a_skill(request: &mut AuthorizationRequest, payload: &Value) {
         );
         request.notes.push(note);
     }
-    if let Some(what) = payload["leftOut"].as_str() {
-        request.notes.push(format!("Not complete: {what}"));
+    let started_by = &payload["startedBy"];
+    let note = match (started_by["model"] == false, started_by["person"] == false) {
+        (false, false) => None,
+        (true, false) => Some(format!("Only you can start it, with /{name}.")),
+        (false, true) => Some("Only the model can start it.".into()),
+        (true, true) => Some("It says that neither you nor the model may start it.".into()),
+    };
+    request.notes.extend(note);
+    if !payload["instructions"].is_string() {
+        let note = "Its SKILL.md cannot be read here, so it cannot be installed.";
+        request.notes.push(note.into());
     }
-    request.notes.push(
-        "The model will do what it says, with everything that Lattice may do. Install only what \
-         you trust."
-            .into(),
-    );
     let mut say = |about: String, text: String| request.passages.push(Passage { about, text });
-    if let Some(reason) = payload["reason"].as_str() {
-        say("Why the model asks:".into(), reason.into());
-    }
     let files = payload["files"].as_array().into_iter().flatten();
     let mut others: Vec<_> = files.filter(|file| file["path"] != "SKILL.md").collect();
     if !others.is_empty() {
@@ -217,6 +221,10 @@ fn a_skill(request: &mut AuthorizationRequest, payload: &Value) {
         };
         say(about, names.join("\n"));
     }
+    if let Some(what) = payload["leftOut"].as_str() {
+        // With names out of the source
+        say("Not complete:".into(), what.into());
+    }
     let mut unsupported = texts("unsupported");
     if !unsupported.is_empty() {
         if let Some(rest @ 1..) = unsupported.len().checked_sub(NAMED) {
@@ -226,12 +234,14 @@ fn a_skill(request: &mut AuthorizationRequest, payload: &Value) {
         let about = "Lattice does not support these parts of it:";
         say(about.into(), unsupported.join("\n"));
     }
-    match payload["instructions"].as_str() {
+    if let Some(reason) = payload["reason"].as_str() {
+        let words: Vec<_> = reason.split_whitespace().collect();
+        say("Why the model asks:".into(), words.join(" "));
+    }
+    if let Some(text) = payload["instructions"].as_str() {
         // Of a line that ends as in Windows, the end is not worth a mark
-        Some(text) => say("All of its SKILL.md:".into(), text.replace("\r\n", "\n")),
-        None => request
-            .notes
-            .push("Its SKILL.md cannot be read here, so it cannot be installed.".into()),
+        let text = text.replace("\r\n", "\n");
+        say("All of its SKILL.md:".into(), text);
     }
 }
 

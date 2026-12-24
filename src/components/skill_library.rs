@@ -1007,6 +1007,8 @@ struct InstallerSettings {
     by_command: bool,
     /// Show the person what is in a skill and ask, see [`asking`]
     asks: bool,
+    /// With `asks`: a skill on this machine has to be in this folder
+    root: Option<String>,
     install_dir: Option<String>,
     /// Where skills are read from. The first is the one to install into.
     dirs: Option<Vec<String>>,
@@ -1027,18 +1029,24 @@ pub struct SkillInstaller {
 impl SkillInstaller {
     pub fn from_config(config: Option<&Value>) -> Self {
         let settings: Result<InstallerSettings, _> = settings::read(config);
-        let settings = settings.and_then(|settings| match settings.asks && settings.by_command {
-            true => Err("`asks` and `byCommand` exclude each other".to_string()),
-            false => Ok(settings),
+        let settings = settings.and_then(|settings| {
+            if settings.asks && settings.by_command {
+                return Err("`asks` and `byCommand` exclude each other".to_string());
+            }
+            if settings.root.is_some() && !settings.asks {
+                return Err("`root` is only for one that `asks`".to_string());
+            }
+            Ok(settings)
         });
         let named = settings.as_ref().ok().and_then(|settings| {
             let first = || settings.dirs.as_ref()?.first().cloned();
             settings.install_dir.clone().or_else(first)
         });
+        let root = settings.as_ref().ok().and_then(|own| own.root.clone());
         Self {
             settings,
             install_dir: named.unwrap_or_else(|| default_dirs()[0].clone()),
-            asking: asking::Asking::default(),
+            asking: asking::Asking::within(root),
         }
     }
 

@@ -832,9 +832,12 @@ fn one_folder_of_a_source_is_chosen_without_leaving_it() {
         let obtained = obtain(&source, None, Reach::Anywhere, library.path(), &|| false);
         obtained.expect("obtained")
     };
-    let all = obtain().folders_with("SKILL.md", 100);
+    let named = |most| obtain().folders_with("SKILL.md", most, &|| false).unwrap();
+    let all = named(100);
     assert_eq!(all, [Path::new("c"), Path::new("e"), Path::new("a/b")]);
-    assert_eq!(obtain().folders_with("SKILL.md", 2).len(), 2);
+    assert_eq!(named(2).len(), 2);
+    let stopped = obtain().folders_with("SKILL.md", 2, &|| true);
+    assert!(matches!(stopped, Err(FetchError::Cancelled)));
     let take = |path: &str| obtain().take(Some(Path::new(path)), &copy::MOST, &|| false);
     for path in ["a/b", "./a/b/"] {
         let fetched = take(path).unwrap();
@@ -1016,6 +1019,36 @@ fn what_a_killed_fetch_left_goes_after_an_hour() {
     assert_eq!(folders, expected);
 }
 
+/// A person can take hours to read what is in a skill.
+#[test]
+fn a_folder_goes_when_nobody_uses_it_and_not_before() {
+    let (from, library) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    std::fs::write(from.path().join("SKILL.md"), "text").unwrap();
+    let ago = |folder: &Path, time: Duration| {
+        let folder = std::fs::File::open(folder).unwrap();
+        folder
+            .set_modified(std::time::SystemTime::now() - time)
+            .unwrap();
+    };
+    let open = folder_from(from.path(), library.path()).unwrap();
+    ago(&open.room(), Duration::from_secs(5 * 3600));
+    drop(folder_from(from.path(), library.path()).unwrap());
+    assert!(open.folder().join("SKILL.md").is_file(), "it is in use");
+
+    // Killed: the folder is there, and nobody has the lock
+    let killed = library.path().join(".staging-aB3dE6");
+    std::fs::create_dir(&killed).unwrap();
+    std::fs::write(killed.join(IN_USE), "").unwrap();
+    drop(folder_from(from.path(), library.path()).unwrap());
+    assert!(killed.is_dir(), "it may only just have been made");
+    ago(&killed, Duration::from_secs(5 * 60));
+    drop(folder_from(from.path(), library.path()).unwrap());
+    assert!(!killed.exists());
+    assert!(open.folder().is_dir());
+    drop(open);
+    assert!(is_empty(library.path()));
+}
+
 #[test]
 fn an_address_that_the_model_chose_has_to_be_public() {
     let library = tempfile::tempdir().unwrap();
@@ -1075,4 +1108,30 @@ fn git_connects_where_it_is_told_and_is_not_sent_on() {
     let host = format!("host: skills.invalid:{port}");
     assert!(asked[0].to_lowercase().contains(&host), "{}", asked[0]);
     assert!(why.contains("302"), "it says what the server did: {why}");
+}
+
+/// A name in another alphabet looks like one that somebody knows.
+#[test]
+fn an_address_is_shown_as_git_gets_it() {
+    let same = "https://github.com/acme/skills";
+    assert_eq!(super::address(same).as_deref(), Some(same));
+    let other = super::address("https://g\u{456}thub.com/acme/skills").unwrap();
+    assert!(other.starts_with("https://xn--"), "{other}");
+    assert_eq!(super::address("./skills"), None);
+}
+
+#[test]
+fn a_git_that_does_not_say_its_version_is_not_waited_for() {
+    if with_git(
+        "a_git_that_does_not_say_its_version_is_not_waited_for",
+        "sleep 60",
+    )
+    .is_none()
+    {
+        return;
+    }
+    let begun = Instant::now();
+    let stopped = git::version(&|| go_on(begun, LONG, &|| begun.elapsed().as_millis() > 500));
+    assert!(matches!(stopped, Err(FetchError::Cancelled)));
+    assert!(begun.elapsed() < Duration::from_secs(20));
 }

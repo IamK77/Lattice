@@ -680,6 +680,7 @@ impl OperationPolicy {
                 }
             }
         } else if question.event_type == skill_library::asking::AUTH_REQUESTED
+            && answer.payload["approve"] == true
             && answer.payload["scope"] == "flow"
         {
             // The next one is another skill

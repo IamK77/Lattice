@@ -29,8 +29,16 @@ const TIME: Duration = Duration::from_secs(110);
 /// and older had one, of just this name.
 const ROOM: &str = ".staging";
 
-/// No fetch takes so long. A folder of this age is left from one that was killed.
+/// A file in it that is locked as long as somebody needs the folder. That can be
+/// long: until a person has read what is in a skill.
+const IN_USE: &str = "in-use";
+
+/// Without that file, which older versions do not make and not every disk can
+/// lock, a folder of this age is left from a fetch that was killed.
 const LEFT: Duration = Duration::from_secs(60 * 60);
+
+/// Until then the file may not be there yet.
+const NEW: Duration = Duration::from_secs(60);
 
 const FOLDER_OR_ADDRESS: &str = "a source is a folder on this machine or an https:// address of \
      a Git repository. For a private repository, or one reached another way, clone it yourself \
@@ -62,6 +70,7 @@ fn failed(why: impl Into<String>) -> FetchError {
 #[derive(Debug)]
 pub(crate) struct Obtained {
     room: tempfile::TempDir,
+    in_use: Option<std::fs::File>,
     library: PathBuf,
     root: PathBuf,
     begun: Instant,
@@ -74,6 +83,8 @@ pub(crate) struct Obtained {
 #[derive(Debug)]
 pub(crate) struct Fetched {
     room: tempfile::TempDir,
+    /// Locked until this is dropped
+    _in_use: Option<std::fs::File>,
     library: PathBuf,
     /// What of the source is not here as it is there, for people to read
     pub left_out: Option<String>,
@@ -211,9 +222,13 @@ pub(crate) fn obtain(
     obtain_from(&source, reference, &by, library, left, cancelled)
 }
 
-/// Whether a source is a repository, whatever is at its address.
-pub(crate) fn is_repository(source: &str) -> bool {
-    matches!(Source::read(source), Ok(Source::Repository(_)))
+/// The address of a source, if it is one, as git gets it. Letters of another
+/// alphabet that look like those of a known name are written out there.
+pub(crate) fn address(source: &str) -> Option<String> {
+    match Source::read(source) {
+        Ok(Source::Repository(url)) => Some(url.to_string()),
+        _ => None,
+    }
 }
 
 fn no_room(error: std::io::Error) -> FetchError {
@@ -255,6 +270,11 @@ fn obtain_from(
         .prefix(&format!("{ROOM}-"))
         .tempdir_in(&library)
         .map_err(no_room)?;
+    let in_use = std::fs::File::create_new(room.path().join(IN_USE)).map_err(no_room)?;
+    let in_use = in_use.try_lock().is_ok().then_some(in_use);
+    if in_use.is_none() {
+        let _ = std::fs::remove_file(room.path().join(IN_USE));
+    }
     let (root, commit) = match source {
         // It would arrive as Git's own files, and not as those that are in it
         Source::Folder(folder)
@@ -295,6 +315,7 @@ fn obtain_from(
     };
     Ok(Obtained {
         room,
+        in_use,
         library,
         root,
         begun,
@@ -305,8 +326,14 @@ fn obtain_from(
 impl Obtained {
     /// The folders in it that have a file of this name, from the top, each as
     /// its path in it. No more than `most`.
-    pub fn folders_with(&self, file: &str, most: usize) -> Vec<PathBuf> {
-        copy::folders_with(&self.root, file, most)
+    pub fn folders_with(
+        &self,
+        file: &str,
+        most: usize,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Vec<PathBuf>, FetchError> {
+        let go_on = || go_on(self.begun, TIME, cancelled);
+        copy::folders_with(&self.root, file, most, &go_on)
     }
 
     /// Copy one folder of it, or all of it, to where it can be put in place.
@@ -327,6 +354,7 @@ impl Obtained {
         })?;
         Ok(Fetched {
             room: self.room,
+            _in_use: self.in_use,
             library: self.library,
             left_out,
         })
@@ -336,12 +364,20 @@ impl Obtained {
 /// Take away what fetches left here that were killed.
 fn clear(library: &Path) {
     for entry in std::fs::read_dir(library).into_iter().flatten().flatten() {
-        let name = entry.file_name();
-        let old = entry.metadata().is_ok_and(|about| {
-            let age = about.modified().map(|then| then.elapsed());
-            about.is_dir() && age.is_ok_and(|age| age.is_ok_and(|age| age > LEFT))
-        });
-        if old && name.to_str().is_some_and(is_room) {
+        let is_ours = entry.file_name().to_str().is_some_and(is_room);
+        let about = entry.metadata().ok().filter(|about| about.is_dir());
+        let Some(about) = about.filter(|_| is_ours) else {
+            continue;
+        };
+        let age = about.modified().ok().and_then(|then| then.elapsed().ok());
+        let age = age.unwrap_or_default();
+        let in_use = std::fs::File::open(entry.path().join(IN_USE));
+        let is_left = match in_use.map(|file| file.try_lock()) {
+            Ok(Ok(())) => age > NEW,
+            Ok(Err(std::fs::TryLockError::WouldBlock)) => false,
+            Ok(Err(std::fs::TryLockError::Error(_))) | Err(_) => age > LEFT,
+        };
+        if is_left {
             let _ = std::fs::remove_dir_all(entry.path());
         }
     }

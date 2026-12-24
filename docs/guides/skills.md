@@ -69,13 +69,13 @@ For what else Lattice understands of the format, see [Skill compatibility](skill
 
 ## When the model wants to install one
 
-You can ask for it in a conversation: "find a skill for code reviews and install it". Lattice fetches the skill first and runs nothing of it. Then a card asks you. It has the same as `lattice skill add` shows: where the skill is from, the other files with those that look like scripts, what Lattice does not support, and the whole `SKILL.md`. Page through it with PgUp and PgDn. What the skill says stands behind a bar, `│`; the rest is from Lattice.
+You can ask for it in a conversation: "find a skill for code reviews and install it". Lattice fetches the skill first and runs nothing of it. Then a card asks you. It has the same as `lattice skill add` shows: where the skill is from, the other files with those that look like scripts, what Lattice does not support, and the whole `SKILL.md`. Page through it with PgUp and PgDn. What the skill or the model says stands behind a bar, `│`; the rest is from Lattice.
 
 - **Yes** installs exactly what the card shows, in `~/.lattice/skills`. The model can use it at once.
-- **No**, an interruption, or the end of Lattice leaves nothing but the record in the conversation. After a restart you are not asked again.
+- **No**, an interruption, or the end of Lattice leaves nothing but the record in the conversation. After a restart you are not asked again. If Lattice is killed, what it fetched stays in a hidden folder in `~/.lattice/skills` until something is installed later. No skill is loaded from there.
 - You are asked about each skill. `/permission on` does not answer for you, and you cannot allow it for the whole conversation.
 - A skill that you have already is not replaced. Use `lattice skill update`.
-- An address that the model gives has to be a public one, and Lattice does not follow it to another. This needs Git 2.37 or newer. Behind a proxy, Lattice can only check what the address says. A command that you type yourself has none of these limits.
+- An address that the model gives has to be a public one, and Lattice does not follow it to another. This needs Git 2.37 or newer. Behind a proxy, Lattice can only check what the address says. If the file tools are kept to a folder, a skill on this machine has to be in it. A command that you type yourself has none of these limits.
 
 With `lattice -p`, for experts, and in an assembly of your own from before, the model cannot show you a card. It gets the command to give to you, or what your assembly says.
 

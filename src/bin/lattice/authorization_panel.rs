@@ -1,7 +1,10 @@
 //! Transient authorization choices and scrollable details, never transcript text.
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use super::text::clip;
 use super::theme::{ACCENT, DIM, FG, WARM};
-use lattice::view::{AuthorizationChoice as Choice, AuthorizationPrompt};
+use lattice::view::{AuthorizationChoice as Choice, AuthorizationPrompt, AuthorizationRequest};
 use lattice::wrap::{self, Run};
 use ratatui::{
     style::{Color, Modifier, Style},
@@ -56,7 +59,43 @@ fn label_room(width: usize) -> usize {
     width.saturating_sub(2)
 }
 
-fn detail_rows(prompt: &AuthorizationPrompt, width: usize) -> Vec<(String, Color)> {
+type Rows = Vec<(String, Color)>;
+
+/// What was laid out last, and for what.
+struct LaidOut {
+    asks: AuthorizationRequest,
+    has_flow: bool,
+    width: usize,
+    rows: Rc<Rows>,
+}
+
+thread_local! {
+    /// The card is drawn many times a second while it waits, and what is in a
+    /// skill can be long.
+    static LAID_OUT: RefCell<Option<LaidOut>> = const { RefCell::new(None) };
+}
+
+fn detail_rows(prompt: &AuthorizationPrompt, width: usize) -> Rc<Rows> {
+    let has_flow = prompt.choices.contains(&Choice::Flow);
+    LAID_OUT.with_borrow_mut(|last| {
+        let same = last.as_ref().filter(|last| {
+            (last.width, last.has_flow) == (width, has_flow) && last.asks == prompt.asks
+        });
+        if let Some(same) = same {
+            return Rc::clone(&same.rows);
+        }
+        let rows = Rc::new(lay_out(prompt, width));
+        *last = Some(LaidOut {
+            asks: prompt.asks.clone(),
+            has_flow,
+            width,
+            rows: Rc::clone(&rows),
+        });
+        rows
+    })
+}
+
+fn lay_out(prompt: &AuthorizationPrompt, width: usize) -> Rows {
     let asks = &prompt.asks;
     let mut parts = vec![(asks.subject.clone(), FG)];
     parts.extend(asks.notes.iter().map(|note| (note.clone(), DIM)));
@@ -88,7 +127,7 @@ fn detail_rows(prompt: &AuthorizationPrompt, width: usize) -> Vec<(String, Color
 /// none is without it.
 const BAR: &str = "│ ";
 
-fn broken(text: &str, before: &str, color: Color, width: usize, rows: &mut Vec<(String, Color)>) {
+fn broken(text: &str, before: &str, color: Color, width: usize, rows: &mut Rows) {
     let room = width.saturating_sub(wrap::str_cols(before)).max(1);
     for line in text.lines() {
         for runs in wrap::wrap(&[Run::new(line, 0)], room) {
@@ -132,7 +171,6 @@ pub(super) fn lines(
     if width == 0 || height == 0 {
         return Vec::new();
     }
-    // Once for a drawing: the text can be a long one
     let details = detail_rows(prompt, width);
     let complete = whole(prompt, details.len()) <= height;
     let option = |choice: Choice| {
