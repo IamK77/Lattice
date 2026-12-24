@@ -16,6 +16,8 @@ release. Published artifacts and their publication dates are recorded in
 
 - In the Terminal that comes with macOS, Lattice calls you with a system notification as well as the bell, which nobody notices when its sound is off. macOS shows it under the name of Script Editor, whose notifications have to be allowed; see [Getting started](docs/guides/getting-started.md). Lattice starts `/usr/bin/osascript` for that, with nothing but the fixed text and the name of the project directory. In tmux, in screen, and over ssh, only the bell rings, as before.
 - In a terminal inside Neovim, Vim or Emacs, Lattice no longer takes it for the one around it, where it could stay silent. The bell rings; Neovim passes it on only after `set belloff=`. In the Terminal of macOS the notification appears there, too.
+- The model can load a skill at once. `LoadSkill` was among the tools that it has to look up first, although the system prompt tells it to call it, so the first use in each conversation cost one more request.
+- A skill that the model loads again is not repeated while its instructions are unchanged and still in the conversation as the model sees it. When a compaction has taken them away, or the skill has changed, they come in full.
 
 ### Changed in the Rust API
 

@@ -99,6 +99,8 @@ fn the_model_is_offered_the_common_tools_and_one_door_to_the_rest() {
             "Find",
             "FindTools",
             "Grep",
+            // The prompt says to call it before the task that a skill is for
+            "LoadSkill",
             "Read",
             "Run",
             "UseDeferredTool",

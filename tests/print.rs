@@ -400,6 +400,45 @@ fn writing_leaves_the_repository_s_own_records_alone() {
     assert!(!place.base.path().join("outside.txt").exists());
 }
 
+/// The gate of the real assembly writes down what it gives the model, and that
+/// goes on in the next run. A service that numbers its calls anew in each reply
+/// is given only the newest answer for a number, so the text comes each time.
+#[test]
+fn a_skill_is_loaded_once_for_a_conversation() {
+    for (numbers, expected) in [
+        (["a", "b", "c"], [true, false, false]),
+        (["a", "a", "a"], [true, true, true]),
+    ] {
+        let place = Place::new();
+        let skill = place.project.join(".claude/skills/greeting");
+        std::fs::create_dir_all(&skill).unwrap();
+        let text = "---\nname: greeting\ndescription: How to greet.\n---\nSay hello.\n";
+        std::fs::write(skill.join("SKILL.md"), text).unwrap();
+        let load = |number: &str| {
+            let mut reply = calls(&[("LoadSkill", json!({"name": "greeting"}))]);
+            reply["toolCalls"][0]["id"] = json!(number);
+            reply
+        };
+        let json = ["--output", "json"];
+        let first = place.run(
+            json!([load(numbers[0]), load(numbers[1]), says("one")]),
+            &["-p", "x", json[0], json[1]],
+        );
+        let conversation = first.result()["conversation"].as_str().unwrap().to_string();
+        let resume = ["-p", "y", "--resume", &conversation, json[0], json[1]];
+        let second = place.run(json!([load(numbers[2]), says("two")]), &resume);
+        assert_eq!(second.result()["text"], "two");
+        let events = opened(&place.ledgers().remove(0)).replay(1).unwrap();
+        let results = events
+            .iter()
+            .filter(|event| event.event_type == ce::TOOL_EXEC_COMPLETED);
+        let whole: Vec<_> = results
+            .map(|event| event.payload["result"]["content"] == "Say hello.\n")
+            .collect();
+        assert_eq!(whole, expected);
+    }
+}
+
 /// The rules, the skills, and what a terminal session was allowed, seen from a
 /// run that goes on with that session's conversation.
 #[test]
