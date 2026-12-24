@@ -164,9 +164,8 @@ fn a_skill(request: &mut AuthorizationRequest, payload: &Value) {
     request.title = format!("Install the skill {name}?");
     request.yes = "Install it for all projects".into();
     request.covers = String::new();
-    request.subject = "Install only what you trust: the model will do what it says, with \
-                       everything that Lattice may do."
-        .into();
+    // In one row of a small window, which has six for all of this
+    request.subject = "Install only what you trust: the model will do what it says.".into();
     let texts = |key: &str| -> Vec<String> {
         let all = payload[key].as_array().into_iter().flatten();
         all.filter_map(Value::as_str).map(one_line).collect()
@@ -199,8 +198,9 @@ fn a_skill(request: &mut AuthorizationRequest, payload: &Value) {
     // Even the name of a folder is somebody else's choice
     let mut from = one_line(payload["source"].as_str().unwrap_or("?"));
     for (key, what) in [("path", "folder"), ("ref", "at"), ("commit", "commit")] {
-        if let Some(value) = payload[key].as_str() {
-            from += &format!("\n{what} {}", one_line(value));
+        // In quotes if it is not plain, or it could go on as if it were the next
+        if payload[key].is_string() {
+            from += &format!("\n{what} {}", argument(&payload[key]));
         }
     }
     say("From:", from);
@@ -224,10 +224,12 @@ fn a_skill(request: &mut AuthorizationRequest, payload: &Value) {
             1 => "1 other file".to_string(),
             many => format!("{many} other files"),
         };
+        request.notes.push(format!("It has {many}{scripts}."));
+        // Not in the note: with it, where the skill is from would not fit on the
+        // first page of a small window
         let folder = payload["folder"].as_str().unwrap_or("?");
-        let note = format!("It has {many}{scripts}. You can look at them now in {folder}");
-        request.notes.push(note);
-        say("The other files:", names.join("\n"));
+        let about = format!("The other files, which you can look at now in {folder}:");
+        say(&about, names.join("\n"));
     }
     if let Some(what) = payload["leftOut"].as_str() {
         // With names out of the source
@@ -316,8 +318,18 @@ pub fn authorization_description(payload: &Value) -> String {
         "" => String::new(),
         covers => format!("for this conversation: {covers}"),
     };
+    // Of what is not ours, only what it begins with: where a skill is from
+    let from = request.passages.first().map(|passage| {
+        let lines = passage.text.lines().map(|line| format!("\n│ {line}"));
+        lines.fold(passage.about.clone(), |text, line| text + &line)
+    });
     let mut text = request.title;
-    for part in [request.subject, request.notes.join("\n"), covers] {
+    for part in [
+        request.subject,
+        request.notes.join("\n"),
+        from.unwrap_or_default(),
+        covers,
+    ] {
         for line in part.lines() {
             text.push_str("\n    ");
             text.push_str(line);

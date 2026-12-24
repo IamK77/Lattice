@@ -115,8 +115,10 @@ fn lay_out(prompt: &AuthorizationPrompt, width: usize) -> Rows {
     for (text, color) in &parts {
         broken(text, "", *color, width, &mut rows);
     }
-    for passage in &asks.passages {
-        rows.push((String::new(), DIM));
+    for (at, passage) in asks.passages.iter().enumerate() {
+        if at > 0 {
+            rows.push((String::new(), DIM));
+        }
         broken(&passage.about, "", FG, width, &mut rows);
         broken(&passage.text, BAR, FG, width, &mut rows);
     }

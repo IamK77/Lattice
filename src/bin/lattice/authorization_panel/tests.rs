@@ -255,8 +255,9 @@ fn a_skill_is_asked_about_with_what_we_know_of_it_first() {
     for expected in [
         "It comes before the one of this project in .claude/skills/review.",
         "Only you can start it, with /review.",
-        "It has 2 other files, 1 of them a script. You can look at them now in",
-        "From:\n│ https://example.com/skills\n│ folder skills for reviews.",
+        "It has 2 other files, 1 of them a script.\n",
+        "From:\n│ https://example.com/skills\n│ folder \"skills for reviews.",
+        "The other files, which you can look at now in /home/me/",
         "│ commit c0ffee",
         "notes.md  2 KB",
         "│ hooks",
@@ -275,6 +276,9 @@ fn a_skill_is_asked_about_with_what_we_know_of_it_first() {
     // The script is named before the notes
     assert!(at("a script\n") < at("notes.md"), "{all}");
     assert!(!all.contains("For this conversation"), "{all}");
+    // Where it is from is on the first page of the smallest usual window
+    let first = card(&prompt, 78, 24).join("\n");
+    assert!(first.contains("│ https://example.com/skills"), "{first}");
     // Choosing does not depend on where one reads
     prompt.selected = Choice::Once;
     let small = card(&prompt, 58, 24);

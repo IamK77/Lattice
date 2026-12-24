@@ -4,8 +4,8 @@ use serde_json::{json, Value};
 
 use crate::components::branch::Branch;
 use crate::components::{
-    browser_tools, expert_definitions, interface_permissions, interruption, skill_library, subagent,
-    trust_policy,
+    browser_tools, expert_definitions, interface_permissions, interruption, skill_library,
+    subagent, trust_policy,
 };
 use crate::contracts::event::EventTypeDecl;
 use crate::{

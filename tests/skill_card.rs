@@ -820,22 +820,29 @@ fn a_link_in_the_place_of_the_files_is_not_followed() {
     if own_home::ran_in_own_home() {
         return;
     }
-    let mut talk = Talk::new(one(&[]));
-    skill(&talk.source(), "review");
-    talk.say();
-    let question = talk.question();
-    let folder = PathBuf::from(question.payload["folder"].as_str().unwrap());
-    let theirs = talk.base.path().join("theirs");
-    write(&theirs, "app/__pycache__/x.pyc", "x");
-    write(&theirs, ".DS_Store", "x");
-    std::fs::remove_dir_all(&folder).unwrap();
-    std::os::unix::fs::symlink(&theirs, &folder).unwrap();
-    talk.answer(&question, true, "once");
-    assert_eq!(talk.outcome("a")["error"]["code"], "skill.install_failed");
-    assert!(theirs.join("app/__pycache__/x.pyc").is_file());
-    assert!(theirs.join(".DS_Store").is_file());
-    assert!(in_library().is_empty(), "{:?}", in_library());
-    talk.kernel.shutdown();
+    // The folder with the files, and the one around it
+    for is_around in [false, true] {
+        let mut talk = Talk::new(one(&[]));
+        skill(&talk.source(), "review");
+        talk.say();
+        let question = talk.question();
+        let folder = PathBuf::from(question.payload["folder"].as_str().unwrap());
+        let theirs = talk.base.path().join("theirs");
+        write(&theirs, "content/app/__pycache__/x.pyc", "x");
+        write(&theirs, "content/.DS_Store", "x");
+        let (place, target) = match is_around {
+            true => (folder.parent().unwrap(), theirs.clone()),
+            false => (folder.as_path(), theirs.join("content")),
+        };
+        std::fs::remove_dir_all(place).unwrap();
+        std::os::unix::fs::symlink(target, place).unwrap();
+        talk.answer(&question, true, "once");
+        assert_eq!(talk.outcome("a")["error"]["code"], "skill.install_failed");
+        assert!(theirs.join("content/app/__pycache__/x.pyc").is_file());
+        assert!(theirs.join("content/.DS_Store").is_file());
+        assert!(!library().join("review").exists());
+        talk.kernel.shutdown();
+    }
 }
 
 /// Nobody typed this name: it is the only folder with a skill in the source.

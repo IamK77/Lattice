@@ -143,7 +143,7 @@ fn a_person_reads_a_skill_to_its_end_and_installs_it() {
         let choices = || vec![Choice::Once, Choice::Refuse];
         let prompt = talk.ui.authorization_prompt().unwrap().unwrap();
         assert_eq!(prompt.choices, choices());
-        let mut seen = String::new();
+        let mut seen = talk.page();
         for _ in 0..200 {
             talk.press(KeyCode::PageDown);
             seen += &talk.page();
