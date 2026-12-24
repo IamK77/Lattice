@@ -39,7 +39,7 @@
 
    **前文变过以后，旧推理可能被拒收**。部分 Claude 型号把每个思考块和它前面的系统提示、工具清单、消息绑在一起，其中任何一样变了，再送回这个块就报 400（[prefix check](https://platform.claude.com/docs/en/build-with-claude/preserved-thinking/prefix-checks)）。写纪要、用纪要替换旧消息、截短旧工具结果、换系统提示或工具清单，都会改变前文。Messages 适配件先照原样回传；端点以 `The block is bound to a different conversation` 拒绝时，同一次调用改用 `prefix_mismatch_behavior: "drop_block"` 重发，由端点丢掉对不上的块；会做这项校验的端点也查签名，所以重发时不带没有签名的块。思考关闭时不能带这个设置，代理也可能不接受或不转发它，这两种情况改为不送任何旧思考。成功的做法在这个适配件实例里一直沿用，重启后从头判断；适配件给出一次提示，流水里的推理零件不变。判断只看这一种拒绝，不看型号名或地址，没有这项校验的端点收到的请求不变。
 
-   **有的型号关不掉思考**。写纪要的请求在设了思考档位时要求关闭思考，用户也可以自己关。多数较新的 Claude 型号一直思考，拒绝 `thinking: disabled`（[说明](https://platform.claude.com/docs/en/build-with-claude/thinking/turn-off/troubleshooting)）。适配件收到这种拒绝后，同一次调用去掉 `thinking`、改用 `low` 档重发，并把不足 8192 的输出上限提到 8192，因为思考也算在上限里；之后一直这样发送。用户自己关的思考会提示一次。
+   **有的型号关不掉思考**。写纪要的请求在设了思考档位时要求关闭思考，用户也可以自己关。多数较新的 Claude 型号一直思考，拒绝 `thinking: disabled`（[说明](https://platform.claude.com/docs/en/build-with-claude/thinking/turn-off/troubleshooting)）。适配件收到这种拒绝后，同一次调用去掉 `thinking`、改用 `low` 档重发，并把不足 8192 的输出上限提到 8192，因为思考也算在上限里；之后一直这样发送。用户自己关的思考会提示一次。Responses 格式、有预设的服务的 Chat 格式和部分服务的 Messages 格式（范围见 [`model-providers`](../guides/model-providers.zh-CN.md)）用档位表示关闭：型号的档位里有 `none` 就发它；声明了档位但没有 `none` 的，改用声明的最低一档，同样提示一次。写纪要的模型实例因此也带着型号的档位。
 3. **推理与它那一轮的工具调用同生共死**。这条不需要额外执法：上下文关卡做取舍的单位是"指向某条事件的指针"，只能整条留下或整条换成摘要件，没有能力伸进事件里单独摘掉推理。
 
 Chat Completions 适配件还可在完成事件中保留 `chatMessage`，携带原始 `reasoning_content`、`reasoning`、`reasoning_details` 或分块 `content`。这些字段用于同方言历史回传，不供核心解释；已经收到的原字段也可随非工具轮回传，以满足保留完整思考历史的服务。工具调用自身的附加字段放在该条 `toolCalls` 的 `opaque.chat` 中：`extra_content` 保留该调用的签名等资料，`arguments` 保留原始 JSON 字符串，回传前验证它与中立参数对象一致。签名不复制到其他调用，也不通过 Responses 的共用材料读取路径带入另一种协议。现有 Schema 允许这些扩展，不改变事件信封或工具执行参数。跨服务的签名是否仍可接受，仍属上述兼容边界。

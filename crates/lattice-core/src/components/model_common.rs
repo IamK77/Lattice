@@ -209,6 +209,32 @@ pub fn thinking_for_call(payload: &Value, fallback: Option<&Thinking>) -> Option
     }
 }
 
+/// The setting to send where "off" is one of a model's efforts and not a switch
+/// of its own, and what to tell the person who asked for something else.
+///
+/// A model that declares its efforts and not `none` among them always thinks,
+/// as far as Lattice knows. It refuses `none`, and without a word about thinking
+/// it takes its default, which can be its highest. The lowest it declares is the
+/// closest to what was asked. With nothing declared, "off" stays as it is.
+pub(crate) fn off_as_effort(
+    thinking: Option<Thinking>,
+    rungs: &[String],
+) -> (Option<Thinking>, Option<String>) {
+    if thinking != Some(Thinking::Off) || rungs.iter().any(|word| word == "none") {
+        return (thinking, None);
+    }
+    match place(Effort::Minimal, rungs).and_then(Effort::parse) {
+        Some(least) => {
+            let name = least.name();
+            let note = format!(
+                "the levels of this model have no `none`, so it still thinks, at `{name}`, the lowest"
+            );
+            (Some(Thinking::Rung(least)), Some(note))
+        }
+        None => (thinking, None),
+    }
+}
+
 /// Read the neutral `thinking` config key. Anything unrecognized reads as
 /// absent: a knob nobody understands must not silently become a request
 /// parameter.
@@ -645,6 +671,32 @@ mod sse_parser_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn off_is_the_lowest_effort_where_a_model_always_thinks() {
+        let words = |words: &[&str]| words.iter().map(|w| w.to_string()).collect::<Vec<_>>();
+        for (declared, least) in [
+            (&["low", "high", "max"][..], Some(Effort::Low)),
+            (&["max", "high"], Some(Effort::High)),
+            // Can be told not to think, says nothing, or says it in words that
+            // have no place on the ruler
+            (&["none", "low"], None),
+            (&[], None),
+            (&["turbo"], None),
+        ] {
+            let (setting, note) = off_as_effort(Some(Thinking::Off), &words(declared));
+            assert_eq!(setting, Some(least.map_or(Thinking::Off, Thinking::Rung)));
+            assert_eq!(note.is_some(), least.is_some(), "{declared:?}");
+        }
+        let high = Some(Thinking::Rung(Effort::High));
+        for asked in [None, high] {
+            assert_eq!(
+                off_as_effort(asked.clone(), &words(&["low"])),
+                (asked, None)
+            );
+        }
+    }
+
     use serde_json::json;
 
     #[test]
