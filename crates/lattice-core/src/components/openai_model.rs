@@ -22,6 +22,9 @@ use crate::components::model_common::{
     error_info, off_as_effort, place, retry_notice, stream_notice, thinking_for_call,
     thinking_from_config, verify_fingerprint, Effort, Fragment, SseParser, Thinking,
 };
+use crate::components::model_compat::{heeds_none, Format};
+use crate::components::model_http::send_chat;
+use crate::components::tool_choice::ToolChoice;
 use crate::contracts::component::{ComponentManifest, PortDecl, RuntimeKind};
 use crate::contracts::core_events as ce;
 use crate::contracts::event::{EventDraft, EventEnvelope};
@@ -66,6 +69,7 @@ pub struct OpenAiModel {
     max_tokens: u64,
     /// Set once the service has said that the limit counts toward the window.
     shared: Option<output_limit::Shared>,
+    tool_choice: ToolChoice,
     thinking: Option<Thinking>,
     /// This model's OWN effort rungs, from its profile. Empty = nothing
     /// declared, and this wire's defaults stand in.
@@ -94,6 +98,7 @@ impl OpenAiModel {
                 .to_string(),
             max_tokens: get("maxTokens").and_then(Value::as_u64).unwrap_or(4096),
             shared: None,
+            tool_choice: ToolChoice::default(),
             thinking: thinking_from_config(get("thinking")),
             rungs: get("effort")
                 .and_then(Value::as_array)
@@ -217,7 +222,10 @@ impl Component for OpenAiModel {
                 return;
             }
         };
-        let system = carried.0.as_str().or(self.system.as_deref());
+        let (system, mut tools) = carried;
+        let heeds = heeds_none(Format::Chat, &self.base_url, &self.model);
+        let kept = self.tool_choice.apply(event, &mut tools, heeds);
+        let system = system.as_str().or(self.system.as_deref());
         let mut body = build_request(
             &self.model,
             self.max_tokens,
@@ -225,8 +233,11 @@ impl Component for OpenAiModel {
             &self.rungs,
             system,
             messages,
-            carried.1.as_array(),
+            tools.as_array(),
         );
+        if kept.by_word() {
+            body["tool_choice"] = json!("none");
+        }
         if let Some(note) = extensions::configure_thinking(
             &mut body,
             &self.base_url,
@@ -259,7 +270,9 @@ impl Component for OpenAiModel {
                 if let Some(told) = told {
                     body["max_tokens"] = json!(told.limit(&body, most));
                 }
-                match send_with_retries(&client, &url, &api_key, &body, &token, &tell).await {
+                let request = client.post(&url).bearer_auth(&api_key).json(&body);
+                let doubt = kept.in_doubt();
+                match send_chat(&client, request, doubt, &url, &token, &tell).await {
                     Ok(response) => break response,
                     Err(failure) => {
                         let next = output_limit::Shared::told_by(&failure, &body);
@@ -321,24 +334,14 @@ impl Component for OpenAiModel {
             shared.counted(input, &body);
         }
         let mut payload = payload;
+        if self.tool_choice.ask_again(kept, &mut payload, event, ctx) {
+            return self.handle(port, event, ctx);
+        }
         if let Some(purpose) = completed_purpose {
             payload["purpose"] = purpose;
         }
         ctx.emit("result", done(payload));
     }
-}
-
-/// Retry only while sending; response-body failures are handled by the caller.
-async fn send_with_retries(
-    client: &reqwest::Client,
-    url: &str,
-    api_key: &str,
-    body: &Value,
-    token: &tokio_util::sync::CancellationToken,
-    tell: &dyn Fn(String),
-) -> Result<reqwest::Response, Value> {
-    let request = client.post(url).bearer_auth(api_key).json(body);
-    super::model_http::send_chat(client, request, url, token, tell).await
 }
 
 /// This wire's own default rungs, for a model with no profile to declare its

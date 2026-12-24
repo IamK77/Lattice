@@ -398,12 +398,26 @@ fn after_the_round_limit_only_finish_tools_are_offered_until_the_turn_ends() {
             vec!["act", "look"]
         ]
     );
+    let asks = of(&events, ce::MODEL_CALL_STARTED);
+    assert!(asks.iter().all(|e| e.payload.get("toolChoice").is_none()));
 }
 
 #[test]
 fn a_round_limit_without_finish_tools_leaves_only_an_answer() {
-    let events = turn(json!({"maxToolRounds": 1}), vec![look("c1"), says("done")]);
-    assert_eq!(offers(&events), [vec!["act", "look"], vec![]]);
+    let mut kernel = start(
+        json!({"finish": {"maxToolRounds": 1}}),
+        vec![look("c1"), says("done"), says("a new turn")],
+        None,
+        false,
+    );
+    say(&mut kernel, "one");
+    say(&mut kernel, "two");
+    let events = kernel.shutdown().replay(1).unwrap();
+    // The tools stay, and the request says that none may be called.
+    assert_eq!(offers(&events), vec![vec!["act", "look"]; 3]);
+    let asks = of(&events, ce::MODEL_CALL_STARTED);
+    let choices: Vec<_> = asks.iter().map(|e| e.payload.get("toolChoice")).collect();
+    assert_eq!(choices, [None, Some(&json!("none")), None]);
     assert_eq!(of(&events, ce::OUTPUT_REPLY)[0].payload["text"], "done");
 }
 

@@ -88,6 +88,10 @@
           "description": "The field was moved out to a file beside the ledger (see contracts::document): documents keep their lines, which a JSON string does not."
         }
       ]
+    },
+    "toolChoice": {
+      "enum": ["none"],
+      "description": "The answer must not call a tool. The tools are still there, because leaving them out changes the front of the request, which costs the prompt cache and, with some models, the earlier thinking. An adapter that cannot say this to its service leaves the tools out."
     }
   }
 }
