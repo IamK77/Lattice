@@ -345,6 +345,9 @@ impl Component for AgentLoop {
             return;
         }
         match port {
+            // Word for the model, which starts nothing. It is in the material
+            // now, so the next question carries it, whoever asks that one.
+            "input" if event.event_type == ce::WAKE && event.payload["quiet"] == true => {}
             // MID-TURN INSERTION. A line typed while the turn runs, or a
             // background wake, is not a new turn and must not become a second
             // question on top of an unanswered one — that is the shape both

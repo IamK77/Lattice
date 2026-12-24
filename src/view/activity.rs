@@ -41,10 +41,14 @@ impl Activity {
         self.completion.observe(event, self.number);
         let (busy, waiting, done, new_turn) = match event.event_type.as_str() {
             ce::USER_MESSAGE if !event.causes.is_empty() => return None,
+            ce::WAKE if event.payload["quiet"] == true => return None,
             ce::USER_MESSAGE | ce::WAKE => {
                 self.number = self.number.wrapping_add(1);
                 (true, false, false, true)
             }
+            // Whatever was at work ended with the process that ran it. A branch
+            // begins like this too, perhaps in the middle of a turn.
+            ce::STREAM_RESUMED if self.busy || self.waiting => (false, false, false, false),
             minimal_loop::WAITING => (false, true, false, false),
             ce::MODEL_CALL_STARTED if event.payload.get("purpose").is_none() => {
                 (true, false, false, false)

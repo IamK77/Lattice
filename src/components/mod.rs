@@ -8,6 +8,7 @@ pub use lattice_core::unstable::components::{
     responses_media, responses_model, responses_wire, scripted_model,
 };
 
+mod branch;
 pub mod browser_driver;
 pub mod browser_tools;
 mod child_env;
@@ -19,6 +20,7 @@ pub mod desktop_tools;
 pub mod environment;
 pub mod expert_definitions;
 pub mod expert_ui;
+pub mod file_change;
 pub mod fs_tools;
 pub mod fs_watch;
 pub mod interface_permissions;

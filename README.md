@@ -85,7 +85,7 @@ These are development tasks, not prerequisites for using the agent.
 
 Lattice's tools can read and change files, run programs and access the network, including files outside the current project directory. Save existing work before working on important files and review the changes afterward. Changes already made remain in place after cancellation.
 
-Conversations, tool operations and attachments are stored locally and may be sent to your chosen model service. Keys and other secrets read by tools remain in the records and may travel with the conversation; browser and desktop screenshots are also retained and sent. Check records for sensitive content before sharing them.
+Conversations, tool operations and attachments are stored locally and may be sent to your chosen model service. Keys and other secrets read by tools remain in the records and may travel with the conversation; browser and desktop screenshots are also retained and sent. What `Write` and `Edit` overwrite is kept with the conversation too, in the folder `originals` in its directory. It is not sent unless the model opens it there. Check records for sensitive content before sharing them.
 
 See [Data and permissions](docs/guides/getting-started.md#data-and-permissions) for more details.
 

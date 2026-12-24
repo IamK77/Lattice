@@ -404,13 +404,15 @@ impl Follow<'_> {
     }
 
     fn notice(&mut self, source: &str, payload: &serde_json::Value) {
+        // Nothing of the summaries, which nobody asked for
+        if payload.get("purpose").is_some() {
+            return;
+        }
         if let Some(text) = payload["note"].as_str() {
             note(self.notes, &one_line(text, PROBLEM));
         }
-        // No thinking, and nothing of the summaries
-        let written = source == preset::MAIN_MODEL
-            && payload.get("purpose").is_none()
-            && payload.get("phase").is_none();
+        // No thinking
+        let written = source == preset::MAIN_MODEL && payload.get("phase").is_none();
         if let Some(chunk) = payload["chunk"].as_str().filter(|_| written) {
             self.output.delta(&self.veil.pass(chunk));
         }

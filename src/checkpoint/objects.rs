@@ -9,7 +9,7 @@ use serde::de::DeserializeOwned;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
-use super::fs::{invalid, Directory, Kind};
+use super::fs::{invalid, Directory, Kind, STAGE};
 use super::permissions::private;
 use super::ObjectRef;
 
@@ -54,29 +54,30 @@ impl Objects {
     pub fn open_location(location: Location) -> io::Result<Self> {
         let Location { path, parent, leaf } = location;
         parent.verify_path(path.parent().expect("resolved archive parent"))?;
-        let (directory, created) = match parent.create_child(&leaf, 0o700) {
-            Ok(directory) => (directory, true),
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-                (parent.child(&leaf)?, false)
-            }
-            Err(error) => return Err(error),
+        let directory = match parent.create_child(&leaf, 0o700) {
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => parent.child(&leaf)?,
+            created => created?,
         };
         directory.verify_private()?;
-        if created {
+        // Whoever made it may have been killed before this, or be just there
+        let begun = |entry: &String| entry.starts_with(STAGE);
+        if directory.kind("format")?.is_none() && directory.entries(1000)?.iter().all(begun) {
             let mut temporary = directory.temporary()?;
             private(&temporary.file)?;
             temporary.file.write_all(FORMAT)?;
-            temporary.publish_new(&directory, "format")?;
-        } else {
-            let mut file = directory.file("format")?;
-            private(&file)?;
-            let mut contents = Vec::new();
-            Read::by_ref(&mut file)
-                .take(FORMAT.len() as u64 + 1)
-                .read_to_end(&mut contents)?;
-            if contents != FORMAT {
-                return Err(invalid("unsupported or damaged file archive format"));
+            match temporary.publish_new(&directory, "format") {
+                Err(error) if error.kind() != io::ErrorKind::AlreadyExists => return Err(error),
+                _ => {}
             }
+        }
+        let mut file = directory.file("format")?;
+        private(&file)?;
+        let mut contents = Vec::new();
+        Read::by_ref(&mut file)
+            .take(FORMAT.len() as u64 + 1)
+            .read_to_end(&mut contents)?;
+        if contents != FORMAT {
+            return Err(invalid("unsupported or damaged file archive format"));
         }
         let objects = Self { path, directory };
         objects.validate_location()?;

@@ -716,11 +716,23 @@ impl Component for ShellTools {
         }
         for recovery::Job {
             started: started_id,
+            left,
             job,
             pid,
             command,
         } in restored.jobs
         {
+            if left {
+                let id = job.as_str().unwrap_or("job");
+                let body = json!({"job": job, "command": command});
+                let source = format!("background:{id}");
+                let what = format!("Background command {id}");
+                let note = restored.branch.note(&source, &what, body, &started_id);
+                if let Some(note) = note {
+                    ctx.emit("wake", note);
+                }
+                continue;
+            }
             ctx.emit(
                 "wake",
                 EventDraft::new(

@@ -22,9 +22,15 @@ pub struct GrantState {
     pub grants: BTreeMap<String, FlowGrant>,
 }
 
+/// The grants of this stream. A grant belongs to the stream it was given in, so
+/// a branch does not have those of the stream it was taken from.
 pub fn read_grants(reader: &LogReader, source: &str) -> io::Result<GrantState> {
+    let shared = reader.shared()?;
     reader
         .scan_back_types(&[STATE], |event, _| {
+            if event.seq <= shared {
+                return Ok(Some(GrantState::default()));
+            }
             if event.source != source {
                 return Ok(None);
             }

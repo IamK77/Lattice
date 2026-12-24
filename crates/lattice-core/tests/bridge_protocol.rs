@@ -642,7 +642,9 @@ fn a_component_that_did_not_declare_the_feature_gets_no_answer() {
 
 #[test]
 fn reading_works_before_the_first_delivery_and_from_an_observed_stream() {
-    let mut other = start(tool("true".into(), "echo"), Value::Null);
+    // It ends without an answer, but not before the greeting has been written: a
+    // process that is gone by then fails the start.
+    let mut other = start(tool("sed -n 1q".into(), "echo"), Value::Null);
     call(&other, "theirs", "echo", json!({}));
     other.run_until_quiescent().unwrap();
     let foreign = Arc::new([("other".to_string(), other.log().reader())].into());

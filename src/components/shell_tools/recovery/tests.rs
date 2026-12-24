@@ -94,6 +94,7 @@ fn reference(reader: &LogReader) -> Vec<Job> {
                 event.payload["arguments"]["command"].clone()
             });
             Some(Job {
+                left: false,
                 started,
                 job: result["job"].clone(),
                 pid: result["pid"].clone(),

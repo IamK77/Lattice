@@ -7,10 +7,20 @@ release. Published artifacts and their publication dates are recorded in
 
 ## [Unreleased]
 
+### Added
+
+- `lattice --resume` opens a conversation that branches from another one (`EventLog::fork` in `lattice-core`), and `lattice -c` finds it like any other. What the first conversation has running or allowed stays there: a branch starts without its permissions for the conversation, timers, watches, background commands and experts, and the model is told so with your next message.
+- Before `Write` or `Edit` changes a file, Lattice keeps what was in it, in a folder of the conversation that only you can read, and records which file changes and how. Nothing uses this yet. It is there so that a later version can take back changes, including those made from now on. What was overwritten may hold secrets, such as an old `.env`. Not kept are files larger than 8 MiB, what commands change, and anything in a conversation that is one `.jsonl` file.
+
 ### Changed
 
 - In the Terminal that comes with macOS, Lattice calls you with a system notification as well as the bell, which nobody notices when its sound is off. macOS shows it under the name of Script Editor, whose notifications have to be allowed; see [Getting started](docs/guides/getting-started.md). Lattice starts `/usr/bin/osascript` for that, with nothing but the fixed text and the name of the project directory. In tmux, in screen, and over ssh, only the bell rings, as before.
 - In a terminal inside Neovim, Vim or Emacs, Lattice no longer takes it for the one around it, where it could stay silent. The bell rings; Neovim passes it on only after `set belloff=`. In the Terminal of macOS the notification appears there, too.
+
+### Changed in the Rust API
+
+- `core.input.wake` can carry `quiet: true`. It tells the model something with the next request and starts no turn. `AgentLoop` and `view::activity` follow it; a loop of your own has to do the same if you use the built-in timer, watch, shell or subagent component in a branch.
+- The component `fs-writer` has a new event, `file.change`, on a new output port, `state`. It says which file is about to change, what is in it, and what will be. No wire is needed. An assembly with a manifest of its own for `fs-writer` goes on working, but the kernel records an error for each change until the manifest has the port and the event of `fs_tools::writer_manifest()`. With the event but another schema for it, nothing is written. Run as a process of its own, with `lattice component fs-writer`, it does not know the ledger and keeps nothing.
 
 ### Fixed
 
@@ -21,6 +31,13 @@ release. Published artifacts and their publication dates are recorded in
 - The card of a call that was interrupted says so, and that the outcome is unknown, or that it was not run. Before, it kept spinning, for example after you stopped a call to an MCP server. A folded group says `changed nothing` only if every call in it has a result, and counts the calls that were stopped.
 - After a crash of the interface, or a signal such as `TERM` or `HUP`, the terminal is as it was before Lattice. Before, it stayed in the mode of the interface until you typed `reset`. After a crash, Lattice ends the conversations as it does when you leave, so that a running command is stopped, and says where the message is.
 - The line that sums up a question about an installation says when a component is written by the model, and under which name it would be installed. Clients of `lattice serve` show it, and it is kept with the grant.
+- Long conversations are summarized through the Chat and Responses formats too when the model thinks by default, as Kimi, GLM, MiniMax and Qwen models do. Before, thinking could use up the room for the summary; automatic compaction then paused, and every message after that ended without an answer. A summary now has more room, and a model whose levels are in its profile is told to think as little as it can. The same goes for the Messages format at Alibaba Cloud, MiniMax, Moonshot, OpenRouter and Volcengine Ark.
+- You can turn thinking off with a model that always thinks. Through the Responses format, OpenAI refused every request to such a model then, for example `gpt-6.2-sol`; at other services the model thought as much as it does by default. Now it thinks at the lowest level in its profile, and a notice says so. Nothing changes for OpenAI in the Chat format, which takes no such level together with tools. If your own entry in `~/.lattice/models.json` lists the levels of a model that can stop thinking, put `none` among them, or it gets the lowest level too.
+- Through the Responses format, OpenAI's models from GPT-6.2 on, such as `gpt-6.3-astra`, take the system prompt from the prompt cache. Before, each request paid the full price for it, for about 4,000 tokens, because OpenAI never caches the field that it was in. This also goes for gateways where the name of the model starts with `gpt-`. Where a gateway does not take the new form, Lattice goes back to the old one as far as it can tell.
+- When Lattice cannot reach the model service, or the service is busy, it says so after the first failed try, with the reason and the number of the retry: beside the input in the terminal, on standard error with `-p`. Before, there was nothing to see until the last try had failed. Without any connection, it gives up after a minute at most instead of more than seven, and one connection may take 10 seconds instead of 30. When a service is busy or fails, there are as many retries as before.
+- With DeepSeek, the default, a long conversation goes on until it is compacted. Before, the service refused every request from about 665,000 tokens on, because it counts the output limit toward the window. When that happens now, Lattice asks for less output, sends the request again, and goes on that way.
+- `Edit` and `Write` read a file again right before they write it. If somebody else, or another call of the same turn, has changed it, they start again with what is there then. Before, that change was lost. A save in the very last moment can still be.
+- `Write` to a path that turns back, such as `a/b/../file`, no longer creates `a/b`.
 
 ## [0.4.0]
 
