@@ -42,7 +42,7 @@ impl Here {
     fn one(&self, path: Option<&str>) -> Candidate {
         match self.seek(path) {
             Ok(Sought::One(candidate)) => *candidate,
-            Ok(Sought::Several(names)) => panic!("several: {names:?}"),
+            Ok(Sought::Several { folders, .. }) => panic!("several: {folders:?}"),
             Err(why) => panic!("{why}"),
         }
     }
@@ -125,10 +125,11 @@ fn a_source_with_several_skills_names_them() {
     );
     drop(one);
     here.skill("skills/two", "name: other\ndescription: x\n", "Two.\n");
-    let Ok(Sought::Several(names)) = here.seek(None) else {
+    let Ok(Sought::Several { folders, more }) = here.seek(None) else {
         panic!("one was chosen");
     };
-    assert_eq!(names, ["skills/one", "skills/two"]);
+    assert_eq!(folders, ["skills/one", "skills/two"]);
+    assert!(!more);
     // By its own name, whatever its folder is called
     assert_eq!(here.one(Some("skills/two")).name, "other");
     assert!(here.why(Some("skills")).contains("no SKILL.md"));
@@ -161,6 +162,37 @@ fn what_cannot_be_a_skill_is_refused_and_leaves_nothing() {
     assert!(why.contains("they are links"), "{why}");
     assert!(here.there().is_empty());
     assert!(installed(&here.place).unwrap().is_empty());
+}
+
+/// On a disk that takes both names for one, it would be found and then missed.
+#[test]
+fn the_instructions_are_in_a_file_of_exactly_that_name() {
+    let here = Here::new();
+    here.write("review/skill.md", "---\ndescription: x\n---\n");
+    let why = here.why(Some("review"));
+    assert!(why.contains("SKILL.md"), "{why}");
+}
+
+#[test]
+fn a_skill_holds_no_more_than_somebody_can_look_at() {
+    let here = Here::new();
+    here.skill("", "name: review\ndescription: x\n", "");
+    let large = std::fs::File::create(here.source.join("large")).unwrap();
+    large.set_len(MOST.file + 1).unwrap();
+    assert!(here.why(None).contains("a file in it is larger than 5 MiB"));
+    std::fs::remove_file(here.source.join("large")).unwrap();
+    for n in 0..MOST.entries {
+        here.write(&n.to_string(), "");
+    }
+    assert!(here.why(None).contains("more than 1000 files"));
+    let reference = seek(
+        &here.place.skills(),
+        &here.source.display().to_string(),
+        None,
+        Some("v1"),
+        &|| false,
+    );
+    assert!(reference.is_err_and(|why| why.contains("no branches")));
 }
 
 #[test]
@@ -202,6 +234,9 @@ fn what_has_changed_since_it_was_shown_is_not_installed() {
         let found = here.one(None);
         change(&found.folder());
         assert!(install(&here.place, found).is_err());
+        let found = here.one(None);
+        change(&found.folder());
+        assert!(hand_over(found).is_err());
         assert!(here.there().is_empty());
         assert!(installed(&here.place).unwrap().is_empty());
     }
@@ -224,6 +259,9 @@ fn an_update_replaces_the_whole_skill_and_its_record() {
     assert_eq!(different.gone, ["old"]);
     // Also what the person did to it goes
     std::fs::write(here.place.skills().join("review/mine"), "").unwrap();
+    let other = here.one(None);
+    std::fs::write(other.folder().join("SKILL.md"), "other").unwrap();
+    assert!(replace(&here.place, other).is_err());
     replace(&here.place, found).unwrap();
     let folder = here.place.skills().join("review");
     let now = fingerprints(&folder).unwrap();
@@ -284,4 +322,22 @@ fn installations_at_the_same_time_leave_one_whole_skill() {
     let record = installed(&here.place).unwrap();
     let now = fingerprints(&here.place.skills().join("review")).unwrap();
     assert_eq!(record["review"].files, now);
+}
+
+/// Each of them reads the record, adds to it and writes it.
+#[test]
+fn installing_several_at_the_same_time_loses_no_record() {
+    let here = Here::new();
+    let names: Vec<_> = (0..12).map(|n| format!("skill-{n:02}")).collect();
+    for name in &names {
+        here.skill(name, &format!("name: {name}\ndescription: x\n"), "");
+    }
+    std::thread::scope(|scope| {
+        for name in &names {
+            scope.spawn(|| install(&here.place, here.one(Some(name))).unwrap());
+        }
+    });
+    let records: Vec<_> = installed(&here.place).unwrap().into_keys().collect();
+    assert_eq!(records, names);
+    assert_eq!(here.there(), names);
 }

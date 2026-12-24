@@ -3,20 +3,22 @@
 //! What has to be read before an answer goes there too, and not to an output
 //! that somebody may have sent elsewhere.
 
+use lattice::view::printable;
 use lattice::CancellationToken;
 
-pub(super) use imp::{interrupts, Terminal};
+pub(super) use imp::{clears, interrupts, Terminal};
 
 #[cfg(unix)]
 mod imp {
     use std::fs::File;
     use std::io::{ErrorKind, Read, Write};
     use std::os::fd::AsRawFd;
+    use std::path::PathBuf;
     use std::sync::{Mutex, Once};
 
     use super::CancellationToken;
 
-    pub(in super::super) struct Terminal(File);
+    pub(crate) struct Terminal(File);
 
     const NO_TERMINAL: &str = "this needs a terminal, because it asks you before it goes on";
 
@@ -68,11 +70,29 @@ mod imp {
         }
     }
 
-    /// The server that Ctrl-C has to end first. It is in a group of its own, so
-    /// the terminal does not reach it.
+    /// What Ctrl-C has to end first. It is in a group of its own, so the terminal
+    /// does not reach it.
     static RUNNING: Mutex<Option<CancellationToken>> = Mutex::new(None);
 
-    pub(in super::super) struct Interruptible;
+    /// What Ctrl-C takes away when it ends Lattice.
+    static WAITING: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+    pub(crate) struct Clears;
+
+    impl Drop for Clears {
+        fn drop(&mut self) {
+            *WAITING.lock().unwrap_or_else(|error| error.into_inner()) = None;
+        }
+    }
+
+    /// Until the result is dropped, Ctrl-C at a question also takes this folder
+    /// away. It is one that waits for the answer.
+    pub(crate) fn clears(folder: PathBuf) -> Clears {
+        *WAITING.lock().unwrap_or_else(|error| error.into_inner()) = Some(folder);
+        Clears
+    }
+
+    pub(crate) struct Interruptible;
 
     impl Drop for Interruptible {
         fn drop(&mut self) {
@@ -82,14 +102,20 @@ mod imp {
 
     /// Until the result is dropped, Ctrl-C cancels this. Otherwise it ends
     /// Lattice.
-    pub(in super::super) fn interrupts(cancel: &CancellationToken) -> Interruptible {
+    pub(crate) fn interrupts(cancel: &CancellationToken) -> Interruptible {
         static LISTEN: Once = Once::new();
         LISTEN.call_once(|| {
             let _ = ctrlc::set_handler(|| {
                 let running = RUNNING.lock().unwrap_or_else(|error| error.into_inner());
                 match &*running {
                     Some(running) => running.cancel(),
-                    None => std::process::exit(130),
+                    None => {
+                        let waiting = WAITING.lock().unwrap_or_else(|e| e.into_inner());
+                        if let Some(folder) = &*waiting {
+                            let _ = std::fs::remove_dir_all(folder);
+                        }
+                        std::process::exit(130)
+                    }
                 }
             });
         });
@@ -102,7 +128,7 @@ mod imp {
 mod imp {
     use super::CancellationToken;
 
-    pub(in super::super) struct Terminal;
+    pub(crate) struct Terminal;
 
     impl Terminal {
         pub fn open() -> Result<Self, String> {
@@ -119,5 +145,50 @@ mod imp {
         }
     }
 
-    pub(in super::super) fn interrupts(_: &CancellationToken) {}
+    pub(crate) fn interrupts(_: &CancellationToken) {}
+
+    pub(crate) fn clears(_: std::path::PathBuf) {}
+}
+
+/// One word as a shell would need it, so that its ends can be seen.
+pub(super) fn quoted(word: &str) -> String {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "_./:-=+@%,".contains(c);
+    match !word.is_empty() && word.chars().all(plain) {
+        true => word.into(),
+        false => {
+            // In one line, so that no part of it looks like one of ours
+            let word = printable(&word.replace('\'', r"'\''")).replace('\n', r"\u{a}");
+            format!("'{word}'")
+        }
+    }
+}
+
+/// Somebody else's text, which must not pass for ours. The lines are broken here and not by the terminal, which would go on without
+/// a bar.
+pub(super) fn barred(text: &str, width: usize) -> String {
+    const BAR: &str = "    | ";
+    let room = width.saturating_sub(BAR.len() + 1).max(20);
+    let mut shown = String::new();
+    for line in text.split('\n') {
+        shown += BAR;
+        let mut used = 0;
+        let mut rest = line.chars().peekable();
+        while let Some(c) = rest.next() {
+            // The selector takes no place, and makes the symbol before it wide
+            let columns = match (c, rest.peek()) {
+                ('\u{fe0f}', _) => 0,
+                (c, Some('\u{fe0f}')) => 1 + lattice::wrap::char_cols(c),
+                (c, _) => lattice::wrap::char_cols(c),
+            };
+            if used + columns > room {
+                shown.push('\n');
+                shown += BAR;
+                used = 0;
+            }
+            shown.push(c);
+            used += columns;
+        }
+        shown.push('\n');
+    }
+    shown
 }

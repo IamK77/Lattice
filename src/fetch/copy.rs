@@ -7,16 +7,35 @@ use std::path::{Path, PathBuf};
 use super::{failed, quoted, FetchError, ROOM};
 
 /// How much a source may hold.
-pub(super) struct Most {
+pub(crate) struct Most {
     /// Files and folders, those included that are not copied
     pub entries: usize,
     pub bytes: u64,
+    /// In one file
+    pub file: u64,
 }
 
-pub(super) const MOST: Most = Most {
+pub(crate) const MOST: Most = Most {
     entries: 10_000,
     bytes: 100 << 20,
+    file: 100 << 20,
 };
+
+/// What Python and the Finder put beside the files that they touch. None of it
+/// belongs to the work.
+const BYPRODUCTS: [&str; 2] = ["__pycache__", ".DS_Store"];
+
+pub(crate) fn is_byproduct(name: &std::ffi::OsStr) -> bool {
+    BYPRODUCTS.iter().any(|known| name == *known)
+}
+
+/// The same in any letter case. To a disk that ignores it, `__PYCACHE__` in a
+/// source is the cache, and what is in there runs in place of the scripts.
+pub(crate) fn may_be_byproduct(name: &std::ffi::OsStr) -> bool {
+    BYPRODUCTS
+        .iter()
+        .any(|known| name.eq_ignore_ascii_case(known))
+}
 
 const DEPTH: usize = 32;
 
@@ -125,7 +144,7 @@ impl Copy<'_> {
     fn one(&mut self, entry: &DirEntry, to: &Path, depth: usize) -> Result<(), FetchError> {
         let (from, name) = (entry.path(), entry.file_name());
         let kind = entry.file_type().map_err(broken)?;
-        if name.eq_ignore_ascii_case(".git") {
+        if name.eq_ignore_ascii_case(".git") || may_be_byproduct(&name) {
             return Ok(());
         }
         if kind.is_dir() {
@@ -164,12 +183,20 @@ impl Copy<'_> {
             .create_new(true)
             .open(to)
             .map_err(broken)?;
+        let mut size = 0;
         // By portions, so that a file that takes long can be given up
         loop {
             (self.go_on)()?;
             let copied = io::copy(&mut (&mut from).take(1 << 20), &mut new).map_err(broken)?;
             if copied == 0 {
                 break;
+            }
+            size += copied;
+            if size > self.most.file {
+                return Err(failed(format!(
+                    "a file in it is larger than {} MiB",
+                    self.most.file >> 20
+                )));
             }
             self.bytes += copied;
             if self.bytes > self.most.bytes {

@@ -3,7 +3,9 @@
 //!
 //! The record says where a skill is from and what each of its files was when
 //! the person agreed to it. One that is different now is not used. A folder
-//! without a record is one that the person made, and is theirs to change.
+//! without a record is one that the person made, and is theirs to change. What
+//! Python or the Finder put beside the files they touch does not count: using a
+//! skill would switch it off.
 //!
 //! The record is written before the folder gets its place. If that is cut
 //! short, there is a record without a folder, and never an installed skill that
@@ -17,8 +19,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 
-use crate::components::skill_library;
-use crate::fetch::{self, FetchError, Fetched, NotPlaced};
+use crate::components::skill_library::{self, Starts};
+use crate::fetch::{self, FetchError, Fetched, Most, NotPlaced};
 use crate::json_file::{self, Document};
 use crate::view::printable;
 
@@ -32,6 +34,13 @@ const VERSION: u64 = 1;
 /// agree, and the model is not given more either.
 pub const LONGEST: u64 = 256 << 10;
 
+/// What one skill may hold. Whoever has to look at it cannot look at more.
+const MOST: Most = Most {
+    entries: 1000,
+    bytes: 50 << 20,
+    file: 5 << 20,
+};
+
 /// So many skills of one source are named to choose from.
 const NAMED: usize = 50;
 
@@ -40,6 +49,11 @@ const NAMED: usize = 50;
 pub struct Place(pub PathBuf);
 
 impl Place {
+    pub fn of_person() -> Self {
+        let home = std::env::var_os("HOME").unwrap_or_else(|| ".".into());
+        Self(PathBuf::from(home).join(".lattice"))
+    }
+
     pub fn skills(&self) -> PathBuf {
         self.0.join("skills")
     }
@@ -68,6 +82,12 @@ pub struct FileRecord {
     pub executable: bool,
 }
 
+impl FileRecord {
+    pub fn is_of(&self, content: &[u8]) -> bool {
+        self.sha256 == format!("{:x}", Sha256::digest(content))
+    }
+}
+
 pub type FileRecords = BTreeMap<String, FileRecord>;
 
 /// What the person agreed to.
@@ -89,6 +109,8 @@ pub struct Candidate {
     pub unsupported: Vec<String>,
     /// What of the source did not come along
     pub left_out: Option<String>,
+    /// Whether the model may start it, and whether the person may
+    pub starts: Starts,
     installed: Installed,
     fetched: Fetched,
 }
@@ -104,8 +126,11 @@ pub struct Shown {
 
 pub enum Sought {
     One(Box<Candidate>),
-    /// The source has several, each named by its folder
-    Several(Vec<String>),
+    /// The source has several, each named by its folder, and maybe more
+    Several {
+        folders: Vec<String>,
+        more: bool,
+    },
 }
 
 /// Get a skill from `source` into a folder of its own within `library`, which
@@ -124,7 +149,7 @@ pub fn seek(
     let obtained = fetch::obtain(source, reference, library, cancelled).map_err(said)?;
     let mut path = path.map(str::to_string);
     if path.is_none() {
-        let folders = obtained.folders_with("SKILL.md", NAMED);
+        let folders = obtained.folders_with("SKILL.md", NAMED + 1);
         let names: Vec<_> = folders.iter().map(|path| path.to_string_lossy()).collect();
         match &names[..] {
             [] => return Err("there is no SKILL.md in it".to_string()),
@@ -132,9 +157,10 @@ pub fn seek(
             [first, ..] if first.is_empty() => {}
             [only] => path = Some(only.to_string()),
             _ => {
-                return Ok(Sought::Several(
-                    names.iter().map(|n| n.to_string()).collect(),
-                ))
+                return Ok(Sought::Several {
+                    folders: names.iter().take(NAMED).map(|n| n.to_string()).collect(),
+                    more: names.len() > NAMED,
+                })
             }
         }
     }
@@ -152,7 +178,7 @@ pub fn seek(
         commit: obtained.commit.clone(),
     };
     let fetched = obtained
-        .take(path.as_deref().map(Path::new), cancelled)
+        .take(path.as_deref().map(Path::new), &MOST, cancelled)
         .map_err(said)?;
     candidate(origin, fetched).map(|one| Sought::One(Box::new(one)))
 }
@@ -178,6 +204,11 @@ fn candidate(origin: Origin, fetched: Fetched) -> Result<Candidate, String> {
     let named = origin.path.as_deref().unwrap_or(&origin.source);
     let (name, front) = skill_library::identify(&text, &fetch::source_basename(named))?;
     let files = fingerprints(&folder)?;
+    // A disk that ignores letter case finds "skill.md" as well, and another one
+    // does not
+    if !files.contains_key("SKILL.md") {
+        return Err("its instructions have to be in a file called exactly SKILL.md".into());
+    }
     let shown = files
         .iter()
         .map(|(path, file)| show(&folder, path, file.executable))
@@ -185,6 +216,7 @@ fn candidate(origin: Origin, fetched: Fetched) -> Result<Candidate, String> {
     let unsupported = unsupported(&front, &text, &files);
     Ok(Candidate {
         name,
+        starts: Starts::read(&front),
         text,
         files: shown,
         unsupported,
@@ -202,6 +234,11 @@ impl Candidate {
     /// Where its files can be looked at until it is installed or dropped.
     pub fn folder(&self) -> PathBuf {
         self.fetched.folder()
+    }
+
+    /// All that is there of it until then.
+    pub fn room(&self) -> PathBuf {
+        self.fetched.room()
     }
 
     pub fn installed(&self) -> &Installed {
@@ -299,6 +336,9 @@ fn not_placed(name: &str, error: NotPlaced) -> String {
 
 /// Whether what is about to be installed is still what was shown.
 fn unchanged(installed: &Installed, fetched: &Fetched) -> Result<(), String> {
+    if !fetched.folder().is_dir() {
+        return Err("it waited too long for the answer, and was cleared away. Try again".into());
+    }
     match fingerprints(&fetched.folder())? == installed.files {
         true => Ok(()),
         false => Err("its files have changed since they were shown. Nothing was installed".into()),
@@ -388,8 +428,8 @@ impl Differences {
     }
 }
 
-/// Every file in a skill, by its path in it. What is no regular file cannot be
-/// told apart from what it was, so there must be none.
+/// Every file in a skill, by its path in it, but for byproducts. What is no
+/// regular file cannot be told apart from what it was, so there must be none.
 pub fn fingerprints(folder: &Path) -> Result<FileRecords, String> {
     let mut files = FileRecords::new();
     let mut ahead = vec![folder.to_path_buf()];
@@ -402,6 +442,9 @@ pub fn fingerprints(folder: &Path) -> Result<FileRecords, String> {
         for entry in entries {
             let entry = entry.map_err(|e| cannot(&directory, &e))?;
             let path = entry.path();
+            if fetch::is_byproduct(&entry.file_name()) {
+                continue;
+            }
             let about = entry.metadata().map_err(|e| cannot(&path, &e))?;
             if about.is_dir() {
                 ahead.push(path);
@@ -444,18 +487,33 @@ fn is_executable(_: &std::fs::Metadata) -> bool {
     false
 }
 
+/// Whether the file at `path` in `folder` looks like something that can be run.
+pub fn is_script(folder: &Path, path: &str) -> bool {
+    let about = folder.join(path).symlink_metadata();
+    let executable = about.is_ok_and(|about| about.is_file() && is_executable(&about));
+    show(folder, path, executable).is_ok_and(|file| file.script)
+}
+
+/// The same for one that is not there any more, by what is on record of it.
+pub fn was_script(path: &str, record: &FileRecord) -> bool {
+    record.executable || has_script_ending(path)
+}
+
+fn has_script_ending(path: &str) -> bool {
+    let extension = Path::new(path).extension().and_then(|end| end.to_str());
+    extension.is_some_and(|end| SCRIPTS.contains(&end.to_ascii_lowercase().as_str()))
+}
+
 fn show(folder: &Path, path: &str, executable: bool) -> Result<Shown, String> {
     let cannot = |error: std::io::Error| format!("{}: {error}", printable(path));
     let at = folder.join(path);
     let mut beginning = [0; 2];
     let mut file = std::fs::File::open(&at).map_err(cannot)?;
     let read = file.read(&mut beginning).map_err(cannot)?;
-    let extension = Path::new(path).extension().and_then(|end| end.to_str());
-    let known = extension.is_some_and(|end| SCRIPTS.contains(&end.to_ascii_lowercase().as_str()));
     Ok(Shown {
         path: path.to_string(),
         bytes: file.metadata().map_err(cannot)?.len(),
-        script: executable || known || beginning[..read] == *b"#!",
+        script: executable || has_script_ending(path) || beginning[..read] == *b"#!",
     })
 }
 
@@ -467,6 +525,9 @@ const SCRIPTS: &[&str] = &[
     "fish",
     "py",
     "pyw",
+    "pyc",
+    "pyo",
+    "pyz",
     "js",
     "mjs",
     "cjs",
@@ -511,15 +572,8 @@ const KNOWN: &[&str] = &[
 ];
 
 fn unsupported(front: &Value, text: &str, files: &FileRecords) -> Vec<String> {
+    // Ours first. There can be any number of the others, and not all are shown.
     let mut found = Vec::new();
-    for field in front.as_object().into_iter().flat_map(Map::keys) {
-        if !KNOWN.contains(&field.as_str()) {
-            found.push(format!(
-                "the setting `{}`",
-                printable(&field.replace('\n', " "))
-            ));
-        }
-    }
     if front.get("allowed-tools").is_some() {
         found.push("`allowed-tools`: calls ask as they always do".to_string());
     }
@@ -528,6 +582,14 @@ fn unsupported(front: &Value, text: &str, files: &FileRecords) -> Vec<String> {
     }
     if files.contains_key("agents/openai.yaml") {
         found.push("the settings for Codex in agents/openai.yaml".to_string());
+    }
+    for field in front.as_object().into_iter().flat_map(Map::keys) {
+        if !KNOWN.contains(&field.as_str()) {
+            found.push(format!(
+                "the setting `{}`",
+                printable(&field.replace('\n', " "))
+            ));
+        }
     }
     found
 }

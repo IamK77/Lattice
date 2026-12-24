@@ -19,9 +19,11 @@ The open specification still uses YAML plus Markdown, not a replacement format. 
 
 ## What the current implementation actually does
 
-- Scans configured project roots; defaults are `.lattice/skills`, `.agents/skills`, `.claude/skills`, in that order. It does not automatically discover home/ancestor directories. Files somewhere on the machine are not evidence of installation in the active library.
+- Scans `~/.lattice/skills`, which is the person's own, and then `.lattice/skills`, `.agents/skills` and `.claude/skills` of the project, in that order. The first one of a name counts. It does not look in other home or ancestor directories. Files somewhere on the machine are not evidence of installation in the active library.
 - Reads a skill of the project only if its `SKILL.md` really lies in the project: the repository, or the working directory outside a repository. A link within it is followed. A skill that links elsewhere stays in the model's list as unavailable, with the reason, and is not read. A library outside the project that a custom assembly names in `dirs` may link anywhere.
-- Installs, with `InstallSkill`, from a folder on this machine or an `https://` address of a Git repository, whose root has the `SKILL.md`. Git runs without the person's settings and passwords, so a private repository, or one with files in Git LFS or with submodules, has to be cloned first and given as a folder. A source may hold 100 MiB and 10,000 files and folders. Links, pipes and `.git` folders are not taken along; the answer names what is missing. Nothing is installed through a link out of the project.
+- Installs with `lattice skill add`, from a folder on this machine or an `https://` address of a Git repository, after showing the whole `SKILL.md`, the names of the other files, and what of it Lattice does not support. See [Skills](skills.md). In the standard assembly `InstallSkill`, which the model calls, only names that command. In an assembly of your own, the component `skill-installer` still installs after you agreed to the source.
+- Compares a skill that was installed for all projects with its record each time it is loaded. One that has changed is not used until it is updated or removed.
+- Honors `disable-model-invocation: true`, which keeps a skill for `/name`, and `user-invocable: false`, which keeps it for the model.
 - Gives each skill one line in the model's list. Line breaks in a description become spaces, characters that cannot be seen are left out, and an unusable skill is listed with a reason that does not repeat its text; `LoadSkill` gives the details.
 - Validates names and descriptions, permits a missing name by taking the directory name, and requires a present name to match the directory. Names remain ASCII lowercase letters/digits/single hyphens. The specification's Unicode wording is ambiguous; this delivery does not silently broaden path/name rules.
 - Accepts string and string-list `allowed-tools`. This is syntax compatibility only: neither form changes tool grants or the authorization path.
@@ -35,12 +37,12 @@ A reserved-name skill is not yet available through a separate structured selecti
 
 These remain open in #59:
 
-- Human/model invocation controls (`disable-model-invocation`, `user-invocable`, OpenAI `policy.allow_implicit_invocation`) are not yet enforced. Do not rely on those declarations as current restrictions.
+- OpenAI's `policy.allow_implicit_invocation` in `agents/openai.yaml` is not enforced. Do not rely on it as a restriction.
 - Positional/named arguments, escaped placeholders and exact host parameter semantics are not implemented. The current whole-string replacement can misinterpret indexed or similarly named placeholders; do not use those templates until the dedicated argument parser lands.
 - Host variables, dynamic commands, hooks, fork/agent context, model overrides and explicit external dependencies do not have the required compatibility diagnostics/enforcement yet. Successful parsing or installation is not proof that such a skill works here.
 - Invalid/shadowed entries, unreadable roots and unsupported metadata do not yet have the shared diagnostic catalog or complete human-facing presentation required by #59.
 - Lattice's schema is an implementation compatibility profile, not an official schema shipped by Agent Skills. It remains more permissive about `metadata` values and empty `compatibility` than the current open specification. The open specification requires string metadata values and nonempty compatibility when present; stricter validation/migration needs explicit follow-up coverage.
-- The runtime consumer/installer remain split. Unified authorized prepare/commit installation, source/index adapters, preview/recovery and complete TUI management are later #59 slices. The source review does not implement a marketplace or activate any plugin capabilities.
+- The runtime consumer/installer remain split. Installation by the model with a preview, marketplaces and management in the terminal interface are later #59 slices. The source review does not implement a marketplace or activate any plugin capabilities.
 
 The #59 handoff intentionally specifies some future behavior that differs from Claude, including errors for missing positional arguments. That is a Lattice contract choice, not claimed host parity. Known unmet runtime dependencies must remain explicit; merely finding a command in `PATH` is not version verification.
 

@@ -41,6 +41,7 @@ const LOOKS: usize = 4;
 const WHOLE: Most = Most {
     entries: 2 * MOST.entries,
     bytes: 3 * MOST.bytes,
+    file: MOST.file,
 };
 
 /// How git is run. All paths are absolute, and `home` is an empty folder.
@@ -270,7 +271,9 @@ fn watch(child: &mut Child, into: &Path, go_on: GoOn) -> Result<bool, FetchError
         go_on()?;
         looks += 1;
         if looks % LOOKS == 0 && exceeds(into, &WHOLE) {
-            return Err(failed("the repository is too large"));
+            return Err(failed(
+                "the repository is too large to get here. Clone it yourself and give the folder",
+            ));
         }
         std::thread::sleep(LOOK_AGAIN);
     }

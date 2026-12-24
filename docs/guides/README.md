@@ -12,6 +12,7 @@ Choose the task you want to complete, from obtaining a program to everyday use.
 | Add or adjust a model connection | [Model configuration](model-configuration.md) |
 | Find provider presets, regions and verification limits | [Model providers](model-providers.md) |
 | Use the tools of MCP servers | [MCP servers](mcp-servers.md) |
+| Install, update and remove skills | [Skills](skills.md) |
 | Understand skill formats and current host-compatibility gaps | [Skill compatibility](skill-compatibility.md) |
 | Find the cause of a problem | [Troubleshooting](troubleshooting.md) |
 | Set up the optional desktop tools | [Desktop setup](desktop.md) |

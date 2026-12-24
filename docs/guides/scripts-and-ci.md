@@ -48,7 +48,7 @@ More about commands:
 - Commands start in the working directory or below. They get an empty input and none of the keys that Lattice uses; `LATTICE_PASS_KEYS` passes on the ones you name.
 - A command is waited for, however long it takes. What it leaves running with `&` is stopped when the run ends.
 
-Rules and skills of the project are used as in the terminal. `--ignore-project` leaves them out. Experts, the browser, desktop control, timers, watches, installed components and an assembly of your own are not available here.
+Rules and skills are used as in the terminal. `--ignore-project` leaves out those of the project, and keeps the skills that you installed for yourself. Experts, the browser, desktop control, timers, watches, installed components and an assembly of your own are not available here.
 
 The working directory is the one you start Lattice in. If `LATTICE_WORKSPACE` names another one, `-p` does not start.
 

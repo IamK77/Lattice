@@ -11,8 +11,12 @@ mod process_commands;
 mod setup;
 #[path = "lattice/signals.rs"]
 mod signals;
+#[path = "lattice/skill_commands.rs"]
+mod skill_commands;
 #[path = "lattice/startup.rs"]
 mod startup;
+#[path = "lattice/terminal.rs"]
+mod terminal;
 #[path = "lattice/terminal_host.rs"]
 mod terminal_host;
 
@@ -23,6 +27,7 @@ fn main() -> std::io::Result<()> {
         cli::Command::Tui(resume) => terminal_host::run_tui(resume, startup),
         cli::Command::Print(args) => std::process::exit(print::run(args)),
         cli::Command::Mcp(args) => std::process::exit(mcp_commands::run(args)),
+        cli::Command::Skill(args) => std::process::exit(skill_commands::run(args)),
         cli::Command::Recover(args) => process_commands::recover(args),
         cli::Command::Migrate(path) => process_commands::migrate(path),
         cli::Command::Verify(path) => process_commands::verify(path),

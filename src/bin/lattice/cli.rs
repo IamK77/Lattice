@@ -23,6 +23,8 @@ pub(super) enum Command {
     Print(Vec<OsString>),
     /// Servers of the person's own; its arguments are its own to read
     Mcp(Vec<OsString>),
+    /// Skills of the person's own; the same
+    Skill(Vec<OsString>),
     Recover(Vec<String>),
     Migrate(PathBuf),
     Verify(PathBuf),
@@ -72,6 +74,7 @@ pub(super) fn parse(
             "usage: lattice --verify-ledger SEGMENTED_LEDGER_DIRECTORY",
         )?),
         Some("mcp") => Command::Mcp(tail.collect()),
+        Some("skill") => Command::Skill(tail.collect()),
         Some("serve") => Command::Serve,
         Some("component") => Command::Component(tail.next().map(text)),
         Some("prompt") => Command::Prompt,
@@ -120,13 +123,17 @@ pub(super) fn print_help() {
            --output text|json|events  the answer, one JSON object, or JSON lines as it runs\n    \
            --resume NAME, -c        go on with a conversation, or with the last one of -p here\n    \
            --max-tool-rounds N      answer after N rounds of tool calls\n    \
-           --ignore-project         leave out the project's rules and skills\n                   \
+           --ignore-project         leave out the project's rules and skills, not your own\n                   \
          Without TASK, -p comes last. Write -p=\"$TEXT\" for a text from somewhere else.\n                   \
          Exit code: 0 answered, 1 no complete answer, 2 not started, 130/143 stopped.\n  \
          lattice mcp add NAME -- COMMAND [ARGUMENT]...\n                   \
          use the tools of an MCP server; you confirm them first\n  \
          lattice mcp check [NAME] | list | remove NAME\n                   \
          look at the servers' tools again, list the servers, or take one out\n  \
+         lattice skill add SOURCE [--path FOLDER] [--ref NAME] [--project]\n                   \
+         install a skill from a folder or a Git repository; you see it first\n  \
+         lattice skill list | update NAME | remove NAME\n                   \
+         list the skills, get one again from its source, or take one out\n  \
          lattice --recover PATH [--offset BYTES] [--bytes COUNT]\n                   \
          inspect a bounded raw window without credentials, assembly, or writes\n  \
          lattice --migrate-ledger OFFLINE_LEGACY.jsonl\n                   copy to a segmented ledger, retaining original files (requires lsof)\n  \

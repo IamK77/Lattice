@@ -16,6 +16,8 @@ use crate::view::printable;
 
 mod copy;
 mod git;
+
+pub(crate) use copy::{is_byproduct, may_be_byproduct, Most};
 #[cfg(test)]
 mod tests;
 
@@ -47,6 +49,7 @@ fn failed(why: impl Into<String>) -> FetchError {
 
 /// A source that is here, with nothing chosen from it yet. Dropping it takes
 /// away what was fetched.
+#[derive(Debug)]
 pub(crate) struct Obtained {
     room: tempfile::TempDir,
     library: PathBuf,
@@ -75,6 +78,11 @@ pub(crate) enum NotPlaced {
 impl Fetched {
     pub fn folder(&self) -> PathBuf {
         self.room.path().join("content")
+    }
+
+    /// The folder of its own that all of it is in.
+    pub fn room(&self) -> PathBuf {
+        self.room.path().to_path_buf()
     }
 
     /// Take what has this name in the library out of the way. It goes when this
@@ -149,9 +157,10 @@ impl Source {
         }
         if !url.username().is_empty() || url.password().is_some() {
             return Err(
-                "the address holds a name or a password. The record of this conversation has \
-                 it now, so change the password if it is a real one. Then clone the repository \
-                 yourself and give the folder"
+                "the address holds a name or a password. It stays wherever the address was \
+                 written: in the record of a conversation, or in the history of your shell. \
+                 Change the password if it is a real one, clone the repository yourself, and \
+                 give the folder"
                     .to_string(),
             );
         }
@@ -165,7 +174,7 @@ pub(crate) fn fetch(
     library: &Path,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<Fetched, FetchError> {
-    obtain(source, None, library, cancelled)?.take(None, cancelled)
+    obtain(source, None, library, cancelled)?.take(None, &copy::MOST, cancelled)
 }
 
 /// Get `source`, for a repository at `reference`: a branch, a tag or a commit.
@@ -274,6 +283,7 @@ impl Obtained {
     pub fn take(
         self,
         folder: Option<&Path>,
+        most: &Most,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<Fetched, FetchError> {
         let from = match folder {
@@ -282,7 +292,7 @@ impl Obtained {
         };
         let content = self.room.path().join("content");
         let begun = self.begun;
-        let left_out = copy::folder(&from, &content, self.room.path(), &copy::MOST, &|| {
+        let left_out = copy::folder(&from, &content, self.room.path(), most, &|| {
             go_on(begun, TIME, cancelled)
         })?;
         Ok(Fetched {

@@ -20,7 +20,11 @@ fn fetch_from(
     time: Duration,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<Fetched, FetchError> {
-    obtain_from(source, None, protocol, library, time, cancelled)?.take(None, cancelled)
+    obtain_from(source, None, protocol, library, time, cancelled)?.take(
+        None,
+        &copy::MOST,
+        cancelled,
+    )
 }
 
 fn folder_from(source: &Path, library: &Path) -> Result<Fetched, FetchError> {
@@ -248,7 +252,11 @@ fn a_folder_that_is_filled_is_measured_while_it_is() {
     std::fs::create_dir(folder.path().join("below")).unwrap();
     std::fs::write(folder.path().join("below/file"), [0; 5000]).unwrap();
     symlink("/", folder.path().join("everything")).unwrap();
-    let than = |entries, bytes| Most { entries, bytes };
+    let than = |entries, bytes| Most {
+        entries,
+        bytes,
+        file: 0,
+    };
     assert!(!exceeds(folder.path(), &than(3, 10_000)));
     assert!(exceeds(folder.path(), &than(2, 10_000)));
     assert!(exceeds(folder.path(), &than(3, 4000)));
@@ -263,7 +271,11 @@ fn the_number_of_files_is_limited_too() {
     std::fs::create_dir(from.join(".git")).unwrap();
     symlink("a", from.join("link")).unwrap();
     let copied = |to: &str, entries| {
-        let most = Most { entries, bytes: 0 };
+        let most = Most {
+            entries,
+            bytes: 0,
+            file: 0,
+        };
         copy::folder(&from, &base.path().join(to), base.path(), &most, &|| Ok(()))
     };
     assert!(copied("enough", 4).is_ok());
@@ -698,7 +710,7 @@ case " $* " in *' clone '*|*' init '*) mkdir "$last";; esac"#,
     let log = Path::new(programs.unwrap()).join("git.log");
     let asked = |reference: &str| {
         let _ = std::fs::remove_file(&log);
-        let obtained = obtain(reference).ok().expect("obtained");
+        let obtained = obtain(reference).expect("obtained");
         assert_eq!(obtained.commit.as_deref(), Some(COMMIT));
         let room = obtained.room.path().display().to_string();
         let said = std::fs::read_to_string(&log)
@@ -775,9 +787,9 @@ fn a_repository_gives_the_state_that_is_asked_for() {
     ] {
         let path = library.path();
         let obtained = obtain_from(&url, reference, "file", path, LONG, &|| false);
-        let obtained = obtained.ok().expect("obtained");
+        let obtained = obtained.expect("obtained");
         assert_eq!(obtained.commit.as_ref(), Some(commit), "{reference:?}");
-        let fetched = obtained.take(None, &|| false).unwrap();
+        let fetched = obtained.take(None, &copy::MOST, &|| false).unwrap();
         let read = std::fs::read_to_string(fetched.folder().join("SKILL.md"));
         assert_eq!(read.unwrap(), text);
         assert_eq!(all_in(&fetched.folder()), ["SKILL.md"]);
@@ -801,12 +813,12 @@ fn one_folder_of_a_source_is_chosen_without_leaving_it() {
     let source = from.path().display().to_string();
     let obtain = || {
         let obtained = obtain(&source, None, library.path(), &|| false);
-        obtained.ok().expect("obtained")
+        obtained.expect("obtained")
     };
     let all = obtain().folders_with("SKILL.md", 100);
     assert_eq!(all, [Path::new("c"), Path::new("e"), Path::new("a/b")]);
     assert_eq!(obtain().folders_with("SKILL.md", 2).len(), 2);
-    let take = |path: &str| obtain().take(Some(Path::new(path)), &|| false);
+    let take = |path: &str| obtain().take(Some(Path::new(path)), &copy::MOST, &|| false);
     for path in ["a/b", "./a/b/"] {
         let fetched = take(path).unwrap();
         assert_eq!(all_in(&fetched.folder()), ["SKILL.md"]);

@@ -142,9 +142,18 @@ pub fn unattended_assembly(
         set("shell", "unattended", json!(true))?;
         set("shell", "root", json!(root))?;
     }
+    // The person's own are not the project's
+    let mut no_skills = false;
     if run.ignore_project {
-        set("skills", "dirs", json!([]))?;
-        set("skills", "prompt", Value::Null)?;
+        let own = crate::skills::Place::of_person();
+        let dirs = [own.skills().display().to_string()];
+        let listing = skill_library::listing_prompt(&dirs);
+        // The person can still start one that the model does not see
+        no_skills = listing.is_none();
+        set("skills", "dirs", json!(dirs))?;
+        set("skills", "prompt", json!(listing))?;
+    }
+    if no_skills {
         assembly.wires.retain(|wire| wire.to != "skills.execute");
     }
     // The component says itself how it works in such a run
@@ -163,7 +172,7 @@ pub fn unattended_assembly(
     offer(fs_tools::WRITER, fs_tools::write_decls(Some(root)));
     offer(search_tools::NAME, search_tools::tool_decls(Some(root)));
     offer(shell_tools::NAME, shell_tools::unattended_decls(root));
-    if run.ignore_project {
+    if no_skills {
         offer(skill_library::CONSUMER, Vec::new());
     }
     let mut parts = (registry, factories, assembly);

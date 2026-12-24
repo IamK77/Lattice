@@ -107,7 +107,8 @@ impl Execution {
         if self.v != 1 {
             return Err("unsupported expert execution snapshot version".into());
         }
-        let (local, mut factories) = preset::builtin_implementations();
+        let (mut local, mut factories) = preset::builtin_implementations();
+        preset::offer_the_command(&mut local, &self.assembly);
         for (name, captured) in &self.components {
             let current = local
                 .get(name)
