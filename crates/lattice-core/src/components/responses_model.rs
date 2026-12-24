@@ -72,6 +72,9 @@ pub struct ResponsesModel {
     /// Whether the service takes the system prompt in the input, as far as an
     /// answer has shown it. If not, it took `instructions`.
     takes_system_first: Option<bool>,
+    /// The last answer came to `instructions`, after server errors to the other
+    /// form. That can be chance; twice in a row it is not.
+    doubts_system_first: bool,
     key: Option<String>,
     client: reqwest::Client,
     runtime: tokio::runtime::Runtime,
@@ -87,6 +90,7 @@ impl ResponsesModel {
             config,
             reported: None,
             takes_system_first: None,
+            doubts_system_first: false,
             key,
             client: super::model_http::client(),
             runtime: tokio::runtime::Builder::new_current_thread()
@@ -297,29 +301,41 @@ impl Component for ResponsesModel {
                     "responses"
                 };
                 let token = ctx.cancellation();
-                let (tried, known) = (system_first, self.takes_system_first.is_some());
+                let tried = system_first;
+                let known =
+                    self.takes_system_first.is_some() || super::model_compat::is_openai(base);
+                let mut after_errors = false;
                 let result = self.runtime.block_on(async {
                     let tell = |words| ctx.notify(model_common::retry_notice(event, words));
                     let work = async {
                         let mut refusal: Option<String> = None;
                         let response = loop {
-                            let mut request = self.client
-                                .post(format!("{}/{endpoint}", base.trim_end_matches('/')))
-                                .bearer_auth(key)
-                                .json(&body);
-                            if trigger_compact {
-                                request = request.header("x-codex-beta-features", "remote_compaction_v2");
-                            }
+                            let build = |body: &Value| {
+                                let mut request = self.client
+                                    .post(format!("{}/{endpoint}", base.trim_end_matches('/')))
+                                    .bearer_auth(key)
+                                    .json(body);
+                                if trigger_compact {
+                                    request = request.header("x-codex-beta-features", "remote_compaction_v2");
+                                }
+                                request.build()
+                            };
+                            let old_form = (system_first && !known)
+                                .then(|| responses_wire::with_instructions(&body));
                             // Build once, inspect the already-encoded byte buffer; never
                             // serialize again just to measure its length.
-                            let request = match request.build() {
-                                Ok(request) => request,
-                                Err(problem) => return failure("transport.failed", &model_common::full_cause(&problem), "environment", false),
+                            let (request, other) = match (build(&body), old_form.as_ref().map(build).transpose()) {
+                                (Ok(request), Ok(other)) => (request, other),
+                                (Err(problem), _) | (_, Err(problem)) => return failure("transport.failed", &model_common::full_cause(&problem), "environment", false),
                             };
                             request_bytes = request.body().and_then(|body| body.as_bytes()).map(|bytes| bytes.len());
                             trace.checkpoint("request_encoded");
-                            let response = match super::model_http::send(&self.client, request, &token, &tell).await {
-                                Ok(response) => response,
+                            let sent = super::model_http::send_either(&self.client, request, other, &token, &tell).await;
+                            let response = match sent {
+                                Ok((response, to_other)) => {
+                                    after_errors = to_other;
+                                    response
+                                }
                                 Err(super::model_http::SendError::Cancelled) => return json!({"status":"cancelled"}),
                                 Err(problem) => {
                                     return failure(
@@ -333,6 +349,7 @@ impl Component for ResponsesModel {
                             trace.checkpoint("response_headers");
                             let status = response.status();
                             if status.is_success() {
+                                system_first &= !after_errors;
                                 break response;
                             }
                             let status = status.as_u16();
@@ -340,8 +357,8 @@ impl Component for ResponsesModel {
                             let mut said = format!("HTTP {status}: {text}");
                             // Services have their own words for not taking it, or
                             // none. So any refusal counts until one has worked.
-                            if system_first && !known && matches!(status, 400 | 422) {
-                                responses_wire::move_system_to_instructions(&mut body);
+                            if let (Some(old_form), 400 | 422) = (old_form, status) {
+                                body = old_form;
                                 (system_first, refusal) = (false, Some(said));
                                 continue;
                             }
@@ -497,7 +514,11 @@ impl Component for ResponsesModel {
                     }
                 });
                 if tried && result["status"] == "ok" {
-                    self.takes_system_first = Some(system_first);
+                    if after_errors && !self.doubts_system_first {
+                        self.doubts_system_first = true;
+                    } else {
+                        self.takes_system_first = Some(system_first);
+                    }
                 }
                 result
             }

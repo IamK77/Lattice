@@ -3,6 +3,7 @@
 //! stream failures are never replayed here. Intermediate failures stay inside
 //! one model call, where a notice tells the person about each of them, and
 //! cancellation wins over another attempt or a ready timer.
+use std::cell::Cell;
 use std::fmt;
 use std::future::Future;
 use std::time::Duration;
@@ -26,6 +27,9 @@ const UNREACHABLE: Duration = Duration::from_secs(60);
 /// The longest pause while that is so. With longer ones, there would be no try
 /// in the second half of that time.
 const UNREACHABLE_DELAY: Duration = Duration::from_secs(10);
+
+/// After so many server errors in a row, one try has the other form of a request.
+const ERRORS_BEFORE_OTHER_FORM: usize = 2;
 
 /// A connect timeout, and nothing else: a model may take minutes to answer, so an
 /// overall timeout would cut off real work.
@@ -85,9 +89,17 @@ struct Failure {
 }
 
 impl Failure {
-    fn of(outcome: &Result<Response, SendError>, service: &str) -> Option<Self> {
+    /// With `only_success`, no answer but a success is final.
+    fn of(
+        outcome: &Result<Response, SendError>,
+        service: &str,
+        only_success: bool,
+    ) -> Option<Self> {
         let (what, unreachable) = match outcome {
-            Ok(response) if retryable_status(response.status()) => {
+            Ok(response)
+                if retryable_status(response.status())
+                    || (only_success && !response.status().is_success()) =>
+            {
                 let status = response.status();
                 let reason = status.canonical_reason().unwrap_or("");
                 let what = format!("{service} answered {} {reason}", status.as_u16());
@@ -139,21 +151,55 @@ pub(super) async fn send(
     token: &CancellationToken,
     tell: &dyn Fn(String),
 ) -> Result<Response, SendError> {
+    let sent = send_either(client, request, None, token, tell).await;
+    sent.map(|(response, _)| response)
+}
+
+/// Like [`send`], for a service that may not take this form of the request. Some
+/// gateways report that as an error of their own, like an outage. So one of the
+/// tries, but not the last, has the `other` form, and counts only if it succeeds.
+/// There are not more tries for it.
+///
+/// Also returns whether the response is to the other form. It is a success then.
+pub(super) async fn send_either(
+    client: &Client,
+    request: Request,
+    other: Option<Request>,
+    token: &CancellationToken,
+    tell: &dyn Fn(String),
+) -> Result<(Response, bool), SendError> {
     let service = service(&request);
-    retry(
+    let (tries, errors) = (Cell::new(0), Cell::new(0));
+    let other = Cell::new(other);
+    let sent_other = Cell::new(false);
+    let response = retry(
         token,
-        || async {
-            let copy = request.try_clone().ok_or(SendError::NotReplayable)?;
-            client.execute(copy).await.map_err(SendError::Transport)
+        || {
+            let last = tries.replace(tries.get() + 1) == MAX_RETRIES;
+            let turn = match errors.get() {
+                ERRORS_BEFORE_OTHER_FORM if !last => other.take(),
+                _ => None,
+            };
+            sent_other.set(turn.is_some());
+            let copy = turn.or_else(|| request.try_clone());
+            async {
+                let copy = copy.ok_or(SendError::NotReplayable)?;
+                client.execute(copy).await.map_err(SendError::Transport)
+            }
         },
-        |outcome| Failure::of(outcome, &service),
+        |outcome| {
+            let error = matches!(outcome, Ok(response) if response.status().is_server_error());
+            errors.set(if error { errors.get() + 1 } else { 0 });
+            Failure::of(outcome, &service, sent_other.get())
+        },
         |line| match line {
             Some(line) => tell(line),
             None => tell(format!("{service} answers now")),
         },
     )
     .await
-    .unwrap_or(Err(SendError::Cancelled))
+    .unwrap_or(Err(SendError::Cancelled))?;
+    Ok((response, sent_other.get()))
 }
 
 /// `tell` gets a line for each failure, and `None` when a try succeeds after one.

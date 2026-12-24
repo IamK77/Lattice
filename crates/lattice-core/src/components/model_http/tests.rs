@@ -309,12 +309,41 @@ async fn the_last_failure_says_that_it_was_the_last() {
     assert_eq!(told[10], "the service failed. Gave up after 11 tries");
 }
 
+/// Eight times too many requests and two errors leave one try. It must not go to
+/// the other form, or its failure would be taken for an answer to this one.
+#[tokio::test(start_paused = true)]
+async fn the_last_try_never_has_the_other_form() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/", listener.local_addr().unwrap());
+    let served = std::thread::spawn(move || {
+        use std::io::{Read, Write};
+        let statuses = [429, 429, 429, 429, 429, 429, 429, 429, 502, 502, 503];
+        statuses.map(|status| {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut head = [0; 1024];
+            let read = socket.read(&mut head).unwrap();
+            let answer = "X\r\ncontent-length: 0\r\nconnection: close\r\n\r\n";
+            write!(socket, "HTTP/1.1 {status} {answer}").unwrap();
+            head[..read].starts_with(b"PUT ")
+        })
+    });
+    let client = Client::builder().no_proxy().build().unwrap();
+    let request = client.post(&url).build().unwrap();
+    let other = client.put(&url).build().unwrap();
+    let token = CancellationToken::new();
+    let sent = send_either(&client, request, Some(other), &token, &|_| {}).await;
+    let (response, to_other) = sent.unwrap();
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert!(!to_other);
+    assert_eq!(served.join().unwrap(), [false; 11]);
+}
+
 /// A request to `url` with this client, given up after the first failure.
 async fn first_failure(client: Client, url: &str) -> Failure {
     let request = client.post(url).body("x").build().unwrap();
     let service = service(&request);
     let outcome = client.execute(request).await.map_err(SendError::Transport);
-    Failure::of(&outcome, &service).expect("it can be tried again")
+    Failure::of(&outcome, &service, false).expect("it can be tried again")
 }
 
 struct Nowhere;

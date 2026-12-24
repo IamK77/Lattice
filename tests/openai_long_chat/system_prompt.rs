@@ -82,9 +82,11 @@ fn system(request: &Seen) -> &str {
 /// The text of a system prompt at the front of the input.
 fn at_the_front(request: &Seen) -> Option<&str> {
     let first = &request.body["input"][0];
+    if first["role"] != "developer" {
+        return None;
+    }
     assert_eq!(first["content"].as_array().map(Vec::len), Some(1));
-    let text = first["content"][0]["text"].as_str().unwrap();
-    (first["role"] == "developer").then_some(text)
+    first["content"][0]["text"].as_str()
 }
 
 #[test]
@@ -147,6 +149,94 @@ fn a_gateway_that_insists_on_instructions_gets_them() {
         let given = body["instructions"].is_string();
         (!given).then_some("Bad Request")
     });
+}
+
+/// The forms of all requests, `n`ew or `o`ld, in upper case if refused. First
+/// those of the conversation, then those of the compaction.
+fn forms(seen: &[Seen]) -> [String; 2] {
+    [false, true].map(|summary| {
+        let seen = seen.iter().filter(|request| request.summary == summary);
+        let forms = seen.map(|request| {
+            let old = request.body["instructions"].is_string();
+            assert_ne!(old, at_the_front(request).is_some(), "it is there once");
+            match (old, request.refused) {
+                (false, false) => 'n',
+                (false, true) => 'N',
+                (true, false) => 'o',
+                (true, true) => 'O',
+            }
+        });
+        forms.collect()
+    })
+}
+
+/// Some gateways turn every refusal of the service behind them into this.
+#[test]
+fn a_gateway_that_calls_the_refusal_an_error_of_its_own_gets_instructions() {
+    if own_home::ran_in_own_home() {
+        return;
+    }
+    let service = Service {
+        refuses: |body| {
+            let known = body["instructions"].is_string();
+            (!known).then_some("Upstream request failed")
+        },
+        refusal: 502,
+        ..ASTRA
+    };
+    // After two answers that came in the old form only, it is asked in no other.
+    let [main, summary] = forms(&conversation(service, GATEWAY));
+    assert_eq!((&*main, &*summary), ("NNoNNooooo", "NNo"));
+}
+
+/// The first requests of the process that the service has no time for.
+static BUSY: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+
+fn after_an_outage_of(requests: isize, base: &str) -> String {
+    use std::sync::atomic::Ordering::SeqCst;
+    BUSY.store(requests, SeqCst);
+    let service = Service {
+        refuses: |_| {
+            let busy = BUSY.fetch_sub(1, SeqCst) > 0;
+            busy.then_some("Service Unavailable")
+        },
+        refusal: 503,
+        ..ASTRA
+    };
+    let service = service.start(vec![says("one"), says("two"), says("three")], vec![]);
+    let mut chat = Chat::start(service, "responses", base, "gpt-6.3-astra", Value::Null);
+    for (text, answer) in [("a", "one"), ("b", "two"), ("c", "three")] {
+        assert_eq!(chat.say(text).as_deref(), Ok(answer));
+    }
+    let seen = chat.seen.lock().unwrap().clone();
+    forms(&seen)[0].clone()
+}
+
+#[test]
+fn an_outage_does_not_change_the_form() {
+    if own_home::ran_in_own_home() {
+        return;
+    }
+    assert_eq!(after_an_outage_of(4, GATEWAY), "NNONnnn");
+}
+
+/// The old form gets through by chance, and the next request shows it.
+#[test]
+fn an_outage_that_ends_with_the_old_form_does_not_change_it_either() {
+    if own_home::ran_in_own_home() {
+        return;
+    }
+    assert_eq!(after_an_outage_of(2, GATEWAY), "NNonn");
+}
+
+/// It documents the new form. The old one would only cost the cache, and at a
+/// compaction that is the whole conversation.
+#[test]
+fn openai_itself_is_never_asked_in_the_old_form() {
+    if own_home::ran_in_own_home() {
+        return;
+    }
+    assert_eq!(after_an_outage_of(2, OPENAI), "NNnnn");
 }
 
 fn answers_with(answers: Vec<Reply>, refuses: fn(&Value) -> Option<&'static str>) -> Chat {

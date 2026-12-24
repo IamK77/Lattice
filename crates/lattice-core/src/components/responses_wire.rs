@@ -84,10 +84,12 @@ pub(super) fn put_system_first(body: &mut Value, system: &str) {
     input.insert(0, first);
 }
 
-/// Undo [`put_system_first`], for a service that refuses it.
-pub(super) fn move_system_to_instructions(body: &mut Value) {
+/// The same request as before [`put_system_first`], for a service that refuses it.
+pub(super) fn with_instructions(body: &Value) -> Value {
+    let mut body = body.clone();
     let input = body["input"].as_array_mut().expect("request input array");
     body["instructions"] = system_text(&input.remove(0)).clone();
+    body
 }
 
 fn system_text(message: &Value) -> &Value {

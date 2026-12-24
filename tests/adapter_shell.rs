@@ -620,6 +620,44 @@ fn responses_goes_back_to_instructions_for_a_bad_request_only() {
     }
 }
 
+/// The old form has one try among the others, and only its success counts.
+#[test]
+fn responses_goes_on_when_the_old_form_is_refused_in_an_outage() {
+    ensure_key();
+    let sse = happy_sse(lattice::components::responses_model::NAME);
+    let script = [502, 503, 400].map(Canned::Status).into_iter();
+    let (url, hits, bodies) = fake_api(script.chain([Canned::Sse(sse)]).collect());
+    let payload = run_call_with(gpt_over_responses(), &url, None, Some("RULES"));
+    assert_eq!(payload["status"], "ok", "{payload}");
+    assert_eq!(hits.load(Ordering::SeqCst), 4);
+    let bodies = bodies.lock().unwrap();
+    let old = bodies.iter().map(|body| body.contains("instructions"));
+    assert_eq!(old.collect::<Vec<_>>(), [false, false, true, false]);
+}
+
+/// Too many requests, or no answer at all, say nothing about the form.
+#[test]
+fn responses_keeps_the_form_when_other_things_go_wrong() {
+    ensure_key();
+    let busy = || Canned::Status(429);
+    let dropped = || Canned::DisconnectBeforeResponse;
+    for failures in [
+        [busy(), busy(), busy()],
+        [dropped(), dropped(), dropped()],
+        // Two errors, but not in a row
+        [Canned::Status(502), busy(), Canned::Status(502)],
+    ] {
+        let sse = happy_sse(lattice::components::responses_model::NAME);
+        let script = failures.into_iter().chain([Canned::Sse(sse)]);
+        let (url, hits, bodies) = fake_api(script.collect());
+        let payload = run_call_with(gpt_over_responses(), &url, None, Some("RULES"));
+        assert_eq!(payload["status"], "ok", "{payload}");
+        assert_eq!(hits.load(Ordering::SeqCst), 4);
+        let bodies = bodies.lock().unwrap();
+        assert!(bodies.iter().all(|body| !body.contains("instructions")));
+    }
+}
+
 #[test]
 fn responses_sends_no_message_for_an_empty_system_prompt() {
     ensure_key();

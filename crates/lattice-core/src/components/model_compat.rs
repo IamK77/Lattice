@@ -164,8 +164,12 @@ pub fn native_compaction(adapter: &str, base: &str) -> bool {
 /// which anybody can serve. The caller goes back when it is refused.
 pub(super) fn system_in_input(base: &str, model: &str) -> bool {
     let name = model.rsplit('/').next().unwrap_or(model);
+    is_openai(base) || (name.starts_with("gpt-") && !name.starts_with("gpt-oss"))
+}
+
+/// OpenAI itself, which documents the message for this.
+pub(super) fn is_openai(base: &str) -> bool {
     host(base).as_deref() == Some("api.openai.com")
-        || (name.starts_with("gpt-") && !name.starts_with("gpt-oss"))
 }
 
 /// Remove unsupported optional OpenAI fields, never history or tool results.

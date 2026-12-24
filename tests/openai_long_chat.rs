@@ -43,6 +43,8 @@ struct Service {
     per_byte: u64,
     /// Another reason to refuse a request, in the words of the service.
     refuses: fn(&Value) -> Option<&'static str>,
+    /// The status of a refusal.
+    refusal: u16,
 }
 
 /// Like Kimi K3.1 Pro.
@@ -53,6 +55,7 @@ const ALWAYS_THINKS: Service = Service {
     window: 2_000_000,
     per_byte: 0,
     refuses: |_| None,
+    refusal: 400,
 };
 
 /// Like Qwen4 Max in the OpenAI formats.
@@ -216,7 +219,8 @@ impl Service {
                     }
                     Err(message) => {
                         request.refused = true;
-                        (400, json!({"error": {"message": message}}).to_string())
+                        let answer = json!({"error": {"message": message}});
+                        (self.refusal, answer.to_string())
                     }
                 };
                 record.lock().unwrap().push(request);
