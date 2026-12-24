@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
 
-use lattice::components::skill_library::{self, SkillConsumer};
+use lattice::components::skill_library::{self, SkillConsumer, SkillInstaller};
 use lattice::core_events as ce;
 use lattice::{
     AssemblyManifest, Component, ComponentInstance, ComponentManifest, Ctx, EventDraft,
@@ -195,5 +195,111 @@ fn a_library_that_the_assembly_names_elsewhere_may_link_anywhere() {
         let told = told(dirs, "mine");
         assert!(told.contains("- mine: About my matters."), "{told}");
         assert!(told.contains("notes on my matters"), "{told}");
+    }
+}
+
+/// The answer of an installer that is given this library.
+fn installed(library: Value, source: &Path) -> Value {
+    let driver = ComponentManifest {
+        name: "driver".into(),
+        outputs: vec![PortDecl::new("call", &[ce::TOOL_EXEC_STARTED])],
+        ..Default::default()
+    };
+    let instance = |name: &str, config| ComponentInstance::new(name, config);
+    let assembly = AssemblyManifest {
+        instances: [
+            ("driver".to_string(), instance("driver", None)),
+            (
+                "installer".to_string(),
+                instance(
+                    skill_library::INSTALLER,
+                    Some(json!({"installDir": library})),
+                ),
+            ),
+        ]
+        .into(),
+        wires: vec![Wire::new("driver.call", "installer.execute")],
+    };
+    let registry = [
+        ("driver".to_string(), driver),
+        (
+            skill_library::INSTALLER.to_string(),
+            skill_library::installer_manifest(),
+        ),
+    ];
+    let installer: Factory = Box::new(|c| Box::new(SkillInstaller::from_config(c)));
+    let mut factories = [
+        (
+            "driver".to_string(),
+            Box::new(|_: Option<&Value>| Box::new(Driver) as Box<dyn Component>) as Factory,
+        ),
+        (skill_library::INSTALLER.to_string(), installer),
+    ]
+    .into();
+    let options = KernelOptions::default();
+    let mut kernel = Kernel::start(&assembly, &registry.into(), &mut factories, options).unwrap();
+    let arguments = json!({"source": source, "reason": "a test"});
+    let call = json!({"call": "c", "tool": "InstallSkill", "arguments": arguments});
+    kernel
+        .injector("driver")
+        .emit("call", EventDraft::new(ce::TOOL_EXEC_STARTED, &[], call));
+    kernel.run_until_quiescent().unwrap();
+    let events = kernel.log().replay(1).unwrap();
+    kernel.shutdown();
+    let answer = events
+        .iter()
+        .find(|e| e.event_type == ce::TOOL_EXEC_COMPLETED);
+    answer.unwrap().payload.clone()
+}
+
+/// Also where the folder that the link leads to is not there yet.
+#[test]
+fn nothing_is_installed_through_a_link_out_of_the_project() {
+    let name = "nothing_is_installed_through_a_link_out_of_the_project";
+    let prepared = started_in(name, |project| {
+        let base = project.parent().unwrap();
+        write_skill(base, "sample", "samples");
+        std::fs::create_dir_all(base.join("private/.staging")).unwrap();
+        std::fs::write(base.join("private/.staging/mine"), "mine").unwrap();
+        std::fs::create_dir(project.join(".agents")).unwrap();
+        symlink("../../private", project.join(".agents/skills")).unwrap();
+        symlink("../private", project.join(".lattice")).unwrap();
+        symlink("../new", project.join("new")).unwrap();
+        std::fs::create_dir_all(project.join("shared")).unwrap();
+        symlink("shared", project.join("inside")).unwrap();
+        std::fs::create_dir(project.join(".git")).unwrap();
+        symlink(".git", project.join("git")).unwrap();
+    });
+    let Some(project) = prepared else { return };
+    let base = project.parent().unwrap().to_path_buf();
+    let sample = base.join("sample");
+    for library in [
+        json!(".agents/skills"),
+        json!("./.lattice/skills"),
+        json!(".claude/../.agents/skills"),
+        json!(project.join(".agents/skills")),
+        json!("new"),
+        json!("new/below"),
+        json!("git/skills"),
+    ] {
+        let answer = installed(library.clone(), &sample);
+        assert_eq!(answer["status"], "error", "{library}: {answer}");
+        let told = answer["error"]["message"].to_string();
+        assert!(told.contains("outside this project"), "{library}: {told}");
+    }
+    let left: Vec<_> = std::fs::read_dir(base.join("private")).unwrap().collect();
+    assert_eq!(left.len(), 1, "{left:?}");
+    assert!(base.join("private/.staging/mine").is_file());
+    assert!(!base.join("new").exists());
+    assert!(std::fs::read_dir(".git").unwrap().next().is_none());
+
+    for (library, place) in [
+        (json!("inside/skills"), project.join("shared/skills")),
+        (json!(base.join("private")), base.join("private")),
+        (json!("../private/own"), base.join("private/own")),
+    ] {
+        let answer = installed(library.clone(), &sample);
+        assert_eq!(answer["status"], "ok", "{library}: {answer}");
+        assert!(place.join("sample/SKILL.md").is_file(), "{library}");
     }
 }

@@ -201,7 +201,14 @@ fn drive_to_completion(
 #[test]
 fn a_packaged_component_installs_serves_and_persists() {
     let package = tempfile::tempdir().unwrap();
-    write_package(&package.path().join("greeter"));
+    let source = package.path().join("greeter");
+    write_package(&source);
+    // None of these is part of the component, and the pipe has no writer
+    std::fs::create_dir(source.join(".git")).unwrap();
+    std::fs::write(source.join(".git/config"), "secret").unwrap();
+    std::os::unix::fs::symlink("greeter.py", source.join("linked")).unwrap();
+    let mut pipe = std::process::Command::new("mkfifo");
+    assert!(pipe.arg(source.join("pipe")).status().unwrap().success());
     let home = tempfile::tempdir().unwrap();
     let components_dir = home.path().join("components");
     let overlay_path = home.path().join("assembly.json");
@@ -238,6 +245,17 @@ fn a_packaged_component_installs_serves_and_persists() {
     // Landed under its own roof, entry resolved, and persisted: a fresh
     // baseline plus the overlay brings it back
     assert!(components_dir.join("greeter/greeter.py").is_file());
+    let names = |folder: &Path| {
+        let entries = std::fs::read_dir(folder).unwrap();
+        let mut names: Vec<_> = entries.map(|entry| entry.unwrap().file_name()).collect();
+        names.sort();
+        names
+    };
+    assert_eq!(names(&components_dir), ["greeter"]);
+    let installed = names(&components_dir.join("greeter"));
+    assert_eq!(installed, ["component.json", "greeter.py"]);
+    let left_out = outcomes[0].split_once("no regular files: ").unwrap().1;
+    assert!(left_out.contains("linked") && left_out.contains("pipe"));
     let mut registry: HashMap<String, ComponentManifest> = HashMap::new();
     let mut assembly = AssemblyManifest::default();
     let report = overlay::apply(&mut registry, &mut assembly, &overlay_path).unwrap();
@@ -311,7 +329,13 @@ fn the_hosts_own_service_installs_and_the_newcomer_serves_in_the_same_run() {
 fn a_source_without_a_manifest_is_rejected_and_leaves_no_trace() {
     let package = tempfile::tempdir().unwrap();
     std::fs::write(package.path().join("whatever.txt"), "not a component").unwrap();
-    rejected(package.path());
+    std::os::unix::fs::symlink("whatever.txt", package.path().join("component.json")).unwrap();
+    let outcome = rejected(package.path());
+    assert!(outcome.contains("no readable component.json"), "{outcome}");
+    assert!(
+        outcome.contains("no regular files: component.json"),
+        "{outcome}"
+    );
 }
 
 #[test]
@@ -346,6 +370,49 @@ fn a_component_that_breaks_the_protocol_is_rejected_whatever_its_role() {
     );
     let outcome = broken(&|manifest| manifest["implements"] = json!([]), &curious);
     assert!(outcome.contains("closed its output"), "{outcome}");
+}
+
+/// The name becomes that of a folder, and nothing else.
+#[test]
+fn a_component_whose_name_is_a_path_is_rejected() {
+    let base = tempfile::tempdir().unwrap();
+    let package = base.path().join("package");
+    write_package(&package);
+    let outside = base.path().join("outside");
+    let path = package.join("component.json");
+    let mut manifest: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let absolute = outside.display().to_string();
+    for name in [
+        "../outside",
+        &absolute,
+        "..",
+        ".",
+        "",
+        ".hidden",
+        "a/b",
+        "a\nb",
+    ] {
+        manifest["name"] = json!(name);
+        std::fs::write(&path, manifest.to_string()).unwrap();
+        let outcome = rejected(&package);
+        assert!(
+            outcome.contains("cannot be the name of a folder"),
+            "{outcome}"
+        );
+        assert!(!outside.exists(), "{name:?}");
+    }
+}
+
+#[test]
+fn a_component_from_an_odd_source_is_rejected() {
+    for source in [
+        "--branch=x",
+        "http://127.0.0.1/a.git",
+        "git@127.0.0.1:a.git",
+    ] {
+        let outcome = rejected(Path::new(source));
+        assert!(outcome.contains("https://"), "{outcome}");
+    }
 }
 
 /// Try to install what is in `package`, and say why it was refused.
