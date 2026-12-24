@@ -10,6 +10,7 @@ fn can_retry(outcome: &Result<StatusCode, usize>) -> Option<Failure> {
     failed.then(|| Failure {
         what: "the service failed".into(),
         unreachable: false,
+        handed_over: false,
     })
 }
 
@@ -17,6 +18,7 @@ fn cannot_connect<T>(outcome: &Result<T, usize>) -> Option<Failure> {
     outcome.is_err().then(|| Failure {
         what: "no connection".into(),
         unreachable: true,
+        handed_over: false,
     })
 }
 
@@ -206,6 +208,7 @@ async fn a_non_replayable_body_and_invalid_request_fail_without_waiting() {
     let result = send_chat(
         &client,
         client.post("http://[invalid"),
+        false,
         "http://[invalid",
         &CancellationToken::new(),
         &|_| {},
@@ -331,7 +334,7 @@ async fn the_last_try_never_has_the_other_form() {
     let request = client.post(&url).build().unwrap();
     let other = client.put(&url).build().unwrap();
     let token = CancellationToken::new();
-    let sent = send_either(&client, request, Some(other), &token, &|_| {}).await;
+    let sent = send_either(&client, request, Some(other), false, &token, &|_| {}).await;
     let (response, to_other) = sent.unwrap();
     assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
     assert!(!to_other);

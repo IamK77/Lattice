@@ -131,7 +131,7 @@ pub fn start(api: &Api, setup: Setup) -> Chat {
         // A limit for a call that does not think may be small.
         let most = if thinking == json!(false) { 1024 } else { 4096 };
         json!({"baseUrl": format!("{}/{path}", api.base), "apiKeyEnv": KEY,
-               "model": "synthetic", "thinking": thinking, "prompt": null, "maxTokens": most,
+               "model": "claude-synthetic", "thinking": thinking, "prompt": null, "maxTokens": most,
                "system": format!("Fallback instructions of {path}.")})
     };
     let assembly = AssemblyManifest {

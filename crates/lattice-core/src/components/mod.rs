@@ -19,3 +19,4 @@ pub mod responses_media;
 pub mod responses_model;
 pub mod responses_wire;
 pub mod scripted_model;
+mod tool_choice;

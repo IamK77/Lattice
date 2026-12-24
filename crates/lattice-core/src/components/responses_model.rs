@@ -1,4 +1,6 @@
 //! Responses API transport; the neutral model-adapter ports stay unchanged.
+use crate::components::model_compat::{heeds_none, Format};
+use crate::components::tool_choice::{Kept, ToolChoice};
 use crate::components::{model_common, openai_model, responses_wire};
 use crate::contracts::component::{ComponentManifest, PortDecl};
 use crate::contracts::core_events as ce;
@@ -75,6 +77,7 @@ pub struct ResponsesModel {
     /// The last answer came to `instructions`, after server errors to the other
     /// form. That can be chance; twice in a row it is not.
     doubts_system_first: bool,
+    tool_choice: ToolChoice,
     key: Option<String>,
     client: reqwest::Client,
     runtime: tokio::runtime::Runtime,
@@ -91,6 +94,7 @@ impl ResponsesModel {
             reported: None,
             takes_system_first: None,
             doubts_system_first: false,
+            tool_choice: ToolChoice::default(),
             key,
             client: super::model_http::client(),
             runtime: tokio::runtime::Builder::new_current_thread()
@@ -100,13 +104,14 @@ impl ResponsesModel {
         }
     }
 
-    /// The request, and whether its input begins with the system prompt.
+    /// The request, whether its input begins with the system prompt, and how it
+    /// keeps the model from calling tools.
     fn body(
         &mut self,
         event: &EventEnvelope,
         ctx: &Ctx,
         trace: &mut PhaseTimer,
-    ) -> Result<(Value, bool), String> {
+    ) -> Result<(Value, bool, Kept), String> {
         let parts = event.payload["input"]["parts"]
             .as_array()
             .ok_or("missing input parts")?;
@@ -122,13 +127,23 @@ impl ResponsesModel {
             Some(trace),
         )?;
         trace.checkpoint("material_temporaries_released");
-        let tools = ctx.document(&event.payload["tools"])?;
+        let [base, model] = ["baseUrl", "model"].map(|name| self.config[name].as_str());
+        let (base, model) = (
+            base.ok_or("missing base URL")?,
+            model.ok_or("missing model")?,
+        );
+        let mut tools = ctx.document(&event.payload["tools"])?;
+        let heeds = heeds_none(Format::Responses, base, model);
+        let kept = self.tool_choice.apply(event, &mut tools, heeds);
         let mut body = responses_wire::request(
-            self.config["model"].as_str().ok_or("missing model")?,
+            model,
             input,
             tools.as_array().map(Vec::as_slice).unwrap_or(&[]),
             self.config["maxTokens"].as_u64().unwrap_or(4096),
         );
+        if kept.by_word() {
+            body["tool_choice"] = json!("none");
+        }
         if event.payload.get("purpose").is_none() {
             // Routing affinity belongs to the persistent stream, not a call,
             // prompt fingerprint, or adapter lifetime. Hash the identifier so
@@ -155,11 +170,7 @@ impl ResponsesModel {
         let system = ctx.document(&event.payload["system"])?;
         let mut system_first = false;
         if let Some(system) = system.as_str().or(self.config["system"].as_str()) {
-            let [base, model] = ["baseUrl", "model"].map(|name| self.config[name].as_str());
-            let in_input = super::model_compat::system_in_input(
-                base.ok_or("missing base URL")?,
-                model.ok_or("missing model")?,
-            );
+            let in_input = super::model_compat::system_in_input(base, model);
             system_first = in_input && self.takes_system_first != Some(false) && !system.is_empty();
             if system_first {
                 responses_wire::put_system_first(&mut body, system);
@@ -187,7 +198,7 @@ impl ResponsesModel {
             body["reasoning"] = json!({"effort": effort, "summary": "auto"});
         }
         let removed = super::model_compat::responses_request(
-            self.config["baseUrl"].as_str().ok_or("missing base URL")?,
+            base,
             &mut body,
             &rungs,
             matches!(thinking, Some(model_common::Thinking::Raw(_))),
@@ -199,7 +210,7 @@ impl ResponsesModel {
             }
             self.reported = note;
         }
-        Ok((body, system_first))
+        Ok((body, system_first, kept))
     }
 }
 
@@ -252,8 +263,9 @@ impl Component for ResponsesModel {
         let input_items = body
             .as_ref()
             .ok()
-            .and_then(|(body, _)| body["input"].as_array())
+            .and_then(|(body, ..)| body["input"].as_array())
             .map(Vec::len);
+        let kept = body.as_ref().map_or(Kept::Free, |(.., kept)| *kept);
         let mut request_bytes = None;
         let mut response_bytes = 0_u64;
         let result = match (body, self.key.as_deref(), self.config["baseUrl"].as_str()) {
@@ -270,7 +282,7 @@ impl Component for ResponsesModel {
                 "environment",
                 false,
             ),
-            (Ok((mut body, mut system_first)), Some(key), Some(base)) => {
+            (Ok((mut body, mut system_first, _)), Some(key), Some(base)) => {
                 let native_compact = event.payload["purpose"] == "context.compact.responses";
                 let trigger_compact =
                     native_compact && self.config["compactionProtocol"] == "trigger";
@@ -330,7 +342,7 @@ impl Component for ResponsesModel {
                             };
                             request_bytes = request.body().and_then(|body| body.as_bytes()).map(|bytes| bytes.len());
                             trace.checkpoint("request_encoded");
-                            let sent = super::model_http::send_either(&self.client, request, other, &token, &tell).await;
+                            let sent = super::model_http::send_either(&self.client, request, other, kept.in_doubt(), &token, &tell).await;
                             let response = match sent {
                                 Ok((response, to_other)) => {
                                     after_errors = to_other;
@@ -523,6 +535,10 @@ impl Component for ResponsesModel {
                 result
             }
         };
+        let mut result = result;
+        if self.tool_choice.ask_again(kept, &mut result, event, ctx) {
+            return self.handle(port, event, ctx);
+        }
         trace.checkpoint("request_and_response_released");
         let history_after = history_observation(ctx);
         let timing = trace.finish("observation_ready");
@@ -544,7 +560,6 @@ impl Component for ResponsesModel {
                 }),
             ),
         );
-        let mut result = result;
         if let Some(purpose) = event.payload.get("purpose") {
             result["purpose"] = purpose.clone();
         }

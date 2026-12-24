@@ -19,7 +19,7 @@
       "type": "object",
       "required": ["input", "cacheRead", "output"],
       "additionalProperties": {"type": ["integer", "null"], "minimum": 0},
-      "description": "tokens of all model calls together, null where no call reported them; `input` includes what came from the cache"
+      "description": "tokens of all recorded model calls together, null where no call reported them; `input` includes what came from the cache"
     },
     "denied": {
       "type": "array",

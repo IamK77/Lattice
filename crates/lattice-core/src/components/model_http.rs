@@ -86,6 +86,8 @@ struct Failure {
     what: String,
     /// There was no connection.
     unreachable: bool,
+    /// The caller goes on, with another request.
+    handed_over: bool,
 }
 
 impl Failure {
@@ -118,7 +120,11 @@ impl Failure {
             }
             _ => return None,
         };
-        Some(Self { what, unreachable })
+        Some(Self {
+            what,
+            unreachable,
+            handed_over: false,
+        })
     }
 }
 
@@ -151,7 +157,7 @@ pub(super) async fn send(
     token: &CancellationToken,
     tell: &dyn Fn(String),
 ) -> Result<Response, SendError> {
-    let sent = send_either(client, request, None, token, tell).await;
+    let sent = send_either(client, request, None, false, token, tell).await;
     sent.map(|(response, _)| response)
 }
 
@@ -160,11 +166,16 @@ pub(super) async fn send(
 /// tries, but not the last, has the `other` form, and counts only if it succeeds.
 /// There are not more tries for it.
 ///
+/// With `in_doubt`, the service may fail because the request rules out tools.
+/// Then the same number of errors in a row, or one more after the other form,
+/// is a final answer, and the caller asks again without the tools.
+///
 /// Also returns whether the response is to the other form. It is a success then.
 pub(super) async fn send_either(
     client: &Client,
     request: Request,
     other: Option<Request>,
+    in_doubt: bool,
     token: &CancellationToken,
     tell: &dyn Fn(String),
 ) -> Result<(Response, bool), SendError> {
@@ -190,7 +201,12 @@ pub(super) async fn send_either(
         |outcome| {
             let error = matches!(outcome, Ok(response) if response.status().is_server_error());
             errors.set(if error { errors.get() + 1 } else { 0 });
-            Failure::of(outcome, &service, sent_other.get())
+            let mut failure = Failure::of(outcome, &service, sent_other.get())?;
+            let left = other.take();
+            let enough = ERRORS_BEFORE_OTHER_FORM + usize::from(left.is_some());
+            failure.handed_over = in_doubt && errors.get() >= enough;
+            other.set(left);
+            Some(failure)
         },
         |line| match line {
             Some(line) => tell(line),
@@ -232,6 +248,11 @@ where
             }
             return Some(outcome);
         };
+        if failure.handed_over {
+            let what = failure.what;
+            tell(Some(format!("{what}. Trying again without the tools")));
+            return Some(outcome);
+        }
         let mut pause = delay;
         let mut last = retried == MAX_RETRIES;
         let mut bound = format!(" of {MAX_RETRIES}");
@@ -265,21 +286,23 @@ where
 }
 
 /// Preserve the existing Anthropic/Chat Completions error vocabulary.
-/// Responses shares `send`, but keeps its own response/error normalization.
+/// Responses shares `send_either`, but keeps its own response/error
+/// normalization. For `in_doubt`, see there.
 pub(super) async fn send_chat(
     client: &Client,
     request: RequestBuilder,
+    in_doubt: bool,
     url: &str,
     token: &CancellationToken,
     tell: &dyn Fn(String),
 ) -> Result<Response, Value> {
     let outcome = match request.build() {
-        Ok(request) => send(client, request, token, tell).await,
+        Ok(request) => send_either(client, request, None, in_doubt, token, tell).await,
         Err(error) => Err(SendError::Transport(error)),
     };
     match outcome {
-        Ok(response) if response.status().is_success() => Ok(response),
-        Ok(response) => {
+        Ok((response, _)) if response.status().is_success() => Ok(response),
+        Ok((response, _)) => {
             let status = response.status().as_u16();
             let detail = tokio::select! {
                 biased;
