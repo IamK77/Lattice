@@ -670,7 +670,9 @@ mod tests {
     }
 
     fn wait_for(session: &Session, ui: &mut Ui, wanted: &str) {
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        // Only to end a test that hangs. With other suites at work on the same
+        // machine, a turn has taken more than ten seconds.
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
         loop {
             let render = session
                 .next_render_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
