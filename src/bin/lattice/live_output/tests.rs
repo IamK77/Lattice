@@ -50,8 +50,8 @@ fn cards_replace_exactly_the_channels_they_commit() {
         }
     }
     let mut live = populated();
-    assert_eq!(live.take_interrupted(), ("thought".into(), "reply".into()));
-    assert_eq!(live.take_interrupted(), (String::new(), String::new()));
+    assert_eq!(live.take_unfinished(), ("thought".into(), "reply".into()));
+    assert_eq!(live.take_unfinished(), (String::new(), String::new()));
 }
 
 #[test]
@@ -76,5 +76,32 @@ fn only_accepted_round_end_and_waiting_clear_both_channels() {
         live.round_event(event);
         assert!(live.reply().is_empty(), "{event}");
         assert!(live.thinking().is_empty(), "{event}");
+    }
+}
+
+#[test]
+fn only_thinking_that_was_recorded_leaves_the_text() {
+    for (text, recorded, expected) in [
+        ("<think>why</think>\nHalf", "why", "Half"),
+        (
+            "<thinking>one</thinking>Half<thinking>two</thinking> of",
+            "one\ntwo",
+            "Half of",
+        ),
+        ("<think>why</think>", "why", ""),
+        // Not finished, written about, or not recorded.
+        ("<think>why", "", "<think>why"),
+        (
+            "Write <think>x</think> to think",
+            "an example",
+            "Write <think>x</think> to think",
+        ),
+        ("<think>why</think>Half", "", "<think>why</think>Half"),
+        ("Half", "why", "Half"),
+    ] {
+        let mut live = LiveOutput::default();
+        live.seed_reply(text.into());
+        live.drop_recorded_thinking(recorded);
+        assert_eq!(live.reply(), expected, "{text}");
     }
 }

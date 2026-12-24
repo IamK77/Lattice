@@ -648,6 +648,20 @@ impl Ui {
         self.browsing.forget_position();
     }
 
+    /// Text that has been read must not vanish because no more of it comes.
+    fn keep_unfinished_text(&mut self, event: &lattice::EventEnvelope) {
+        let (thinking, reply) = self.live_output.take_unfinished();
+        if !thinking.is_empty() {
+            self.push_local_card(Entry::Thinking(view::ThinkingCard {
+                call: event.id.clone(),
+                lines: thinking.lines().map(str::to_string).collect(),
+            }));
+        }
+        if !reply.is_empty() {
+            self.push_local_card(Entry::Agent(reply));
+        }
+    }
+
     fn push_local_card(&mut self, entry: Entry) {
         self.transcript_cache.get_mut().invalidate();
         match &mut self.cards {
@@ -876,17 +890,18 @@ impl Ui {
             self.browsing
                 .remap_entry(self.domain.unseen.pending.before(source));
         }
+        if self.domain.turns.fails(event) {
+            // The error comes with the reply, and belongs below what it cut
+            // off. Some adapters record that text, and then the reply has it.
+            self.live_output.card_landed(view::committed_text(event));
+            if event.payload["text"].as_str().is_none_or(str::is_empty) {
+                let thinking = core_events::reasoning_text(&event.payload);
+                self.live_output.drop_recorded_thinking(&thinking);
+                self.keep_unfinished_text(event);
+            }
+        }
         if self.domain.turns.ended() && self.domain.turns.interrupted() {
-            let (thinking, reply) = self.live_output.take_interrupted();
-            if !thinking.is_empty() {
-                self.push_local_card(Entry::Thinking(view::ThinkingCard {
-                    call: event.id.clone(),
-                    lines: thinking.lines().map(str::to_string).collect(),
-                }));
-            }
-            if !reply.is_empty() {
-                self.push_local_card(Entry::Agent(reply));
-            }
+            self.keep_unfinished_text(event);
         }
         if event.event_type != core_events::TURN_COMPLETED || self.domain.turns.ended() {
             self.live_output.round_event(&event.event_type);

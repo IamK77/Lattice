@@ -61,6 +61,10 @@ impl Turns {
     pub fn lands_live_text(&self, event: &EventEnvelope) -> bool {
         self.history.completion.lands_live_text(event)
     }
+    /// The model call that was running ends here, with an error.
+    pub fn fails(&self, event: &EventEnvelope) -> bool {
+        self.history.completion.fails(event)
+    }
     /// It ended without an answer or an error of its own to show.
     pub fn interrupted(&self) -> bool {
         use completion::Outcome::{Done, Failed};

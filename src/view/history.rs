@@ -23,7 +23,8 @@ mod tests;
 
 const CONSUMER: &str = "view-cards";
 // Pending visibility includes the recorded activity before each input.
-const VERSION: u32 = 7;
+// An answer that broke off has a card for the text and one for the error.
+const VERSION: u32 = 8;
 const CHECKPOINT_EVERY: u64 = 256;
 
 #[derive(Default, Serialize, Deserialize)]

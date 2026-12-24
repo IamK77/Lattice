@@ -144,6 +144,59 @@ fn a_turn_whose_model_call_failed_does_not_end_with_done() {
     assert_eq!(Ui::replayed(&events[..5]).turn_status(), "Failed");
 }
 
+/// Who writes the text down: some adapters record what came before the error,
+/// others only the error.
+#[test]
+fn an_answer_that_breaks_off_keeps_its_text_above_the_error() {
+    let cards = |ui: &Ui| -> Vec<String> {
+        let shown = ui.entries.iter().map(|entry| match entry {
+            Entry::Thinking(card) => format!("thought {}", card.lines.join("|")),
+            Entry::Agent(text) => format!("said {text}"),
+            Entry::Error(text) => format!("error {text}"),
+            Entry::User(text) => format!("asked {text}"),
+            _ => "other".to_string(),
+        });
+        shown.collect()
+    };
+    let whole = [
+        "asked question",
+        "thought because",
+        "said Half an ans",
+        "error API error 401: no such key",
+    ];
+    for recorded in [false, true] {
+        let mut events = failed();
+        if recorded {
+            let thought = json!([{"kind":"text","text":"because"}]);
+            events[2].payload["reasoning"] = thought;
+            events[2].payload["text"] = json!("Half an ans");
+            events[3].payload["text"] = json!("Half an ans");
+        }
+        let mut ui = Ui::replayed(&events[..2]);
+        ui.live_output.seed_thinking("because".into());
+        ui.live_output.seed_reply("Half an ans".into());
+        for event in &events[2..] {
+            ui.absorb(event, event.seq as usize);
+        }
+        assert_eq!(cards(&ui), whole, "recorded: {recorded}");
+        assert_eq!(ui.turn_status(), "Failed");
+        assert!(ui.streaming().is_empty() && ui.thinking().is_empty());
+        // Opened again it shows what is on record, and always the reason.
+        let again = cards(&Ui::replayed(&events));
+        let expected = if recorded {
+            &whole[..]
+        } else {
+            &[whole[0], whole[3]]
+        };
+        assert_eq!(again, expected, "recorded: {recorded}");
+    }
+    // Nothing had come yet: there is no empty answer.
+    let mut events = failed();
+    events[2].payload["text"] = json!("");
+    events[3].payload["text"] = json!("");
+    assert_eq!(cards(&Ui::replayed(&events)), [whole[0], whole[3]]);
+}
+
 #[test]
 fn interruption_status_preserves_actual_live_text() {
     let events = interrupted("deadline");

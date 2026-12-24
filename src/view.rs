@@ -768,9 +768,12 @@ pub fn committed_text(event: &EventEnvelope) -> CommittedText {
     match event.event_type.as_str() {
         ce::OUTPUT_REPLY => CommittedText {
             thinking: false,
-            reply: event.payload["text"]
-                .as_str()
-                .is_some_and(|text| !text.is_empty() || event.payload["cancelled"] != true),
+            // An answer can be empty. Beside an error, empty means that none
+            // of it had come yet.
+            reply: event.payload["text"].as_str().is_some_and(|text| {
+                !text.is_empty()
+                    || event.payload["cancelled"] != true && event.payload["error"].is_null()
+            }),
         },
         ce::MODEL_CALL_COMPLETED if event.payload.get("purpose").is_none() => CommittedText {
             thinking: !ce::reasoning_text(&event.payload).trim().is_empty(),
@@ -825,19 +828,20 @@ pub fn ingest(entries: &mut Vec<Entry>, event: &EventEnvelope) -> bool {
             return true;
         }
         ce::OUTPUT_REPLY => {
-            if let Some(text) = event.payload["text"].as_str() {
-                if !committed_text(event).reply {
-                    return false;
-                }
+            // An answer that broke off has both: what there is of it, and why
+            // there is no more.
+            let before = entries.len();
+            if committed_text(event).reply {
+                let text = event.payload["text"].as_str().unwrap_or_default();
                 entries.push(Entry::Agent(text.to_string()));
-                return true;
-            } else if event.payload["cancelled"] == true {
-                // Cancellation is a turn outcome, not assistant-authored text.
-                return false;
-            } else if let Some(msg) = event.payload["error"]["message"].as_str() {
-                entries.push(Entry::Error(msg.to_string()));
-                return true;
             }
+            // Cancellation is a turn outcome, not assistant-authored text.
+            if event.payload["cancelled"] != true {
+                if let Some(msg) = event.payload["error"]["message"].as_str() {
+                    entries.push(Entry::Error(msg.to_string()));
+                }
+            }
+            return entries.len() > before;
         }
         ce::MODEL_CALL_COMPLETED => {
             // A background call (the condenser) is not the conversation and
