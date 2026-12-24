@@ -67,6 +67,8 @@ fn materialize_observed(
 
 pub struct ResponsesModel {
     config: Value,
+    /// The last thinking setting reported as not served, so it is said once.
+    reported: Option<String>,
     key: Option<String>,
     client: reqwest::Client,
     runtime: tokio::runtime::Runtime,
@@ -80,6 +82,7 @@ impl ResponsesModel {
             .and_then(|name| std::env::var(name).ok());
         Self {
             config,
+            reported: None,
             key,
             client: reqwest::Client::builder()
                 .connect_timeout(std::time::Duration::from_secs(30))
@@ -93,7 +96,7 @@ impl ResponsesModel {
     }
 
     fn body(
-        &self,
+        &mut self,
         event: &EventEnvelope,
         ctx: &Ctx,
         trace: &mut PhaseTimer,
@@ -155,6 +158,7 @@ impl ResponsesModel {
             .flatten()
             .filter_map(|value| value.as_str().map(str::to_owned))
             .collect::<Vec<_>>();
+        let (thinking, off) = model_common::off_as_effort(thinking, &rungs);
         if let Some(thinking) = thinking.as_ref() {
             let effort = match thinking {
                 model_common::Thinking::Off => "none".to_string(),
@@ -165,13 +169,18 @@ impl ResponsesModel {
             };
             body["reasoning"] = json!({"effort": effort, "summary": "auto"});
         }
-        if let Some(note) = super::model_compat::responses_request(
+        let removed = super::model_compat::responses_request(
             self.config["baseUrl"].as_str().ok_or("missing base URL")?,
             &mut body,
             &rungs,
             matches!(thinking, Some(model_common::Thinking::Raw(_))),
-        ) {
-            ctx.notify(json!({"note":note}));
+        );
+        let note = removed.map(str::to_owned).or(off);
+        if note != self.reported {
+            if let Some(note) = &note {
+                ctx.notify(model_common::stream_notice(event, json!({"note": note})));
+            }
+            self.reported = note;
         }
         Ok(body)
     }
