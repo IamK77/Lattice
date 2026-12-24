@@ -38,6 +38,15 @@ pub fn compatible_messages(base: &str) -> bool {
         )
 }
 
+/// SiliconFlow takes no effort in this format.
+pub(super) fn off_is_an_effort(base: &str) -> bool {
+    compatible_messages(base)
+        && !matches!(
+            host(base).as_deref(),
+            Some("api.siliconflow.cn" | "api.siliconflow.com")
+        )
+}
+
 pub fn messages_url(base: &str) -> String {
     let base = base.trim_end_matches('/');
     format!("{base}/v1/messages")
@@ -318,6 +327,19 @@ mod tests {
         let mut body = json!({"thinking":{"type":"disabled"}});
         assert!(messages_request("https://api.anthropic.com", &mut body, &[], false).is_none());
         assert_eq!(body["thinking"]["type"], "disabled");
+    }
+
+    #[test]
+    fn off_is_an_effort_only_where_the_endpoint_takes_one() {
+        for (base, by_effort) in [
+            ("https://api.minimax.io/anthropic", true),
+            ("https://openrouter.ai/api", true),
+            ("https://api.siliconflow.com", false),
+            ("https://api.anthropic.com", false),
+            ("https://api.deepseek.com/anthropic", false),
+        ] {
+            assert_eq!(off_is_an_effort(base), by_effort, "{base}");
+        }
     }
 
     #[test]

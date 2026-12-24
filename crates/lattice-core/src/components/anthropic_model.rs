@@ -13,7 +13,8 @@ use futures_util::StreamExt;
 use serde_json::{json, Map, Value};
 
 use crate::components::model_common::{
-    error_info, place, thinking_for_call, thinking_from_config, Effort, Fragment, Thinking,
+    error_info, off_as_effort, place, stream_notice, thinking_for_call, thinking_from_config,
+    Effort, Fragment, Thinking,
 };
 pub use crate::components::model_common::{verify_fingerprint, SseParser};
 
@@ -135,14 +136,20 @@ impl AnthropicModel {
     /// to be able to see; the ledger cannot show it, because what goes on the
     /// ledger is the neutral rung and the translated budget lives only in the
     /// request body.
-    fn report_downshift(&mut self, thinking: Option<&Thinking>, ctx: &Ctx) {
-        let note = match thinking {
+    fn report_downshift(
+        &mut self,
+        thinking: Option<&Thinking>,
+        off: Option<String>,
+        event: &EventEnvelope,
+        ctx: &Ctx,
+    ) {
+        let note = off.or_else(|| match thinking {
             Some(Thinking::Rung(rung)) => downshift(*rung, &self.rungs),
             _ => None,
-        };
+        });
         if note != self.reported_downshift {
             if let Some(text) = &note {
-                ctx.notify(json!({"note": text}));
+                ctx.notify(stream_notice(event, json!({"note": text})));
             }
             self.reported_downshift = note;
         }
@@ -200,7 +207,14 @@ impl Component for AnthropicModel {
         // before `system` borrows self, so this `&mut` does not collide with
         // the `&str` held across the call below.
         let thinking = thinking_for_call(&event.payload, self.thinking.as_ref());
-        self.report_downshift(thinking.as_ref(), ctx);
+        // Anthropic itself, and whoever is not known, gets `disabled` and may
+        // refuse it, see [`Refused`].
+        let (thinking, off) = if super::model_compat::off_is_an_effort(&self.base_url) {
+            off_as_effort(thinking, &self.rungs)
+        } else {
+            (thinking, None)
+        };
+        self.report_downshift(thinking.as_ref(), off, event, ctx);
         // The gate's assembled prompt and tool list are documents: past a
         // size they live in a file beside the ledger, so what arrives here is
         // a reference and has to be followed. Small ones arrive inline and
@@ -232,7 +246,7 @@ impl Component for AnthropicModel {
             &self.rungs,
             matches!(thinking, Some(Thinking::Raw(_))),
         ) {
-            ctx.notify(json!({"note":note}));
+            ctx.notify(stream_notice(event, json!({"note": note})));
         }
         // A background call goes out once, under instructions of its own: it
         // finds nothing in the cache, and nothing reads what it would write.
@@ -272,7 +286,7 @@ impl Component for AnthropicModel {
             };
             // Only a way that worked is kept for the next request.
             if let Some(note) = refused.note(accepted) {
-                ctx.notify(super::model_common::stream_notice(event, json!({"note": note})));
+                ctx.notify(stream_notice(event, json!({"note": note})));
             }
             accepted = refused;
             let mut accumulator = Accumulator::default();
@@ -298,10 +312,10 @@ impl Component for AnthropicModel {
                                     Err(error) => return accumulator.finish_invalid_stream(error),
                                 };
                                 if let Some(fragment) = accumulator.apply(&data) {
-                                    ctx.notify(super::model_common::stream_notice(event, fragment.note()));
+                                    ctx.notify(stream_notice(event, fragment.note()));
                                 }
                                 if data["message"]["usage"].is_object() || data["usage"].is_object() {
-                                    ctx.notify(super::model_common::stream_notice(
+                                    ctx.notify(stream_notice(
                                         event, json!({"usage": accumulator.usage}),
                                     ));
                                 }
