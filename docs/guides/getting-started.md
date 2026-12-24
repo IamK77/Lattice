@@ -69,7 +69,9 @@ Enter `/model` and press Enter to view the selected model. Press Esc to close th
 
 After reading the answer, choose a small task, such as adding a test or explaining an error. Ask Lattice to show the changes and test results so you can review them.
 
-A task can take a few minutes, and you can do something else meanwhile. When a turn ends or Lattice needs your answer while its window is not the one in use, it calls you: iTerm2, Ghostty, WezTerm and kitty show a system notification, other terminals and tmux ring the bell. `/notify off` turns this off, `/notify on` turns it on again. v0.3.0 does not have this yet.
+A task can take a few minutes, and you can do something else meanwhile. When a turn ends or Lattice needs your answer while its window is not the one in use, it calls you: iTerm2, Ghostty, WezTerm, kitty and the Terminal of macOS show a system notification, other terminals and tmux ring the bell. `/notify off` turns this off, `/notify on` turns it on again. v0.3.0 does not have this yet, and v0.4.0 only rings the bell in the Terminal of macOS.
+
+In the Terminal of macOS the bell rings as well, and the notification comes from Script Editor, a program of the system. If you see none, open Script Editor once, run `display notification "Test"` in it, and allow its notifications when macOS asks, or in System Settings under Notifications. While the display is mirrored or shared, macOS shows no notifications unless you allow that there, too. Over ssh, only the bell rings.
 
 When you are finished for now, enter `/exit` and press Enter. You can return to this conversation later.
 

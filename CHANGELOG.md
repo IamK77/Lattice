@@ -7,6 +7,11 @@ release. Published artifacts and their publication dates are recorded in
 
 ## [Unreleased]
 
+### Changed
+
+- In the Terminal that comes with macOS, Lattice calls you with a system notification as well as the bell, which nobody notices when its sound is off. macOS shows it under the name of Script Editor, whose notifications have to be allowed; see [Getting started](docs/guides/getting-started.md). Lattice starts `/usr/bin/osascript` for that, with nothing but the fixed text and the name of the project directory. In tmux, in screen, and over ssh, only the bell rings, as before.
+- In a terminal inside Neovim, Vim or Emacs, Lattice no longer takes it for the one around it, where it could stay silent. The bell rings; Neovim passes it on only after `set belloff=`. In the Terminal of macOS the notification appears there, too.
+
 ### Fixed
 
 - Saving a model or a preference is no longer refused with `is being edited` when nobody edits it. This happened when Lattice started a program at the same moment.
