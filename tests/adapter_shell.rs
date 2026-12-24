@@ -557,6 +557,72 @@ fn responses_native_compact_keeps_sealed_replacement() {
     assert_eq!(body["instructions"], "RULES");
 }
 
+/// A model whose system prompt goes into the input.
+fn gpt_over_responses() -> Candidate {
+    use lattice::components::responses_model;
+    Candidate {
+        manifest: responses_model::manifest(),
+        factory: Box::new(|c| {
+            let mut config = c.unwrap().clone();
+            config["model"] = json!("gpt-6.3-astra");
+            Box::new(responses_model::ResponsesModel::from_config(Some(&config)))
+        }),
+    }
+}
+
+/// The endpoint gives messages of the input back beside its sealed state.
+#[test]
+fn responses_json_compaction_does_not_keep_the_system_prompt() {
+    ensure_key();
+    let (url, _, bodies) = fake_api(vec![Canned::JsonAt(
+        "/responses/compact",
+        r#"{"output":[
+            {"type":"message","id":"msg_1","status":"completed","role":"developer","content":[{"type":"input_text","text":"RULES"}]},
+            {"type":"message","id":"msg_2","status":"completed","role":"developer","content":[{"type":"input_text","text":"ANOTHER RULE"}]},
+            {"type":"message","id":"msg_3","status":"completed","role":"user","content":[{"type":"input_text","text":"RULES"}]},
+            {"type":"compaction","id":"cmp_1","encrypted_content":"sealed"}]}"#,
+    )]);
+    let purpose = Some("context.compact.responses");
+    let candidate = gpt_over_responses();
+    let payload = run_call_with_purpose(candidate, &url, None, Some("RULES"), purpose);
+    assert_eq!(payload["status"], "ok", "{payload}");
+    let body: Value = serde_json::from_str(&bodies.lock().unwrap()[0]).unwrap();
+    assert!(body.get("instructions").is_none());
+    assert_eq!(
+        body["input"][0],
+        json!({"type":"message","role":"developer","content":[{"type":"input_text","text":"RULES"}]})
+    );
+    let kept = payload["nativeCompaction"]["output"].as_array().unwrap();
+    let kept: Vec<_> = kept.iter().map(|item| &item["id"]).collect();
+    assert_eq!(kept, ["msg_2", "msg_3", "cmp_1"]);
+}
+
+#[test]
+fn responses_goes_back_to_instructions_for_a_bad_request_only() {
+    ensure_key();
+    for (status, requests) in [(400, 2), (422, 2), (401, 1), (403, 1), (404, 1)] {
+        let sse = happy_sse(lattice::components::responses_model::NAME);
+        let (url, hits, bodies) = fake_api(vec![Canned::Status(status), Canned::Sse(sse)]);
+        let payload = run_call_with(gpt_over_responses(), &url, None, Some("RULES"));
+        assert_eq!(hits.load(Ordering::SeqCst), requests, "{status}: {payload}");
+        assert_eq!(payload["status"] == "ok", requests == 2, "{status}");
+        let bodies = bodies.lock().unwrap();
+        let last: Value = serde_json::from_str(bodies.last().unwrap()).unwrap();
+        assert_eq!(last["instructions"] == "RULES", requests == 2, "{status}");
+    }
+}
+
+#[test]
+fn responses_sends_no_message_for_an_empty_system_prompt() {
+    ensure_key();
+    let sse = happy_sse(lattice::components::responses_model::NAME);
+    let (url, _, bodies) = fake_api(vec![Canned::Sse(sse)]);
+    let payload = run_call_with(gpt_over_responses(), &url, None, Some(""));
+    assert_eq!(payload["status"], "ok", "{payload}");
+    let body: Value = serde_json::from_str(&bodies.lock().unwrap()[0]).unwrap();
+    assert_eq!(body["input"][0]["role"], "user");
+}
+
 #[test]
 fn responses_profile_search_opt_in_does_not_change_json_compaction() {
     use lattice::components::responses_model;

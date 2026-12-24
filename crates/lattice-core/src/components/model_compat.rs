@@ -154,6 +154,20 @@ pub fn native_compaction(adapter: &str, base: &str) -> bool {
     adapter == "responses" && !compatible_responses(base)
 }
 
+/// Whether the system prompt goes into the input, as a `developer` message, and
+/// not into `instructions`, which newer models of OpenAI never cache.
+///
+/// Elsewhere that gains nothing and can lose the prompt: some servers drop the
+/// message without an error (<https://github.com/ollama/ollama/issues/18305>), and
+/// DeepSeek documents that `deepseek-v4-pro` takes it for the user's. So at other
+/// addresses it is for models with OpenAI's names, but not for its open ones,
+/// which anybody can serve. The caller goes back when it is refused.
+pub(super) fn system_in_input(base: &str, model: &str) -> bool {
+    let name = model.rsplit('/').next().unwrap_or(model);
+    host(base).as_deref() == Some("api.openai.com")
+        || (name.starts_with("gpt-") && !name.starts_with("gpt-oss"))
+}
+
 /// Remove unsupported optional OpenAI fields, never history or tool results.
 /// The caller has already selected an effort from the model's declared rungs.
 pub fn responses_request(
@@ -392,6 +406,28 @@ mod tests {
             let mut body = original.clone();
             assert!(responses_request(base, &mut body, &[], false).is_none());
             assert_eq!(body, original);
+        }
+    }
+
+    #[test]
+    fn the_system_prompt_goes_into_the_input_for_openai_s_models_only() {
+        for (base, model, in_input) in [
+            ("https://api.openai.com/v1", "gpt-6.3-astra", true),
+            ("https://api.openai.com/v1", "o4-mini", true),
+            ("https://gateway.invalid/v1", "gpt-6.2-sol", true),
+            ("https://openrouter.ai/api/v1", "openai/gpt-6.2-sol", true),
+            ("https://gateway.invalid/v1", "claude-opus-5-6", false),
+            ("http://localhost:11434/v1", "qwen3:8b", false),
+            ("http://localhost:11434/v1", "gpt-oss:20b", false),
+            (
+                "https://api.groq.com/openai/v1",
+                "openai/gpt-oss-120b",
+                false,
+            ),
+            ("https://api.deepseek.com", "deepseek-v4-pro", false),
+            ("https://api.x.ai/v1", "grok-4.7", false),
+        ] {
+            assert_eq!(system_in_input(base, model), in_input, "{base} {model}");
         }
     }
 

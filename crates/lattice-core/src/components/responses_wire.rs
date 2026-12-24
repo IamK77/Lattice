@@ -74,6 +74,26 @@ pub fn request(model: &str, input: Vec<Value>, tools: &[Value], max_tokens: u64)
         "include": ["reasoning.encrypted_content"]})
 }
 
+/// The system prompt as the first message of the input. From GPT-6.2 on, OpenAI
+/// puts `instructions` after the input, where its cache does not reach:
+/// <https://developers.openai.com/api/docs/guides/prompt-caching#how-prefix-matching-works>.
+pub(super) fn put_system_first(body: &mut Value, system: &str) {
+    let first = json!({"type": "message", "role": "developer",
+        "content": [{"type": "input_text", "text": system}]});
+    let input = body["input"].as_array_mut().expect("request input array");
+    input.insert(0, first);
+}
+
+/// Undo [`put_system_first`], for a service that refuses it.
+pub(super) fn move_system_to_instructions(body: &mut Value) {
+    let input = body["input"].as_array_mut().expect("request input array");
+    body["instructions"] = system_text(&input.remove(0)).clone();
+}
+
+fn system_text(message: &Value) -> &Value {
+    &message["content"][0]["text"]
+}
+
 /// Hosted tools are provider work, never function calls for the local loop.
 pub fn enable_web_search(body: &mut Value) {
     body["tools"]
@@ -110,6 +130,14 @@ pub fn compact_output(response: &Value) -> Result<Vec<Value>, String> {
         return Err("compact output has no sealed compaction item".into());
     }
     Ok(output.clone())
+}
+
+/// Leave the system prompt of the request out of what the endpoint gave back.
+/// Every request begins with the one of its time, so the next input is still the
+/// returned window, as OpenAI asks for, unless the prompt has changed.
+pub(super) fn without_system(mut output: Vec<Value>, sent: &Value) -> Vec<Value> {
+    output.retain(|item| item["role"] != sent["role"] || system_text(item) != system_text(sent));
+    output
 }
 
 /// Trigger compaction must produce exactly one sealed state. Other output

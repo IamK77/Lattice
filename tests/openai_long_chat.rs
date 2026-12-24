@@ -8,6 +8,8 @@
 
 #[path = "common/own_home.rs"]
 mod own_home;
+#[path = "openai_long_chat/system_prompt.rs"]
+mod system_prompt;
 
 use std::collections::VecDeque;
 use std::io::{Read, Write};
@@ -39,6 +41,8 @@ struct Service {
     /// It counts this many tokens for each byte of a request. With 0, it says
     /// what the script says.
     per_byte: u64,
+    /// Another reason to refuse a request, in the words of the service.
+    refuses: fn(&Value) -> Option<&'static str>,
 }
 
 /// Like Kimi K3.1 Pro.
@@ -48,6 +52,7 @@ const ALWAYS_THINKS: Service = Service {
     switch: false,
     window: 2_000_000,
     per_byte: 0,
+    refuses: |_| None,
 };
 
 /// Like Qwen4 Max in the OpenAI formats.
@@ -63,7 +68,7 @@ const DEEPSEEK: Service = Service {
     default: "high",
     switch: true,
     window: 1_048_576,
-    per_byte: 0,
+    ..ALWAYS_THINKS
 };
 
 /// What a model spends on thinking, out of its output limit. The least is more
@@ -83,6 +88,8 @@ struct Reply {
     text: &'static str,
     /// It reads a file, in a call with this id.
     reads: Option<(&'static str, &'static str)>,
+    /// It is the sealed state that OpenAI's own compaction returns.
+    sealed: bool,
 }
 
 fn says(text: &'static str) -> Reply {
@@ -90,6 +97,7 @@ fn says(text: &'static str) -> Reply {
         input: 100,
         text,
         reads: None,
+        sealed: false,
     }
 }
 
@@ -146,6 +154,9 @@ impl Service {
         if !switch.is_null() && !self.switch {
             return Err("unknown parameter: thinking".into());
         }
+        if let Some(why) = (self.refuses)(&seen.body) {
+            return Err(why.into());
+        }
         let effort = match seen.effort() {
             _ if switch["type"] == "disabled" => "none",
             Some(word) if self.efforts.contains(&word) => word,
@@ -183,7 +194,9 @@ impl Service {
                     path => panic!("unexpected address: {path}"),
                 };
                 let told = [&body["messages"][0], &body["instructions"], &body["system"]];
-                let summary = told.iter().any(|t| t.to_string().contains("You condense"));
+                let last = body["input"].as_array().and_then(|input| input.last());
+                let summary = told.iter().any(|t| t.to_string().contains("You condense"))
+                    || last.is_some_and(|item| item["type"] == "compaction_trigger");
                 let script = &mut scripts[usize::from(summary)];
                 let next = script.front().expect("the script covers every request");
                 let mut request = Seen {
@@ -198,7 +211,8 @@ impl Service {
                 let (status, answer) = match self.judge(&request) {
                     Ok(thought) => {
                         let reply = script.pop_front().unwrap().at(request.input);
-                        (200, stream(&reply, thought >= request.most()))
+                        let cut = thought >= request.most() && !reply.sealed;
+                        (200, stream(&reply, cut))
                     }
                     Err(message) => {
                         request.refused = true;
@@ -268,6 +282,7 @@ fn chat_stream(reply: &Reply, cut: bool) -> String {
 
 fn responses_stream(reply: &Reply, cut: bool) -> String {
     let output = match reply.reads {
+        _ if reply.sealed => json!([{"type": "compaction", "encrypted_content": "sealed"}]),
         _ if cut => json!([]),
         Some((id, file)) => {
             json!([{"type": "function_call", "id": format!("fc_{id}"), "call_id": id,

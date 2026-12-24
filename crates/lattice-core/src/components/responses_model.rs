@@ -69,6 +69,9 @@ pub struct ResponsesModel {
     config: Value,
     /// The last thinking setting reported as not served, so it is said once.
     reported: Option<String>,
+    /// Whether the service takes the system prompt in the input, as far as an
+    /// answer has shown it. If not, it took `instructions`.
+    takes_system_first: Option<bool>,
     key: Option<String>,
     client: reqwest::Client,
     runtime: tokio::runtime::Runtime,
@@ -83,6 +86,7 @@ impl ResponsesModel {
         Self {
             config,
             reported: None,
+            takes_system_first: None,
             key,
             client: reqwest::Client::builder()
                 .connect_timeout(std::time::Duration::from_secs(30))
@@ -95,12 +99,13 @@ impl ResponsesModel {
         }
     }
 
+    /// The request, and whether its input begins with the system prompt.
     fn body(
         &mut self,
         event: &EventEnvelope,
         ctx: &Ctx,
         trace: &mut PhaseTimer,
-    ) -> Result<Value, String> {
+    ) -> Result<(Value, bool), String> {
         let parts = event.payload["input"]["parts"]
             .as_array()
             .ok_or("missing input parts")?;
@@ -147,8 +152,19 @@ impl ResponsesModel {
                 .push(json!({"type":"image_generation","output_format":"png"}));
         }
         let system = ctx.document(&event.payload["system"])?;
+        let mut system_first = false;
         if let Some(system) = system.as_str().or(self.config["system"].as_str()) {
-            body["instructions"] = json!(system);
+            let [base, model] = ["baseUrl", "model"].map(|name| self.config[name].as_str());
+            let in_input = super::model_compat::system_in_input(
+                base.ok_or("missing base URL")?,
+                model.ok_or("missing model")?,
+            );
+            system_first = in_input && self.takes_system_first != Some(false) && !system.is_empty();
+            if system_first {
+                responses_wire::put_system_first(&mut body, system);
+            } else {
+                body["instructions"] = json!(system);
+            }
         }
         let fallback = model_common::thinking_from_config(self.config.get("thinking"));
         let thinking = model_common::thinking_for_call(&event.payload, fallback.as_ref());
@@ -182,7 +198,7 @@ impl ResponsesModel {
             }
             self.reported = note;
         }
-        Ok(body)
+        Ok((body, system_first))
     }
 }
 
@@ -235,7 +251,7 @@ impl Component for ResponsesModel {
         let input_items = body
             .as_ref()
             .ok()
-            .and_then(|body| body["input"].as_array())
+            .and_then(|(body, _)| body["input"].as_array())
             .map(Vec::len);
         let mut request_bytes = None;
         let mut response_bytes = 0_u64;
@@ -253,7 +269,7 @@ impl Component for ResponsesModel {
                 "environment",
                 false,
             ),
-            (Ok(mut body), Some(key), Some(base)) => {
+            (Ok((mut body, mut system_first)), Some(key), Some(base)) => {
                 let native_compact = event.payload["purpose"] == "context.compact.responses";
                 let trigger_compact =
                     native_compact && self.config["compactionProtocol"] == "trigger";
@@ -284,46 +300,63 @@ impl Component for ResponsesModel {
                     "responses"
                 };
                 let token = ctx.cancellation();
-                self.runtime.block_on(async {
+                let (tried, known) = (system_first, self.takes_system_first.is_some());
+                let result = self.runtime.block_on(async {
                     let work = async {
-                        let mut request = self.client
-                            .post(format!("{}/{endpoint}", base.trim_end_matches('/')))
-                            .bearer_auth(key)
-                            .json(&body);
-                        if trigger_compact {
-                            request = request.header("x-codex-beta-features", "remote_compaction_v2");
-                        }
-                        // Build once, inspect the already-encoded byte buffer; never
-                        // serialize again just to measure its length.
-                        let request = match request.build() {
-                            Ok(request) => request,
-                            Err(problem) => return failure("transport.failed", &model_common::full_cause(&problem), "environment", false),
-                        };
-                        request_bytes = request.body().and_then(|body| body.as_bytes()).map(|bytes| bytes.len());
-                        trace.checkpoint("request_encoded");
-                        let response = match super::model_http::send(&self.client, request, &token).await {
-                            Ok(response) => response,
-                            Err(super::model_http::SendError::Cancelled) => return json!({"status":"cancelled"}),
-                            Err(problem) => {
-                                return failure(
-                                    "transport.failed",
-                                    &model_common::full_cause(&problem),
-                                    "environment",
-                                    problem.retryable(),
-                                )
+                        let mut refusal: Option<String> = None;
+                        let response = loop {
+                            let mut request = self.client
+                                .post(format!("{}/{endpoint}", base.trim_end_matches('/')))
+                                .bearer_auth(key)
+                                .json(&body);
+                            if trigger_compact {
+                                request = request.header("x-codex-beta-features", "remote_compaction_v2");
                             }
-                        };
-                        trace.checkpoint("response_headers");
-                        if !response.status().is_success() {
-                            let status = response.status().as_u16();
+                            // Build once, inspect the already-encoded byte buffer; never
+                            // serialize again just to measure its length.
+                            let request = match request.build() {
+                                Ok(request) => request,
+                                Err(problem) => return failure("transport.failed", &model_common::full_cause(&problem), "environment", false),
+                            };
+                            request_bytes = request.body().and_then(|body| body.as_bytes()).map(|bytes| bytes.len());
+                            trace.checkpoint("request_encoded");
+                            let response = match super::model_http::send(&self.client, request, &token).await {
+                                Ok(response) => response,
+                                Err(super::model_http::SendError::Cancelled) => return json!({"status":"cancelled"}),
+                                Err(problem) => {
+                                    return failure(
+                                        "transport.failed",
+                                        &model_common::full_cause(&problem),
+                                        "environment",
+                                        problem.retryable(),
+                                    )
+                                }
+                            };
+                            trace.checkpoint("response_headers");
+                            let status = response.status();
+                            if status.is_success() {
+                                break response;
+                            }
+                            let status = status.as_u16();
                             let text = response.text().await.unwrap_or_default();
+                            let mut said = format!("HTTP {status}: {text}");
+                            // Services have their own words for not taking it, or
+                            // none. So any refusal counts until one has worked.
+                            if system_first && !known && matches!(status, 400 | 422) {
+                                responses_wire::move_system_to_instructions(&mut body);
+                                (system_first, refusal) = (false, Some(said));
+                                continue;
+                            }
+                            if let Some(first) = refusal.filter(|first| *first != said) {
+                                said = format!("{first}\nWith the system prompt in `instructions`: {said}");
+                            }
                             return failure(
                                 "provider.bad_response",
-                                &format!("HTTP {status}: {text}"),
+                                &said,
                                 "provider",
                                 status == 429 || status >= 500,
                             );
-                        }
+                        };
                         if native_compact && !trigger_compact {
                             let response: Value = match response.json().await {
                                 Ok(response) => response,
@@ -339,6 +372,10 @@ impl Component for ResponsesModel {
                             trace.checkpoint("compact_response_parsed");
                             return match responses_wire::compact_output(&response) {
                                 Ok(output) => {
+                                    let output = match system_first {
+                                        true => responses_wire::without_system(output, &body["input"][0]),
+                                        false => output,
+                                    };
                                     let mut result = json!({"status":"ok", "nativeCompaction":{
                                         "dialect":"responses", "model":self.config["model"],
                                         "baseUrl":self.config["baseUrl"], "output":output}});
@@ -460,7 +497,11 @@ impl Component for ResponsesModel {
                         _ = token.cancelled() => json!({"status":"cancelled"}),
                         result = work => result,
                     }
-                })
+                });
+                if tried && result["status"] == "ok" {
+                    self.takes_system_first = Some(system_first);
+                }
+                result
             }
         };
         trace.checkpoint("request_and_response_released");
