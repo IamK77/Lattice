@@ -125,7 +125,8 @@ impl Shelves {
     }
 
     /// Where this document is. If it is nowhere, where it should have been.
-    pub(crate) fn find(&self, reference: &DocRef) -> PathBuf {
+    #[doc(hidden)]
+    pub fn find(&self, reference: &DocRef) -> PathBuf {
         let file = &reference.file;
         let own = self.own.join(file);
         if own.exists() {

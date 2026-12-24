@@ -264,7 +264,7 @@ impl BrowserTools {
                         EventDraft::new(
                             ce::INTERRUPTED,
                             &[&request.id, &event.id],
-                            json!({"by":"browser.control","call":request.payload["call"]}),
+                            super::interruption::not_run("browser.control", &request),
                         ),
                     );
                 }
@@ -280,7 +280,7 @@ impl BrowserTools {
                         EventDraft::new(
                             ce::INTERRUPTED,
                             &[&event.id],
-                            json!({"by":"user","call":event.payload["call"]}),
+                            super::interruption::not_run("user", event),
                         ),
                     );
                 }
@@ -355,7 +355,7 @@ impl BrowserTools {
                         EventDraft::new(
                             ce::INTERRUPTED,
                             &[&request.id, &event.id],
-                            json!({"by":"user","call":request.payload["call"]}),
+                            super::interruption::not_run("user", &request),
                         ),
                     );
                 }

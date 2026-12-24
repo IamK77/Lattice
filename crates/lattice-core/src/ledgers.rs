@@ -173,7 +173,7 @@ pub fn all(home: &Path) -> Vec<PathBuf> {
                 files
                     .first()
                     .is_some_and(|file| file.metadata().is_ok_and(|m| m.is_file() && m.len() > 0))
-            })
+            }) || matches!(crate::EventLog::branch_point(p), Ok(Some(_)))
         })
         .collect();
     // By name, which is by time — the file's own mtime moves when a
@@ -261,7 +261,7 @@ pub use summary::Summary;
 
 pub fn summarize(path: &Path) -> Option<Value> {
     let mut summary = summary::Summary::default();
-    for line in source::lines(path).ok()? {
+    for line in source::with_shared(path).ok()? {
         let line = line.ok()?;
         if line.trim().is_empty() {
             continue;
@@ -509,9 +509,25 @@ pub fn reading_note(path: &std::path::Path) -> String {
          42, not an unconditional physical line number: legacy files can contain blank \
          lines, and imported event IDs need not follow this naming convention."
     };
+    let earlier = source::shared(path).unwrap_or_default();
+    let earlier = match earlier.is_empty() {
+        true => String::new(),
+        false => format!(
+            " This conversation branches from another one, whose ledger holds the first \
+             events: {}. Events after these in the ledgers named here are not part of this \
+             conversation.",
+            earlier
+                .iter()
+                .map(|(from, through, place)| {
+                    format!("seq {from} to {through} are in {}", place.display())
+                })
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    };
     let documents = crate::contracts::document::documents_dir(path);
     format!(
-        "{location}\n  Read original records with ordinary file tools; do not edit the ledger. \
+        "{location}{earlier}\n  Read original records with ordinary file tools; do not edit the ledger. \
          Large prompts, tool lists and outputs may be document references rather than inline \
          text. Relative document names resolve under {}. Follow the reference's file, size \
          and preview; older records can also contain absolute artifact paths, which must \

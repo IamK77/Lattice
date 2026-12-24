@@ -1,6 +1,8 @@
 //! Uncommitted model text. These buffers are never checkpointed; committed
 //! cards supersede one channel at a time, while a stopped round clears both.
+//! What was read of an answer that breaks off stays, as a card of this display.
 
+use lattice::components::openai_model::Accumulator;
 use lattice::core_events as ce;
 use serde_json::Value;
 
@@ -52,11 +54,20 @@ impl LiveOutput {
     }
 
     /// Retire actual uncommitted text into local display cards, never the ledger.
-    pub fn take_interrupted(&mut self) -> (String, String) {
+    pub fn take_unfinished(&mut self) -> (String, String) {
         (
             std::mem::take(&mut self.thinking),
             std::mem::take(&mut self.reply),
         )
+    }
+
+    /// Some gateways put the thinking into the text, between tags. What the
+    /// adapter has recognized there and recorded does not stay as text.
+    pub fn drop_recorded_thinking(&mut self, recorded: &str) {
+        let (reply, thinking) = Accumulator::split_inline_thinking(&self.reply);
+        if !thinking.is_empty() && recorded.contains(&thinking) {
+            self.reply = reply;
+        }
     }
 
     pub fn round_event(&mut self, event_type: &str) {

@@ -73,6 +73,8 @@ impl PendingInputs {
                     }
                 }
             }
+            // Nobody waits for the answer to a note.
+            ce::WAKE if event.payload["quiet"] == true => {}
             ce::WAKE => self.inputs.push(Input {
                 id: event.id.clone(),
                 kind: event.event_type.clone(),

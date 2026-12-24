@@ -271,7 +271,7 @@ impl EventFacts {
     }
 
     fn fold(&mut self, event: &EventEnvelope) -> io::Result<()> {
-        if event.seq != self.through + 1 || event.stream != self.reader.stream() {
+        if event.seq != self.through + 1 || !self.reader.holds(&event.stream, event.seq)? {
             return Err(invalid(
                 "event facts are outside their next prefix boundary",
             ));

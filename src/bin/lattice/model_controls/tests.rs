@@ -111,7 +111,7 @@ fn actual_keys_keep_overlapping_controls_and_non_press_events_separate() {
         KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL),
         &Hit::default(),
     );
-    assert_eq!(ui.controls.form().unwrap().values[0], "yx");
+    assert_eq!(ui.controls.form().unwrap().values[0], "y");
     key(&mut ui, KeyCode::Esc);
     assert!(ui.controls.form().is_none());
     assert_eq!(ui.controls.deletion(), Some("keep"));

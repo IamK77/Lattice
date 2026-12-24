@@ -54,15 +54,19 @@ pub(crate) fn folded_work(group: &[Entry], folded: bool) -> Line<'static> {
         .filter(|c| c.status == ToolStatus::Failed)
         .count();
     let plural = if steps == 1 { "step" } else { "steps" };
+    // Only a call with a result can say so. One that was cut off, or goes on,
+    // may have changed something without a word.
+    let over = |c: &&ToolCard| matches!(c.status, ToolStatus::Ok | ToolStatus::Failed);
     let tail = match changed.len() {
-        0 => "changed nothing".to_string(),
-        n if n <= FOLD_CHANGED => format!("changed {}", join_and(&changed)),
-        n => format!("changed {n} files"),
+        0 if cards.iter().all(over) => " and changed nothing".to_string(),
+        0 => String::new(),
+        n if n <= FOLD_CHANGED => format!(" and changed {}", join_and(&changed)),
+        n => format!(" and changed {n} files"),
     };
     let mut spans = vec![
         Span::styled(if folded { "" } else { "▾ " }.to_string(), dim),
         Span::styled(
-            format!("ran {steps} {plural} and {tail}"),
+            format!("ran {steps} {plural}{tail}"),
             if changed.is_empty() {
                 dim.add_modifier(Modifier::ITALIC)
             } else {
@@ -77,6 +81,7 @@ pub(crate) fn folded_work(group: &[Entry], folded: bool) -> Line<'static> {
         ));
     }
     for (status, label) in [
+        (ToolStatus::Cancelled, "stopped"),
         (ToolStatus::Background, "running in background"),
         (ToolStatus::Unknown, "outcome unknown"),
     ] {
@@ -150,7 +155,7 @@ mod tests {
             card(Some("c"), ToolStatus::Unknown, None),
         ];
         let folded = folded_work(&group, true).to_string();
-        assert!(folded.contains("ran 3 steps and changed nothing"));
+        assert!(folded.contains("ran 3 steps · "), "{folded}");
         assert!(!folded.contains("not-written"));
         assert!(folded.contains("1 failed"));
         assert!(folded.contains("1 running in background"));
@@ -159,5 +164,26 @@ mod tests {
         assert!(folded_work(&group, false)
             .to_string()
             .ends_with("(Ctrl-O to fold)"));
+    }
+
+    #[test]
+    fn only_calls_with_a_result_are_said_to_have_changed_nothing() {
+        let said = |cards: &[Entry]| folded_work(cards, true).to_string();
+        let done = || card(Some("a"), ToolStatus::Ok, None);
+        let failed = card(Some("b"), ToolStatus::Failed, None);
+        assert!(said(&[done(), failed]).starts_with("ran 2 steps and changed nothing"));
+        for (status, label) in [
+            (ToolStatus::Cancelled, " · 1 stopped"),
+            (ToolStatus::Unknown, " · 1 outcome unknown"),
+            (ToolStatus::Background, " · 1 running in background"),
+            (ToolStatus::Running, ""),
+        ] {
+            let folded = said(&[done(), card(Some("b"), status, None)]);
+            assert_eq!(folded, format!("ran 2 steps{label}  (Ctrl-O)"));
+            let written = card(Some("c"), ToolStatus::Ok, Some("a.rs"));
+            let folded = said(&[written, card(Some("b"), status, None)]);
+            let expected = format!("ran 2 steps and changed a.rs{label}  (Ctrl-O)");
+            assert_eq!(folded, expected);
+        }
     }
 }

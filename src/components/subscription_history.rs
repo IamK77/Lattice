@@ -21,6 +21,8 @@ pub(super) struct Subscription {
 pub(super) struct Restored {
     pub next_id: u64,
     pub live: Vec<Subscription>,
+    /// Live in the stream that this one branches from, and not here
+    pub left: Vec<Subscription>,
 }
 
 #[cfg(test)]
@@ -91,7 +93,11 @@ pub(super) fn restore(
         .checked_add(1)
         .ok_or_else(|| io::Error::other("subscription identifier space exhausted"))?;
     live.reverse();
-    Ok(Restored { next_id, live })
+    Ok(Restored {
+        next_id,
+        live,
+        left: Vec::new(),
+    })
 }
 
 #[cfg(test)]

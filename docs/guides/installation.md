@@ -37,7 +37,7 @@ These are **Bash** examples; enter `bash` first, even if that is your shell alre
 ```bash
 set -euo pipefail
 export GH_HOST=github.com
-version='0.3.0'  # The Releases page shows whether there is a newer one.
+version='0.4.0'  # The Releases page shows whether there is a newer one.
 work="$(mktemp -d)"
 cd "$work"
 repo=IamK77/Lattice

@@ -419,7 +419,7 @@ impl OperationPolicy {
                 EventDraft::new(
                     ce::INTERRUPTED,
                     &[&request.id],
-                    json!({"by":"user","call":request.payload["call"]}),
+                    interruption::not_run("user", request),
                 )
                 .with_reason("The user stopped this operation before authorization completed"),
             );

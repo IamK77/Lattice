@@ -248,6 +248,15 @@ impl Component for TimerTools {
             eprintln!("slow recovery for timers: {reason}");
         }
         let state = restored.state;
+        for timer in &state.left {
+            let (id, body) = (timer.id, json!({"timer": timer.id}));
+            let source = format!("timer:{id}");
+            let what = format!("Timer {id}");
+            let note = restored.branch.note(&source, &what, body, &timer.cause);
+            if let Some(note) = note {
+                ctx.emit("wake", note);
+            }
+        }
         // No background activity starts until every required read succeeds.
         for timer in state.live {
             self.rearm(timer.id, timer.fired, &timer.arguments, &timer.cause, ctx);

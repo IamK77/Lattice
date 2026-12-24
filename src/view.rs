@@ -768,9 +768,12 @@ pub fn committed_text(event: &EventEnvelope) -> CommittedText {
     match event.event_type.as_str() {
         ce::OUTPUT_REPLY => CommittedText {
             thinking: false,
-            reply: event.payload["text"]
-                .as_str()
-                .is_some_and(|text| !text.is_empty() || event.payload["cancelled"] != true),
+            // An answer can be empty. Beside an error, empty means that none
+            // of it had come yet.
+            reply: event.payload["text"].as_str().is_some_and(|text| {
+                !text.is_empty()
+                    || event.payload["cancelled"] != true && event.payload["error"].is_null()
+            }),
         },
         ce::MODEL_CALL_COMPLETED if event.payload.get("purpose").is_none() => CommittedText {
             thinking: !ce::reasoning_text(&event.payload).trim().is_empty(),
@@ -825,19 +828,20 @@ pub fn ingest(entries: &mut Vec<Entry>, event: &EventEnvelope) -> bool {
             return true;
         }
         ce::OUTPUT_REPLY => {
-            if let Some(text) = event.payload["text"].as_str() {
-                if !committed_text(event).reply {
-                    return false;
-                }
+            // An answer that broke off has both: what there is of it, and why
+            // there is no more.
+            let before = entries.len();
+            if committed_text(event).reply {
+                let text = event.payload["text"].as_str().unwrap_or_default();
                 entries.push(Entry::Agent(text.to_string()));
-                return true;
-            } else if event.payload["cancelled"] == true {
-                // Cancellation is a turn outcome, not assistant-authored text.
-                return false;
-            } else if let Some(msg) = event.payload["error"]["message"].as_str() {
-                entries.push(Entry::Error(msg.to_string()));
-                return true;
             }
+            // Cancellation is a turn outcome, not assistant-authored text.
+            if event.payload["cancelled"] != true {
+                if let Some(msg) = event.payload["error"]["message"].as_str() {
+                    entries.push(Entry::Error(msg.to_string()));
+                }
+            }
+            return entries.len() > before;
         }
         ce::MODEL_CALL_COMPLETED => {
             // A background call (the condenser) is not the conversation and
@@ -894,6 +898,8 @@ pub fn ingest(entries: &mut Vec<Entry>, event: &EventEnvelope) -> bool {
             let status = match event.payload["status"].as_str() {
                 Some("ok") => ToolStatus::Ok,
                 Some("cancelled") => ToolStatus::Cancelled,
+                // An error of the way there and back, not of the tool
+                _ if event.payload["mayHaveRun"] == true => ToolStatus::Unknown,
                 _ => ToolStatus::Failed,
             };
             let output = tool_output(&event.payload);
@@ -933,6 +939,25 @@ pub fn ingest(entries: &mut Vec<Entry>, event: &EventEnvelope) -> bool {
                         return true;
                     }
                 }
+            }
+        }
+        ce::INTERRUPTED => {
+            // Without a call in it, which request it ends is only to be found
+            // in the ledger: see `history::History`.
+            let call = event.payload["call"].as_str();
+            let ended = entries.iter_mut().rev().find_map(|entry| match entry {
+                Entry::Tool(card)
+                    if card.status == ToolStatus::Running
+                        && call.is_some()
+                        && card.call.as_deref() == call =>
+                {
+                    Some(card)
+                }
+                _ => None,
+            });
+            if let Some(card) = ended {
+                interrupt(card, event);
+                return true;
             }
         }
         t if t == crate::components::interface_permissions::STATE => {
@@ -981,6 +1006,35 @@ pub fn ingest(entries: &mut Vec<Entry>, event: &EventEnvelope) -> bool {
         _ => {}
     }
     false
+}
+
+/// End a card whose call gets no result. The call may have done its work
+/// before, so this is neither a failure nor a call that never happened.
+fn interrupt(card: &mut ToolCard, event: &EventEnvelope) {
+    let by = event.payload["by"].as_str();
+    let may_have_run = &event.payload["details"]["mayHaveRun"];
+    let not_run = match by {
+        Some("no_provider") => Some("no component provides this tool"),
+        _ if *may_have_run == false => Some("stopped before it began"),
+        _ => None,
+    };
+    if let Some(why) = not_run {
+        card.status = ToolStatus::Cancelled;
+        card.output = vec![format!("Not run: {why}")];
+        return;
+    }
+    let what = match by {
+        Some("user") => "Interrupted",
+        Some("deadline") => "Timed out",
+        Some("restart" | "host") => "Lattice was closed",
+        _ => "Ended without a result",
+    };
+    let effect = match *may_have_run == true {
+        true => "it may already have taken effect",
+        false => "outcome unknown",
+    };
+    card.status = ToolStatus::Unknown;
+    card.output = vec![format!("{what} · {effect}")];
 }
 
 /// Recognize a command completion before looking up its historical card.
@@ -1329,6 +1383,74 @@ mod tests {
             vec![Entry::Agent("here is what I found".to_string())],
             "said once, not twice"
         );
+    }
+
+    #[test]
+    fn an_interrupted_call_is_neither_running_nor_failed_afterwards() {
+        let start = |call: &str| ev(ce::TOOL_EXEC_STARTED, json!({"call": call, "tool": "Send"}));
+        for (payload, status, said) in [
+            (
+                json!({"by": "user", "details": {"mayHaveRun": true}}),
+                ToolStatus::Unknown,
+                "Interrupted · it may already have taken effect",
+            ),
+            (
+                json!({"by": "deadline"}),
+                ToolStatus::Unknown,
+                "Timed out · outcome unknown",
+            ),
+            (
+                json!({"by": "crash"}),
+                ToolStatus::Unknown,
+                "Ended without a result · outcome unknown",
+            ),
+            (
+                json!({"by": "user", "details": {"mayHaveRun": false}}),
+                ToolStatus::Cancelled,
+                "Not run: stopped before it began",
+            ),
+            (
+                json!({"by": "no_provider"}),
+                ToolStatus::Cancelled,
+                "Not run: no component provides this tool",
+            ),
+        ] {
+            let mut entries = Vec::new();
+            ingest(&mut entries, &start("a"));
+            ingest(&mut entries, &start("b"));
+            // The word of the person names no call, and ends none.
+            assert!(!ingest(&mut entries, &ev(ce::INTERRUPTED, payload.clone())));
+            let mut ending = payload;
+            ending["call"] = json!("a");
+            assert!(ingest(&mut entries, &ev(ce::INTERRUPTED, ending.clone())));
+            let card = |at: usize| match &entries[at] {
+                Entry::Tool(card) => (card.status, card.output.join("|")),
+                other => panic!("{other:?}"),
+            };
+            assert_eq!(card(0), (status, said.to_string()));
+            assert_eq!(card(1), (ToolStatus::Running, String::new()));
+            let again = ev(ce::INTERRUPTED, ending);
+            assert!(!ingest(&mut entries, &again), "it has ended already");
+        }
+    }
+
+    #[test]
+    fn an_error_on_the_way_back_leaves_the_outcome_open() {
+        for (may_have_run, expected) in [(true, ToolStatus::Unknown), (false, ToolStatus::Failed)] {
+            let mut entries = Vec::new();
+            let start = json!({"call": "a", "tool": "Send"});
+            ingest(&mut entries, &ev(ce::TOOL_EXEC_STARTED, start));
+            let mut end = json!({"call": "a", "status": "error", "error": {"message": "gone"}});
+            if may_have_run {
+                end["mayHaveRun"] = json!(true);
+            }
+            ingest(&mut entries, &ev(ce::TOOL_EXEC_COMPLETED, end));
+            let [Entry::Tool(card)] = &entries[..] else {
+                panic!("{entries:?}");
+            };
+            assert_eq!(card.status, expected);
+            assert_eq!(card.output, ["gone"]);
+        }
     }
 
     /// Thinking becomes its own card, keyed by the call it belongs to, and

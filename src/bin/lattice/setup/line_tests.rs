@@ -1,7 +1,4 @@
-use super::super::{
-    i18n::{self, Language},
-    input::Field,
-};
+use super::super::i18n::{self, Language};
 use super::*;
 
 fn press(line: &mut Line, code: KeyCode, modifiers: KeyModifiers) -> Press {
@@ -68,26 +65,50 @@ fn a_secret_is_never_shown_typed_pasted_or_refused() {
     for step in 0..4 {
         match step {
             0 => typed(&mut line, "Z"),
-            1 => line.paste("W界\u{301}\r\nX9"),
+            1 => assert!(line.paste("W界\u{301}X9\r\n")),
             2 => {
-                for _ in 0..6 {
+                for _ in 0..5 {
                     plain(&mut line, KeyCode::Left);
                 }
                 plain(&mut line, KeyCode::Tab);
                 plain(&mut line, KeyCode::Down);
             }
             _ => {
-                let id = Field::Key.validate(&line.answer()).unwrap_err();
-                line.refuse(i18n::text(Language::English, id, &[]));
+                assert!(!line.paste(&format!("{secret}\n{secret}")));
+                line.refuse(i18n::text(Language::English, i18n::Id::PasteSingle, &[]));
             }
         }
         let page = shown(&line, 60).join("\n");
         assert!(!page.contains(|c| secret.contains(c)), "step {step}");
-        assert!(page.contains(if step == 0 { "? Question *" } else { "*******" }));
+        assert!(page.contains(if step == 0 { "? Question *" } else { "******" }));
     }
-    assert_eq!(line.answer(), "ZW界\u{301}\nX9");
+    assert_eq!(line.answer(), "ZW界\u{301}X9");
     let (_, caret) = line.rows("Question", "", 60, 5);
     assert_eq!(caret, (2, "? Question *".len()), "below two rows of error");
+}
+
+/// An address copied together with its key would show the key.
+#[test]
+fn a_paste_of_several_values_is_refused_as_a_whole() {
+    for mut line in [Line::text("", vec![]), Line::secret()] {
+        typed(&mut line, "ab");
+        plain(&mut line, KeyCode::Left);
+        for several in [
+            "x\ny",
+            "x\r\ny\r\n",
+            "x\ry",
+            "x\ty",
+            "\nx\n\ny",
+            "\u{1b}[31mx",
+        ] {
+            assert!(!line.paste(several), "{several:?}");
+            assert_eq!(line.answer(), "ab");
+        }
+        line.refuse("Not usable".into());
+        assert!(line.paste("\r\nx y\r\n"));
+        assert_eq!(line.answer(), "ax yb");
+        assert!(!shown(&line, 60).contains(&"# Not usable".into()));
+    }
 }
 
 #[test]

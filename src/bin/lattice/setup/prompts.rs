@@ -129,7 +129,9 @@ impl Terminal {
             let key = match event::read().map_err(io_error)? {
                 Event::Key(key) => key,
                 Event::Paste(text) => {
-                    line.paste(&text);
+                    if !line.paste(&text) {
+                        line.refuse(self.label(M::PasteSingle));
+                    }
                     continue;
                 }
                 _ => continue,

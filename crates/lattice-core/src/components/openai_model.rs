@@ -19,8 +19,8 @@ use futures_util::StreamExt;
 use serde_json::{json, Map, Value};
 
 use crate::components::model_common::{
-    error_info, place, thinking_for_call, thinking_from_config, verify_fingerprint, Effort,
-    Fragment, SseParser, Thinking,
+    error_info, off_as_effort, place, stream_notice, thinking_for_call, thinking_from_config,
+    verify_fingerprint, Effort, Fragment, SseParser, Thinking,
 };
 use crate::contracts::component::{ComponentManifest, PortDecl, RuntimeKind};
 use crate::contracts::core_events as ce;
@@ -30,6 +30,8 @@ use crate::kernel::log::LogReader;
 
 #[path = "openai_chat_extensions.rs"]
 mod extensions;
+#[path = "openai_output_limit.rs"]
+mod output_limit;
 
 pub const NAME: &str = "openai-model";
 
@@ -62,11 +64,13 @@ pub fn manifest() -> ComponentManifest {
 pub struct OpenAiModel {
     model: String,
     max_tokens: u64,
+    /// Set once the service has said that the limit counts toward the window.
+    shared: Option<output_limit::Shared>,
     thinking: Option<Thinking>,
     /// This model's OWN effort rungs, from its profile. Empty = nothing
     /// declared, and this wire's defaults stand in.
     rungs: Vec<String>,
-    /// The last downshift already reported, so a rung that cannot be served
+    /// The last downshift already reported, so a setting that cannot be served
     /// is announced ONCE rather than before every call.
     reported_downshift: Option<String>,
     system: Option<String>,
@@ -89,6 +93,7 @@ impl OpenAiModel {
                 .unwrap_or("deepseek-v4-flash")
                 .to_string(),
             max_tokens: get("maxTokens").and_then(Value::as_u64).unwrap_or(4096),
+            shared: None,
             thinking: thinking_from_config(get("thinking")),
             rungs: get("effort")
                 .and_then(Value::as_array)
@@ -129,15 +134,22 @@ impl OpenAiModel {
     /// Say out loud when a rung could not be served as asked. What lands on
     /// the ledger is the neutral rung; the word actually sent lives only in
     /// the request body, so without this a request for `max` served as `high`
-    /// would leave no trace anywhere.
-    fn report_downshift(&mut self, thinking: Option<&Thinking>, ctx: &Ctx) {
-        let note = match thinking {
+    /// would leave no trace anywhere. `off` is the note for a model that was
+    /// told not to think and always does.
+    fn report_downshift(
+        &mut self,
+        thinking: Option<&Thinking>,
+        off: Option<String>,
+        event: &EventEnvelope,
+        ctx: &Ctx,
+    ) {
+        let note = off.or_else(|| match thinking {
             Some(Thinking::Rung(rung)) => downshift(*rung, &self.rungs),
             _ => None,
-        };
+        });
         if note != self.reported_downshift {
             if let Some(text) = &note {
-                ctx.notify(json!({"note": text}));
+                ctx.notify(stream_notice(event, json!({"note": text})));
             }
             self.reported_downshift = note;
         }
@@ -193,7 +205,12 @@ impl Component for OpenAiModel {
         // runs. Reported before `system` borrows self, so this `&mut` does
         // not collide with the `&str` held across the call below.
         let thinking = thinking_for_call(&event.payload, self.thinking.as_ref());
-        self.report_downshift(thinking.as_ref(), ctx);
+        let (thinking, off) = if extensions::off_is_an_effort(&self.base_url) {
+            off_as_effort(thinking, &self.rungs)
+        } else {
+            (thinking, None)
+        };
+        self.report_downshift(thinking.as_ref(), off, event, ctx);
         // The gate's assembled prompt and tool list are documents: past a
         // size they live in a file beside the ledger, so what arrives here is
         // a reference and has to be followed. Small ones arrive inline and
@@ -225,7 +242,7 @@ impl Component for OpenAiModel {
             thinking.as_ref(),
             &self.rungs,
         ) {
-            ctx.notify(json!({"note":note}));
+            ctx.notify(stream_notice(event, json!({"note": note})));
         }
         let url = format!("{}/chat/completions", self.base_url);
         let token = ctx.cancellation();
@@ -242,11 +259,29 @@ impl Component for OpenAiModel {
         // The async shell: select between the stream and the cancellation
         // token — Go-context style, zero polling. `block_on` runs on this
         // component's own thread; only this component waits.
+        let most = self.max_tokens;
+        let mut shared = self.shared;
         let payload = self.runtime.block_on(async {
-            let response = match send_with_retries(&client, &url, &api_key, &body, &token).await {
-                Ok(response) => response,
-                Err(payload) => return payload,
+            let mut told = shared;
+            let response = loop {
+                if let Some(told) = told {
+                    body["max_tokens"] = json!(told.limit(&body, most));
+                }
+                match send_with_retries(&client, &url, &api_key, &body, &token).await {
+                    Ok(response) => break response,
+                    Err(failure) => {
+                        let next = output_limit::Shared::told_by(&failure, &body);
+                        let asked = body["max_tokens"].as_u64();
+                        // Every further request has to ask for less.
+                        told = next.filter(|n| Some(n.limit(&body, most)) < asked);
+                        if told.is_none() {
+                            return failure;
+                        }
+                    }
+                }
             };
+            // Only what led to an answer is kept for the next request.
+            shared = told;
             let mut accumulator = Accumulator::default();
             let mut parser = SseParser::default();
             let mut stream = response.bytes_stream();
@@ -270,10 +305,10 @@ impl Component for OpenAiModel {
                                     Err(error) => return accumulator.finish_invalid_stream(error),
                                 };
                                 for fragment in accumulator.apply(&data) {
-                                    ctx.notify(super::model_common::stream_notice(event, fragment.note()));
+                                    ctx.notify(stream_notice(event, fragment.note()));
                                 }
                                 if data["usage"].is_object() {
-                                    ctx.notify(super::model_common::stream_notice(
+                                    ctx.notify(stream_notice(
                                         event, json!({"usage": accumulator.usage}),
                                     ));
                                 }
@@ -287,6 +322,12 @@ impl Component for OpenAiModel {
             }
             accumulator.finish()
         });
+        self.shared = shared;
+        if let (Some(shared), Some(input)) =
+            (&mut self.shared, payload["usage"]["prompt_tokens"].as_u64())
+        {
+            shared.counted(input, &body);
+        }
         let mut payload = payload;
         if let Some(purpose) = completed_purpose {
             payload["purpose"] = purpose;
@@ -884,7 +925,7 @@ impl Accumulator {
     /// tell them apart from here. Splitting on a literal tag IS a guess; it is
     /// made because a gateway already guessed wrong upstream, and this is the
     /// dialect's job — knowing how one endpoint really answers.
-    fn split_inline_thinking(text: &str) -> (String, String) {
+    pub fn split_inline_thinking(text: &str) -> (String, String) {
         const OPEN: &str = "<thinking>";
         const CLOSE: &str = "</thinking>";
         let (mut reply, mut thought) = (String::new(), String::new());

@@ -7,6 +7,7 @@ use std::io;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::components::branch::Branch;
 use crate::{core_events as ce, LogReader};
 
 const CONSUMER: &str = "shell-background";
@@ -28,6 +29,8 @@ struct Receipt {
 #[derive(Debug, PartialEq)]
 pub(super) struct Job {
     pub started: String,
+    /// It belongs to the stream that this one branches from.
+    pub left: bool,
     pub job: Value,
     pub pid: Value,
     pub command: Value,
@@ -35,6 +38,7 @@ pub(super) struct Job {
 
 pub(super) struct Recovery {
     pub jobs: Vec<Job>,
+    pub branch: Branch,
     pub cold_reason: Option<String>,
     #[cfg(test)]
     headers: usize,
@@ -131,6 +135,7 @@ pub(super) fn recover(reader: &LogReader) -> io::Result<Recovery> {
     }
     // Resolve every remaining reference before publishing a checkpoint or
     // emitting any settlements. Read failures are never treated as absence.
+    let branch = Branch::of(reader)?;
     let mut jobs = Vec::new();
     for receipt in &state.pending {
         let event = reads
@@ -143,6 +148,7 @@ pub(super) fn recover(reader: &LogReader) -> io::Result<Recovery> {
             });
         jobs.push(Job {
             started: receipt.started.clone(),
+            left: branch.left(event.seq),
             job: event.payload["result"]["job"].clone(),
             pid: event.payload["result"]["pid"].clone(),
             command,
@@ -153,6 +159,7 @@ pub(super) fn recover(reader: &LogReader) -> io::Result<Recovery> {
     }
     Ok(Recovery {
         jobs,
+        branch,
         cold_reason,
         #[cfg(test)]
         headers: reads.headers,

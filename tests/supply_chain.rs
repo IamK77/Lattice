@@ -107,6 +107,62 @@ fn native_artifacts_use_read_only_hosts_and_non_cached_distribution_paths() {
 }
 
 #[test]
+fn automatic_reruns_use_trusted_code_and_cannot_write_anything_else() {
+    let source = include_str!("../.github/workflows/rerun.yml");
+    let workflow: Value = serde_saphyr::from_str(source).unwrap();
+    assert_eq!(
+        workflow["on"],
+        serde_json::json!({
+            "workflow_run": {"workflows": ["CI", "Release"], "types": ["completed"]}
+        })
+    );
+    assert!(include_str!("../.github/workflows/ci.yml").starts_with("name: CI\n"));
+    assert!(include_str!("../.github/workflows/release.yml").starts_with("name: Release\n"));
+    assert_eq!(workflow["permissions"], serde_json::json!({}));
+    assert_eq!(workflow["jobs"].as_object().unwrap().len(), 1);
+    let job = &workflow["jobs"]["rerun"];
+    assert_eq!(
+        job["permissions"],
+        serde_json::json!({
+            "actions": "write",
+            "checks": "read",
+            "contents": "read",
+            "pull-requests": "read"
+        })
+    );
+    assert_eq!(
+        job["if"],
+        "github.repository == 'IamK77/Lattice' && github.event.workflow_run.conclusion == 'failure'"
+    );
+    assert_eq!(
+        workflow["concurrency"],
+        serde_json::json!({
+            "group": "rerun-${{ github.event.workflow_run.id }}",
+            "cancel-in-progress": false
+        })
+    );
+    let steps = job["steps"].as_array().unwrap();
+    assert_eq!(steps.len(), 3);
+    for step in steps {
+        if let Some(action) = step["uses"].as_str() {
+            let (_, revision) = action.split_once('@').expect("action revision");
+            assert_eq!(revision.len(), 40, "unpinned action: {action}");
+            assert!(revision.bytes().all(|byte| byte.is_ascii_hexdigit()));
+        }
+    }
+    // No ref, repository or path: the checkout is the default branch.
+    assert_eq!(
+        steps[0]["with"],
+        serde_json::json!({"persist-credentials": false})
+    );
+    assert_eq!(
+        steps[2]["env"],
+        serde_json::json!({"GITHUB_TOKEN": "${{ github.token }}"})
+    );
+    assert_eq!(steps[2]["run"], "python3 scripts/rerun_unassigned.py");
+}
+
+#[test]
 fn publication_separates_preview_authority_and_retains_proof_before_mutating_releases() {
     let preparation: Value =
         serde_saphyr::from_str(include_str!("../.github/workflows/prepare-release.yml")).unwrap();

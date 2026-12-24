@@ -12,7 +12,17 @@ use settings::Settings;
 mod launch;
 #[path = "tabs/line.rs"]
 pub(super) mod line;
+#[path = "tabs/main_seat.rs"]
+mod main_seat;
 pub(crate) use launch::Shutdown;
+
+/// Something to say, not sent yet
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(super) struct Message {
+    pub text: String,
+    /// As in the payload of a user message
+    pub images: Vec<Value>,
+}
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Navigation {
@@ -21,9 +31,20 @@ pub(super) enum Navigation {
     Next,
     Previous,
     Parent,
+    /// Go on in a branch of the main conversation that shares its events up to
+    /// this number, with a message in the input. With number 0 there is nothing
+    /// to share, and the new conversation is empty.
+    #[cfg_attr(not(test), expect(dead_code, reason = "for /undo, which comes next"))]
+    Branch {
+        through: u64,
+        draft: Message,
+    },
+    /// Go on with the conversation in this ledger in place of the main one.
+    #[cfg_attr(not(test), expect(dead_code, reason = "for /undo, which comes next"))]
+    Main(PathBuf),
 }
 
-enum SeatSession<'a> {
+pub(super) enum SeatSession<'a> {
     Main(&'a Session),
     Owned(Option<Box<Session>>),
 }
@@ -33,6 +54,24 @@ impl SeatSession<'_> {
             Self::Main(session) => session,
             Self::Owned(session) => session.as_ref().expect("live seat"),
         }
+    }
+    /// The session, if this seat owns it.
+    fn take(&mut self) -> Option<Session> {
+        match self {
+            Self::Main(_) => None,
+            Self::Owned(session) => session.take().map(|session| *session),
+        }
+    }
+}
+/// For a program that keeps the main conversation itself, and so cannot change it
+impl<'a> From<&'a Session> for SeatSession<'a> {
+    fn from(session: &'a Session) -> Self {
+        Self::Main(session)
+    }
+}
+impl From<Session> for SeatSession<'_> {
+    fn from(session: Session) -> Self {
+        Self::Owned(Some(Box::new(session)))
     }
 }
 impl Drop for SeatSession<'_> {
@@ -74,13 +113,19 @@ pub(super) struct Tabs<'a> {
     active: usize,
     config: PresetConfig,
     host_services: bool,
+    /// Of the main conversation
+    ledger: PathBuf,
     directory: PathBuf,
     records: Vec<Record>,
     // Never overwrite an unreadable index or silently drop a failed restore.
     restore_error: Option<String>,
     nonblocking: bool,
     focus_epoch: u64,
+    arrivals: u64,
     pending: Option<launch::Pending>,
+    switching: Option<main_seat::Switching>,
+    /// Main conversations that were left and are being closed
+    closing: Vec<std::thread::JoinHandle<()>>,
     restore_queue: std::collections::VecDeque<Record>,
     workers: Vec<std::thread::JoinHandle<()>>,
     retired: Vec<Session>,
@@ -94,7 +139,7 @@ impl Drop for Tabs<'_> {
 
 impl<'a> Tabs<'a> {
     pub fn interactive(
-        session: &'a Session,
+        session: impl Into<SeatSession<'a>>,
         config: PresetConfig,
         ledger: &Path,
         ui: &mut Ui,
@@ -115,70 +160,78 @@ impl<'a> Tabs<'a> {
     }
 
     fn configured(
-        session: &'a Session,
+        session: impl Into<SeatSession<'a>>,
         config: PresetConfig,
         ledger: &Path,
         ui: &mut Ui,
         host_services: bool,
         nonblocking: bool,
     ) -> Self {
-        ui.domain.stream_id = session.log_reader().stream().to_string();
+        let session = session.into();
+        ui.domain.stream_id = session.get().log_reader().stream().to_string();
         let mut tabs = Self {
             seats: vec![Seat {
-                session: SeatSession::Main(session),
+                session,
                 ui: None,
                 parent: None,
             }],
             active: 0,
             config,
             host_services,
-            directory: lattice::contracts::document::documents_dir(ledger).join("btw"),
+            ledger: ledger.to_path_buf(),
+            directory: side_directory(ledger),
             records: Vec::new(),
             restore_error: None,
             nonblocking,
             focus_epoch: 0,
+            arrivals: 0,
             pending: None,
+            switching: None,
+            closing: Vec::new(),
             restore_queue: Default::default(),
             workers: Vec::new(),
             retired: Vec::new(),
         };
-        if let Err(error) = tabs.restore(ui) {
+        tabs.restore_sides(ui);
+        tabs.refresh_label(ui);
+        tabs
+    }
+
+    fn restore_sides(&mut self, ui: &mut Ui) {
+        if let Err(error) = self.restore(ui) {
             ui.flash = Some(format!(
                 "Could not restore side conversations: {error}. Their index was not changed."
             ));
-            tabs.restore_error = Some(error);
+            self.restore_error = Some(error);
         }
-        tabs.refresh_label(ui);
-        tabs
     }
 
     pub fn session(&self) -> &Session {
         self.seats[self.active].session.get()
     }
 
+    /// Changes when another conversation has come on screen by itself.
+    pub fn arrivals(&self) -> u64 {
+        self.arrivals
+    }
+
     /// The terminal owner restores its modes before joining these sessions.
     pub fn release_sessions(&mut self) -> Shutdown {
-        let mut sessions: Vec<_> = self
-            .seats
-            .iter_mut()
-            .filter_map(|seat| {
-                if let SeatSession::Owned(session) = &mut seat.session {
-                    let session = session.take()?;
-                    session.request_shutdown();
-                    Some(*session)
-                } else {
-                    None
-                }
-            })
-            .collect();
+        let main = self.seats[0].session.take();
+        let sides = self.seats.iter_mut().skip(1);
+        let mut sessions: Vec<_> = sides.filter_map(|seat| seat.session.take()).collect();
         sessions.append(&mut self.retired);
-        for session in &sessions {
+        for session in sessions.iter().chain(&main) {
             session.request_shutdown();
         }
+        let mut workers = std::mem::take(&mut self.workers);
+        workers.append(&mut self.closing);
         Shutdown {
+            main: main.map(|session| (session, self.ledger.clone())),
             sessions,
             pending: self.pending.take(),
-            workers: std::mem::take(&mut self.workers),
+            switching: self.switching.take(),
+            workers,
         }
     }
 
@@ -212,8 +265,10 @@ impl<'a> Tabs<'a> {
             Some(main) => main,
             None => &*active,
         })?;
+        // Last, so that it sees what has just begun.
+        let switched = self.poll_switch(active);
         // Invisible streaming text is not a reason to redraw the active screen.
-        Ok(changed | self.refresh_label(active))
+        Ok(changed | switched | self.refresh_label(active))
     }
 
     fn refresh_label(&self, active: &mut Ui) -> bool {
@@ -253,7 +308,7 @@ impl<'a> Tabs<'a> {
                 current: index == self.active,
             });
         }
-        if self.pending.is_some() || !self.restore_queue.is_empty() {
+        if self.pending.is_some() || !self.restore_queue.is_empty() || self.switching.is_some() {
             tabs.push(Tab {
                 name: tab_name(tabs.len()),
                 state: TabState::Opening,
@@ -286,6 +341,8 @@ impl<'a> Tabs<'a> {
                 .parent
                 .ok_or_else(|| "This is the main conversation".to_string())
                 .and_then(|index| self.select(active, index)),
+            Navigation::Branch { through, draft } => self.branch(active, through, draft),
+            Navigation::Main(ledger) => self.go_to(active, ledger),
         };
         match result {
             Ok(()) => {
@@ -317,6 +374,9 @@ impl<'a> Tabs<'a> {
             return Err(
                 "A side conversation is still opening; existing tabs remain available".into(),
             );
+        }
+        if self.switching.is_some() {
+            return Err("Another conversation is taking the place of this one".into());
         }
         if let Some(error) = &self.restore_error {
             return Err(format!(
@@ -495,6 +555,10 @@ impl<'a> Tabs<'a> {
     }
 }
 
+fn side_directory(ledger: &Path) -> PathBuf {
+    lattice::contracts::document::documents_dir(ledger).join("btw")
+}
+
 /// A fresh headless run resets its main ledger. Keep the old tab index as an
 /// artifact rather than trying to attach its children to the new parent.
 pub(super) fn archive_index(ledger: &Path) -> std::io::Result<Option<PathBuf>> {
@@ -558,7 +622,7 @@ mod tests {
         }
     }
 
-    fn start(path: &Path, cfg: &PresetConfig) -> Session {
+    pub(super) fn start(path: &Path, cfg: &PresetConfig) -> Session {
         let path = path.to_path_buf();
         let cfg = cfg.clone();
         Session::spawn("ui", move |tx| {
@@ -567,7 +631,7 @@ mod tests {
         .unwrap()
     }
 
-    fn ui_for(cfg: &PresetConfig) -> Ui {
+    pub(super) fn ui_for(cfg: &PresetConfig) -> Ui {
         let mut ui = Ui::replayed(&[]);
         *ui.domain.model.fixture_running() = preset::running_entry(cfg);
         ui.workspace = "test-workspace".into();
@@ -610,7 +674,7 @@ mod tests {
         }
     }
 
-    fn finish(session: &Session, ui: &mut Ui) {
+    pub(super) fn finish(session: &Session, ui: &mut Ui) {
         wait_for(session, ui, core_events::TURN_COMPLETED);
     }
 

@@ -74,3 +74,19 @@ fn invalid_recovered_ranges_are_rejected_before_mapping() {
     pending.cards("next", 2..4);
     assert!(!pending.valid(4));
 }
+
+#[test]
+fn a_quiet_note_is_neither_work_nor_something_that_waits() {
+    let mut pending = PendingInputs::default();
+    let note = |quiet| {
+        let payload = json!({"source": "timer:1", "summary": "not here", "quiet": quiet});
+        event("note", ce::WAKE, payload)
+    };
+    pending.observe(&note(true));
+    assert!(pending.lines().is_empty());
+    assert!(!pending.activity.busy);
+    assert_eq!(pending.activity.number, 0);
+    pending.observe(&note(false));
+    assert_eq!(pending.lines(), ["timer:1 ↯"]);
+    assert!(pending.activity.busy);
+}

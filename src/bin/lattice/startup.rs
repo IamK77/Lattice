@@ -242,6 +242,23 @@ pub(super) fn ledger_for(home: &Path, resume: Resume) -> std::io::Result<(PathBu
     }
 }
 
+/// The place and the stream of a conversation that is about to branch from
+/// another one. Its name is newer than any other, so `-c` opens it.
+pub(super) fn new_branch(home: &Path) -> std::io::Result<(PathBuf, String)> {
+    let directory = lattice::ledgers::dir(home);
+    std::fs::create_dir_all(&directory)?;
+    let mut at = jiff::Timestamp::now();
+    loop {
+        let stamp = at.strftime("%Y%m%d-%H%M%S").to_string();
+        let path = directory.join(lattice::ledgers::name_for(&stamp, "tui", None));
+        // The one it branches from may have been opened this very second.
+        if !path.try_exists()? {
+            return Ok((path, format!("st_{stamp}-{}", suffix())));
+        }
+        at += jiff::SignedDuration::from_secs(1);
+    }
+}
+
 /// Product intent must survive selection until the actual storage open.
 #[derive(Clone, Debug)]
 pub(super) enum LedgerSelection {

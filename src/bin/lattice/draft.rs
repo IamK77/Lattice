@@ -90,6 +90,18 @@ impl Draft {
         self.editor.attach(&label, id)
     }
 
+    /// Put a message in the empty input, with the images that went with it. Their
+    /// files are in place. Where they stood in the text is not known any more.
+    pub fn compose(&mut self, text: &str, images: Vec<Value>) {
+        self.editor.set(text);
+        self.images.clear();
+        for image in images {
+            let label = image["name"].as_str().unwrap_or("image").to_string();
+            self.editor.attach(&label, self.images.len());
+            self.images.push(image);
+        }
+    }
+
     /// Capture live image identities before submit empties the editor.
     pub fn submit(&mut self) -> (String, Vec<usize>) {
         let kept = self.editor.images();

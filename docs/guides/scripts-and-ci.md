@@ -2,7 +2,7 @@
 
 [Documentation](../README.md) · [中文](scripts-and-ci.zh-CN.md) · [Getting started](getting-started.md) · [Troubleshooting](troubleshooting.md)
 
-`lattice -p` does one task without a terminal, prints the answer, and exits. v0.3.0 does not have it: use a newer release or, if there is none yet, [build from source](installation.md#build-from-source).
+`lattice -p` does one task without a terminal, prints the answer, and exits. It needs v0.4.0 or newer; see [Installation](installation.md).
 
 ```sh
 lattice -p "How do I run the tests of this project?"
