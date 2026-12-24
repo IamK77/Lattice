@@ -112,6 +112,8 @@ jobs:
           toolchain: stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo test --locked --test cli --test version --test community --test schema_canon --no-fail-fast
+      # What it does only on macOS; no test shows a notification
+      - run: cargo test --locked --bin lattice notify
       - run: cargo check --locked --lib --no-default-features
 
   msrv:

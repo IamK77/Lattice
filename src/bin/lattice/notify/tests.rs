@@ -192,6 +192,21 @@ fn without_a_report_of_the_focus_half_a_minute_without_a_key_counts() {
     assert_eq!(watch.look("main", done, after(900)), None);
 }
 
+/// Somebody who only watches does not press keys.
+#[test]
+fn the_terminal_of_macos_is_believed_only_if_it_reports_the_focus() {
+    let start = Instant::now();
+    let hour = start + Duration::from_secs(3600);
+    let done = ended(1, Outcome::Done);
+    for (reports_focus, expected) in [(true, None), (false, Some(News::Finished))] {
+        let mut watch = watch(Way::Mac { reports_focus }, start);
+        assert_eq!(watch.look("main", done.clone(), hour), expected);
+        watch.event(&Event::FocusLost, hour);
+        let next = ended(2, Outcome::Done);
+        assert_eq!(watch.look("main", next, hour), Some(News::Finished));
+    }
+}
+
 #[test]
 fn the_terminal_is_told_apart_by_its_variables() {
     let way = |set: &[(&str, &str)]| {
@@ -211,7 +226,48 @@ fn the_terminal_is_told_apart_by_its_variables() {
         assert_eq!(way(&[set, ("TMUX", "/tmp/x,1,0")]), Way::Bell, "{set:?}");
         assert_eq!(way(&[set, ("TMUX", "")]), Way::System, "{set:?}");
     }
-    assert_eq!(way(&[("TERM_PROGRAM", "Apple_Terminal")]), Way::Bell);
+    let apple = ("TERM_PROGRAM", "Apple_Terminal");
+    let version = |version| way(&[apple, ("TERM_PROGRAM_VERSION", version)]);
+    let mac = |reports_focus| match cfg!(target_os = "macos") {
+        true => Way::Mac { reports_focus },
+        false => Way::Bell,
+    };
+    for (known, reports_focus) in [
+        ("470", true),
+        ("471.1", true),
+        ("455.1", false),
+        ("", false),
+    ] {
+        assert_eq!(version(known), mac(reports_focus), "{known}");
+    }
+    assert_eq!(way(&[apple]), mac(false));
+    for elsewhere in ["SSH_TTY", "SSH_CONNECTION"] {
+        assert_eq!(way(&[apple, (elsewhere, "x")]), Way::Bell, "{elsewhere}");
+    }
+    // The system does not need the terminal inside an editor to call.
+    let iterm = ("TERM_PROGRAM", "iTerm.app");
+    let version = ("TERM_PROGRAM_VERSION", "470");
+    for (inner, on_mac) in [
+        ("TMUX", Way::Bell),
+        ("STY", Way::Bell),
+        ("NVIM", mac(false)),
+        ("VIM_TERMINAL", mac(false)),
+        ("INSIDE_EMACS", mac(false)),
+    ] {
+        let inner = (inner, "x");
+        assert_eq!(way(&[iterm, inner]), Way::Bell, "{inner:?}");
+        assert_eq!(way(&[apple, version, inner]), on_mac, "{inner:?}");
+        let remote = ("SSH_TTY", "/dev/ttys001");
+        assert_eq!(way(&[apple, version, inner, remote]), Way::Bell);
+    }
+    // Started from it, but not in it.
+    let kitty = ("TERM", "xterm-kitty");
+    assert_eq!(way(&[apple, version, kitty]), Way::System);
+    // However the terminal around the editor is recognized.
+    let editor = ("NVIM", "/tmp/nvim.sock");
+    let remote = ("SSH_TTY", "/dev/pts/1");
+    assert_eq!(way(&[kitty, editor]), Way::Bell);
+    assert_eq!(way(&[("LC_TERMINAL", "iTerm2"), remote, editor]), Way::Bell);
     let iterm = ("LC_TERMINAL", "iTerm2");
     assert_eq!(way(&[iterm, ("SSH_TTY", "/dev/pts/1")]), Way::System);
     assert_eq!(way(&[iterm]), Way::Bell, "started from it, but not in it");
@@ -222,7 +278,7 @@ fn the_terminal_is_told_apart_by_its_variables() {
 fn the_text_names_the_directory_and_cannot_steer_the_terminal() {
     let told = |way, news, project: &str| {
         let mut out = Vec::new();
-        let watch = Watch::new(way, Instant::now());
+        let mut watch = Watch::new(way, Instant::now());
         watch.tell(news, project, &mut out).unwrap();
         String::from_utf8(out).unwrap()
     };
@@ -241,6 +297,8 @@ fn the_text_names_the_directory_and_cannot_steer_the_terminal() {
     let bad = told(Way::System, News::Finished, "/a\x1b]0;x\x07\u{9c}b\nc");
     let inner = &bad["\x1b]9;".len()..bad.len() - "\x1b\\".len()];
     assert!(!inner.contains(|c: char| c.is_control()), "{bad:?}");
+    let turned = told(Way::System, News::Finished, "/a\u{202e}b");
+    assert_eq!(turned, "\x1b]9;Lattice finished — a\\u{202e}b\x1b\\");
     assert_eq!(told(Way::Bell, News::Asks, "/home/me/shop"), "\x07");
     let long = told(Way::System, News::Finished, &"x".repeat(5_000));
     assert!(long.chars().count() < 120);

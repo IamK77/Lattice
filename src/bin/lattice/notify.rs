@@ -8,6 +8,9 @@ use std::io::{self, Write};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+#[path = "notify/mac.rs"]
+mod mac;
+
 const PREFERENCE: &str = "notify";
 
 /// One conversation as it stands now.
@@ -49,6 +52,9 @@ impl News {
 pub(super) enum Way {
     /// It shows a system notification (OSC 9).
     System,
+    /// The one that comes with macOS. The system shows the notification, and
+    /// the bell rings as well.
+    Mac { reports_focus: bool },
     /// It has a bell. What that does is up to its settings.
     Bell,
 }
@@ -59,34 +65,52 @@ impl Way {
             variable(name).is_some_and(|value| known.contains(&value.as_str()))
         };
         let inside = |name: &str| variable(name).is_some_and(|value| !value.is_empty());
+        let remote = inside("SSH_TTY") || inside("SSH_CONNECTION");
+        // The terminals inside Neovim, Vim and Emacs carry the name of the one
+        // around them, but do not pass on what they do not know, and not
+        // always the focus.
+        let editor = ["NVIM", "VIM_TERMINAL", "INSIDE_EMACS"]
+            .into_iter()
+            .any(inside);
         // tmux and screen keep what they do not know from the terminal, but
         // not the variables that name it. ssh takes along only `TERM` and what
         // starts with `LC_`; without ssh, another terminal may have been
         // started from iTerm2 and carry its name.
         if inside("TMUX") || inside("STY") {
             Self::Bell
-        } else if is("TERM_PROGRAM", &["iTerm.app", "ghostty", "WezTerm"])
-            || inside("SSH_TTY") && is("LC_TERMINAL", &["iTerm2"])
-            || is("TERM", &["xterm-kitty", "xterm-ghostty"])
+        } else if !editor
+            && (is("TERM_PROGRAM", &["iTerm.app", "ghostty", "WezTerm"])
+                || inside("SSH_TTY") && is("LC_TERMINAL", &["iTerm2"])
+                || is("TERM", &["xterm-kitty", "xterm-ghostty"]))
         {
             Self::System
+        } else if cfg!(target_os = "macos")
+            && is("TERM_PROGRAM", &["Apple_Terminal"])
+            // The person is at another machine
+            && !remote
+        {
+            // Checked with this version. An older one may not do it, and then
+            // it would seem that the person never looks away.
+            let version = variable("TERM_PROGRAM_VERSION").unwrap_or_default();
+            let version = version.split('.').next().unwrap_or_default().parse::<u32>();
+            Self::Mac {
+                reports_focus: !editor && version.is_ok_and(|version| version >= 470),
+            }
         } else {
             Self::Bell
         }
     }
+}
 
-    fn write(self, out: &mut impl Write, text: &str) -> io::Result<()> {
-        match self {
-            Self::System => write!(out, "\x1b]9;{text}\x1b\\")?,
-            Self::Bell => out.write_all(b"\x07")?,
-        }
-        out.flush()
-    }
+fn ring(out: &mut impl Write) -> io::Result<()> {
+    out.write_all(b"\x07")?;
+    out.flush()
 }
 
 /// What has been seen or told already, and whether anybody is looking.
 pub(super) struct Watch {
     way: Way,
+    mac: mac::Caller,
     known: HashMap<String, Standing>,
     /// `None` until the terminal has reported a focus.
     focused: Option<bool>,
@@ -98,12 +122,18 @@ impl Watch {
     const GONE: Duration = Duration::from_secs(30);
 
     pub fn new(way: Way, now: Instant) -> Self {
+        // Those that show notifications also report the focus.
+        let reports = match way {
+            Way::System => true,
+            Way::Mac { reports_focus } => reports_focus,
+            Way::Bell => false,
+        };
         Self {
             way,
+            mac: mac::Caller::default(),
             known: HashMap::new(),
-            // Those that show notifications also report the focus, and the
-            // person has just started Lattice there.
-            focused: (way == Way::System).then_some(true),
+            // The person has just started Lattice there.
+            focused: reports.then_some(true),
             touched: now,
         }
     }
@@ -155,8 +185,19 @@ impl Watch {
         news.filter(|_| away)
     }
 
-    pub fn tell(&self, news: News, project: &str, out: &mut impl Write) -> io::Result<()> {
-        self.way.write(out, &news.text(&name(project)))
+    pub fn tell(&mut self, news: News, project: &str, out: &mut impl Write) -> io::Result<()> {
+        let text = news.text(&name(project));
+        match self.way {
+            Way::System => {
+                write!(out, "\x1b]9;{text}\x1b\\")?;
+                out.flush()
+            }
+            Way::Mac { .. } => {
+                self.mac.show(&text);
+                ring(out)
+            }
+            Way::Bell => ring(out),
+        }
     }
 }
 
@@ -169,6 +210,7 @@ pub(super) fn call<'a>(
     project: &str,
     out: &mut impl Write,
 ) -> io::Result<()> {
+    watch.mac.reap();
     let news = standings
         .filter_map(|(stream, stands)| watch.look(stream, stands, now))
         .max();
@@ -179,11 +221,12 @@ pub(super) fn call<'a>(
 }
 
 /// The last part of the path. A directory can have any name, and this one goes
-/// to the terminal.
+/// to the terminal, and is read as it is shown.
 fn name(project: &str) -> String {
     let leaf = Path::new(project).file_name().unwrap_or_default();
     let leaf = leaf.to_string_lossy();
-    leaf.chars().filter(|c| !c.is_control()).take(60).collect()
+    let leaf: String = leaf.chars().filter(|c| !c.is_control()).collect();
+    lattice::view::printable(&leaf).chars().take(60).collect()
 }
 
 /// On unless it was turned off.

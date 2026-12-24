@@ -12,6 +12,11 @@ release. Published artifacts and their publication dates are recorded in
 - `lattice --resume` opens a conversation that branches from another one (`EventLog::fork` in `lattice-core`), and `lattice -c` finds it like any other. What the first conversation has running or allowed stays there: a branch starts without its permissions for the conversation, timers, watches, background commands and experts, and the model is told so with your next message.
 - Before `Write` or `Edit` changes a file, Lattice keeps what was in it, in a folder of the conversation that only you can read, and records which file changes and how. Nothing uses this yet. It is there so that a later version can take back changes, including those made from now on. What was overwritten may hold secrets, such as an old `.env`. Not kept are files larger than 8 MiB, what commands change, and anything in a conversation that is one `.jsonl` file.
 
+### Changed
+
+- In the Terminal that comes with macOS, Lattice calls you with a system notification as well as the bell, which nobody notices when its sound is off. macOS shows it under the name of Script Editor, whose notifications have to be allowed; see [Getting started](docs/guides/getting-started.md). Lattice starts `/usr/bin/osascript` for that, with nothing but the fixed text and the name of the project directory. In tmux, in screen, and over ssh, only the bell rings, as before.
+- In a terminal inside Neovim, Vim or Emacs, Lattice no longer takes it for the one around it, where it could stay silent. The bell rings; Neovim passes it on only after `set belloff=`. In the Terminal of macOS the notification appears there, too.
+
 ### Changed in the Rust API
 
 - `core.input.wake` can carry `quiet: true`. It tells the model something with the next request and starts no turn. `AgentLoop` and `view::activity` follow it; a loop of your own has to do the same if you use the built-in timer, watch, shell or subagent component in a branch.
