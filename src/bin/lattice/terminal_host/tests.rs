@@ -698,6 +698,9 @@ pub(super) fn ui(entries: Vec<Entry>, busy: bool) -> Ui {
         controls: ModelControls::default(),
         experts: expert_controls::ExpertControls::default(),
         grants: grant_controls::GrantControls::default(),
+        undo: undo_controls::UndoControls::default(),
+        is_leaving: false,
+        given: None,
     }
 }
 
@@ -3681,9 +3684,9 @@ fn authorization_panel_ignores_modified_submit_and_repeat_keys() {
     u.domain
         .authorizations
         .restore(vec![("first".into(), "call-a".into())]);
+    u.domain.authorizations.settle();
     for key in [
-        KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT),
-        KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT),
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::CONTROL),
         KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL),
         KeyEvent::new(KeyCode::Char('v'), KeyModifiers::CONTROL),
         KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE),
@@ -3716,7 +3719,7 @@ fn authorization_panel_ignores_modified_submit_and_repeat_keys() {
 }
 
 #[test]
-fn authorization_panel_preserves_draft_and_enter_answers_only_one_request() {
+fn authorization_panel_keeps_what_is_typed_and_enter_answers_only_one_request() {
     use ratatui::crossterm::event::KeyEvent;
     let mut u = ui(vec![], false);
     u.draft.edit().insert('x');
@@ -3724,14 +3727,14 @@ fn authorization_panel_preserves_draft_and_enter_answers_only_one_request() {
         ("first".into(), "call-a".into()),
         ("second".into(), "call-b".into()),
     ]);
-    let cursor = u.cursor();
     let hit = Hit::default();
     for code in [KeyCode::Char('y'), KeyCode::Backspace, KeyCode::Left] {
         on_key(&mut u, None, KeyEvent::new(code, KeyModifiers::NONE), &hit);
     }
-    absorb_paste(&mut u, "not chat input");
-    assert_eq!(u.input(), "x", "authorization must isolate the draft");
-    assert_eq!(u.cursor(), cursor);
+    absorb_paste(&mut u, "chat input ");
+    assert_eq!(u.input(), "chat input x");
+    let cursor = u.cursor();
+    u.domain.authorizations.settle();
     on_key(
         &mut u,
         None,
@@ -3746,12 +3749,12 @@ fn authorization_panel_preserves_draft_and_enter_answers_only_one_request() {
         &hit,
     );
     assert_eq!(u.pending_auth(), None);
-    assert_eq!(u.input(), "x");
+    assert_eq!(u.input(), "chat input x");
     assert_eq!(u.cursor(), cursor);
 }
 
 #[test]
-fn authorization_keys_advance_without_receipts_and_isolate_typing() {
+fn authorization_keys_advance_without_receipts_and_letters_do_not_answer() {
     use ratatui::crossterm::event::KeyEvent;
     let mut u = ui(vec![], false);
     for (question, call) in [("first", "call-a"), ("second", "call-b")] {
@@ -3763,7 +3766,7 @@ fn authorization_keys_advance_without_receipts_and_isolate_typing() {
     let hit = Hit::default();
     u.draft.edit().insert('x');
     on_key(&mut u, None, key('y', KeyModifiers::NONE), &hit);
-    assert_eq!(u.draft.editor().text(), "x");
+    assert_eq!(u.draft.editor().text(), "xy");
     assert_eq!(u.pending_auth(), Some("first"));
     u.draft.edit().clear();
     on_key(&mut u, None, key('y', KeyModifiers::CONTROL), &hit);
@@ -3771,6 +3774,7 @@ fn authorization_keys_advance_without_receipts_and_isolate_typing() {
     on_key(&mut u, None, key('n', KeyModifiers::ALT), &hit);
     assert_eq!(u.pending_auth(), Some("first"));
     u.draft.edit().clear();
+    u.domain.authorizations.settle();
     on_key(
         &mut u,
         None,

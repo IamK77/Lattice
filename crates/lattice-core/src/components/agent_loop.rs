@@ -219,7 +219,12 @@ impl AgentLoop {
         // install) plus any hand-written extras from this loop's config
         let mut tools = ctx.tool_decls();
         tools.extend(self.tools.iter().cloned());
-        let tools = self.finish.offer(tools);
+        let mut request = json!({
+            "model": self.model,
+            "input": input,
+            "workInputs": self.work_inputs,
+        });
+        self.finish.offer(tools, &mut request);
         self.awaiting_model = Some(model_outcome::PendingModel::new(
             ctx.source(),
             ctx.log().snapshot_end(),
@@ -227,16 +232,7 @@ impl AgentLoop {
         ));
         ctx.emit(
             "ask",
-            EventDraft::new(
-                ce::MODEL_CALL_STARTED,
-                &causes,
-                json!({
-                    "model": self.model,
-                    "input": input,
-                    "tools": tools,
-                    "workInputs": self.work_inputs,
-                }),
-            ),
+            EventDraft::new(ce::MODEL_CALL_STARTED, &causes, request),
         );
     }
 

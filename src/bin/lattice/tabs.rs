@@ -2,6 +2,7 @@
 //! Session and Ui. Switching seats never interrupts a kernel or shares input.
 use super::*;
 use lattice::contracts::event::StreamRef;
+use lattice::undo::DoneSince;
 use lattice::view::{Tab, TabState};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -15,6 +16,7 @@ pub(super) mod line;
 #[path = "tabs/main_seat.rs"]
 mod main_seat;
 pub(crate) use launch::Shutdown;
+pub(super) use main_seat::occupied;
 
 /// Something to say, not sent yet
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -34,14 +36,16 @@ pub(super) enum Navigation {
     /// Go on in a branch of the main conversation that shares its events up to
     /// this number, with a message in the input. With number 0 there is nothing
     /// to share, and the new conversation is empty.
-    #[cfg_attr(not(test), expect(dead_code, reason = "for /undo, which comes next"))]
     Branch {
         through: u64,
         draft: Message,
+        /// What the model there would not know
+        done_since: DoneSince,
     },
     /// Go on with the conversation in this ledger in place of the main one.
-    #[cfg_attr(not(test), expect(dead_code, reason = "for /undo, which comes next"))]
     Main(PathBuf),
+    /// Take files back, and when that is done, go on in a branch.
+    Undo,
 }
 
 pub(super) enum SeatSession<'a> {
@@ -107,6 +111,8 @@ struct Index {
     v: u8,
     tabs: Vec<Record>,
 }
+
+const OPENING: &str = "Opening the conversation from before that message";
 
 pub(super) struct Tabs<'a> {
     seats: Vec<Seat<'a>>,
@@ -265,8 +271,9 @@ impl<'a> Tabs<'a> {
             Some(main) => main,
             None => &*active,
         })?;
+        let went_on = self.go_on_after_undo(active);
         // Last, so that it sees what has just begun.
-        let switched = self.poll_switch(active);
+        let switched = self.poll_switch(active) | went_on;
         // Invisible streaming text is not a reason to redraw the active screen.
         Ok(changed | switched | self.refresh_label(active))
     }
@@ -309,8 +316,14 @@ impl<'a> Tabs<'a> {
             });
         }
         if self.pending.is_some() || !self.restore_queue.is_empty() || self.switching.is_some() {
+            // One that takes the place of the main one, or one more
+            let place = if self.switching.is_some() {
+                0
+            } else {
+                tabs.len()
+            };
             tabs.push(Tab {
-                name: tab_name(tabs.len()),
+                name: tab_name(place),
                 state: TabState::Opening,
                 current: false,
             });
@@ -320,12 +333,21 @@ impl<'a> Tabs<'a> {
         }
         let changed = active.tabs != tabs || active.background_view.as_ref() != Some(&background);
         active.tabs = tabs;
+        active.is_leaving = self.switching.is_some();
         active.background_view = Some(background);
         changed
     }
 
     pub fn navigate(&mut self, active: &mut Ui, navigation: Navigation) -> bool {
         self.focus_epoch = self.focus_epoch.wrapping_add(1);
+        // The input is there again at once. Who goes back begins to type, and
+        // that goes along.
+        let opens = match navigation {
+            Navigation::Branch { .. } => Some(OPENING),
+            Navigation::Undo => Some("Files are going back, and then the conversation"),
+            Navigation::Main(_) => Some("Opening the other conversation"),
+            _ => None,
+        };
         let result = match navigation {
             Navigation::Open(question) => self.open(active, &question),
             Navigation::Select(number) => number
@@ -341,11 +363,20 @@ impl<'a> Tabs<'a> {
                 .parent
                 .ok_or_else(|| "This is the main conversation".to_string())
                 .and_then(|index| self.select(active, index)),
-            Navigation::Branch { through, draft } => self.branch(active, through, draft),
+            Navigation::Branch {
+                through,
+                draft,
+                done_since,
+            } => self.branch(active, through, draft, done_since),
+            Navigation::Undo => self.undo(active),
             Navigation::Main(ledger) => self.go_to(active, ledger),
         };
         match result {
             Ok(()) => {
+                if let Some(opens) = opens {
+                    active.panel.close();
+                    active.flash = Some(opens.into());
+                }
                 self.refresh_label(active);
                 true
             }
@@ -639,7 +670,9 @@ mod tests {
     }
 
     fn wait_for(session: &Session, ui: &mut Ui, wanted: &str) {
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        // Only to end a test that hangs. With other suites at work on the same
+        // machine, a turn has taken more than ten seconds.
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
         loop {
             let render = session
                 .next_render_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
@@ -1027,6 +1060,7 @@ mod tests {
         assert!(ui.domain.authorizations.next().is_none());
         assert_eq!(ui.draft.editor().expanded(), "parent draft");
         assert_eq!(ui.draft.references()[0]["file"], "parent.png");
+        ui.domain.authorizations.settle();
         on_key(
             &mut ui,
             Some(tabs.session()),

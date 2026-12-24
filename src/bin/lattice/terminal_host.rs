@@ -94,6 +94,8 @@ mod permission_actions;
 #[cfg(test)]
 #[path = "permission_actions/entry_tests.rs"]
 mod permission_entry_tests;
+#[path = "undo_controls.rs"]
+mod undo_controls;
 use model_state::ModelState;
 #[path = "key_help.rs"]
 mod key_help;
@@ -286,6 +288,11 @@ struct Ui {
     controls: ModelControls,
     experts: expert_controls::ExpertControls,
     grants: grant_controls::GrantControls,
+    undo: undo_controls::UndoControls,
+    /// Another conversation is being opened in place of the main one.
+    is_leaving: bool,
+    /// What was put into the input for the person, who has not typed it
+    given: Option<(String, Vec<Value>)>,
 }
 
 impl View for Ui {
@@ -348,6 +355,9 @@ impl View for Ui {
     }
     fn grant_panel(&self) -> Option<&view::GrantPanel> {
         Some(self.grants.display())
+    }
+    fn undo_panel(&self) -> Option<&view::UndoPanel> {
+        Some(self.undo.display())
     }
     fn pending_auth(&self) -> Option<&str> {
         self.domain.authorizations.next()
@@ -519,6 +529,9 @@ impl Ui {
             controls: ModelControls::default(),
             experts: expert_controls::ExpertControls::default(),
             grants: grant_controls::GrantControls::default(),
+            undo: undo_controls::UndoControls::default(),
+            is_leaving: false,
+            given: None,
         };
         ui.replay_history(events);
         // Any "Done" belongs to history, past its animation: `done_at` is set
@@ -999,6 +1012,16 @@ fn panel_rows(at: (usize, usize), view: &dyn View, width: usize) -> Vec<(String,
     }
 }
 
+/// Why nothing can go back at the moment.
+fn not_now(ui: &Ui) -> Option<&'static str> {
+    match ui.is_leaving {
+        true => Some(OPENING),
+        false => tabs::occupied(ui),
+    }
+}
+
+const OPENING: &str = "another conversation is opening";
+
 /// Prepare panel contents at their existing read boundaries, then compose.
 fn panel_lines(at: (usize, usize), view: &dyn View, width: usize) -> Vec<Line<'static>> {
     if at == AT_BACKGROUND {
@@ -1009,6 +1032,9 @@ fn panel_lines(at: (usize, usize), view: &dyn View, width: usize) -> Vec<Line<'s
     }
     if at == panels::AT_GRANTS {
         return panels::grants::lines(view, width);
+    }
+    if at == panels::AT_UNDO {
+        return panels::undo::lines(view, width);
     }
     let picture = match at {
         AT_CONTEXT => {
@@ -1034,7 +1060,7 @@ fn attachments(ui: &mut Ui) -> attachment_actions::Attachments<'_> {
 
 /// Live and headless paste share modal routing before any attachment action.
 fn absorb_paste(ui: &mut Ui, text: &str) {
-    if ui.pending_auth().is_some() {
+    if ui.pending_auth().is_some() && !permission_actions::goes_on(ui) {
         return;
     }
     if ui.panel.active() == Some(panels::AT_EXPERTS) {
@@ -1043,6 +1069,9 @@ fn absorb_paste(ui: &mut Ui, text: &str) {
     }
     if ui.controls.paste_form(text) {
         return;
+    }
+    if ui.panel.active() == Some(panels::AT_UNDO) && ui.undo.has_arrived() {
+        ui.panel.close();
     }
     if ui.panel.is_visible() || ui.controls.blocks_paste() {
         return;
@@ -1134,6 +1163,17 @@ fn run_slash(ui: &mut Ui, line: &str, session: Option<&Session>) -> bool {
             ui.panel.reset_scroll();
             ui.flash = None;
         }
+        Intent::Undo => match (session, not_now(ui)) {
+            (None, _) => ack(ui, "no session to undo anything in"),
+            (_, Some(why)) => ack(ui, format!("Cannot undo in this conversation now: {why}")),
+            (Some(session), None) => {
+                let is_main = ui.tabs.first().is_none_or(|main| main.current);
+                ui.undo.open(session.log_reader(), is_main);
+                ui.panel.show(panels::AT_UNDO);
+                ui.panel.reset_scroll();
+                ui.flash = None;
+            }
+        },
         Intent::Revoke(id) => ack(ui, permission_actions::revoke(session, id)),
         Intent::Compact => match session {
             Some(session) => {
@@ -1188,6 +1228,7 @@ fn tui_loop(
     let mut cost = RenderCost::default();
     let mut settled_at = ui.domain.turns.done_at();
     let mut shown_second = activity::clock_second(&ui);
+    let mut shown_card = None;
     let mut tabs = tabs::Tabs::interactive(session, tab_config, &main_ledger, &mut ui, true);
     let way = notify::Way::of(|name| std::env::var(name).ok());
     let mut watch = notify::Watch::new(way, std::time::Instant::now());
@@ -1256,6 +1297,7 @@ fn tui_loop(
                     &mut startup,
                     &mut cost,
                 )?;
+                ui.domain.authorizations.drawn(&mut shown_card);
             } else {
                 cost.skipped += 1;
             }
@@ -1268,7 +1310,15 @@ fn tui_loop(
                 session.note_render_cost(cost.take(ui.entry_count()));
             }
 
-            let Some(event) = input.next(Duration::from_millis(50))? else {
+            // Asked before the wait, which would find no rest while the mouse
+            // moves. The answer may come late, with keys pressed since.
+            let asked = std::time::Instant::now();
+            let mut event = input.next(Duration::ZERO)?;
+            if event.is_none() {
+                ui.domain.authorizations.quiet(asked);
+                event = input.next(Duration::from_millis(50))?;
+            }
+            let Some(event) = event else {
                 continue;
             };
             // Anything the person did can change what is on screen. Rather than
@@ -1310,7 +1360,7 @@ fn tui_loop(
 /// reimplements what it is meant to inspect proves nothing.
 /// Returns whether anything arrived — the caller redraws only when it did.
 fn drain_render(ui: &mut Ui, session: &Session) -> std::io::Result<bool> {
-    let mut folded = false;
+    let mut folded = ui.undo.poll();
     while let Some(render) = session.poll_render() {
         permission_actions::observe(ui, &render, session);
         fold_render(ui, render)?;
@@ -1398,7 +1448,32 @@ fn fold_render(ui: &mut Ui, render: RenderEvent) -> std::io::Result<()> {
                 .notified(event, pid, clock_ns, lattice::input_latency::clock_ns());
         }
         RenderEvent::Appended(event) => {
+            let was_working = ui.undo.is_working();
             ui.experts.observe(&event);
+            ui.undo.observe(&event);
+            // Either says that the component is gone, by itself or not
+            let gone = match event.event_type.as_str() {
+                core_events::COMPONENT_CRASHED => &event.payload["component"],
+                core_events::ERROR if event.payload["code"] == "core.component_failed" => {
+                    &event.payload["detail"]["component"]
+                }
+                _ => &Value::Null,
+            };
+            let is_undo = |part: &lattice::Assembled| {
+                part.1 == lattice::components::file_undo::NAME && *gone == part.0
+            };
+            if ui.parts.iter().any(is_undo) {
+                ui.undo
+                    .give_up("the component that does it has stopped, until Lattice starts again");
+            }
+            // The page closes with the yes, if the conversation goes on elsewhere
+            let is_seen = ui.panel.active() == Some(panels::AT_UNDO);
+            if was_working && !ui.undo.is_working() && !is_seen {
+                if let Some(trouble) = ui.undo.trouble() {
+                    ui.push_local_card(Entry::Error(trouble.clone()));
+                    ui.flash = Some(trouble);
+                }
+            }
             ui.try_absorb_profiled(&event, ui.tick, None)?;
             if event.event_type == core_events::USER_MESSAGE && event.causes.is_empty() {
                 ui.input_latency
@@ -1439,6 +1514,7 @@ fn fold_render(ui: &mut Ui, render: RenderEvent) -> std::io::Result<()> {
             ui.domain.commands.abandon();
             ui.domain.compaction = None;
             ui.domain.authorizations.restore(Vec::new());
+            ui.undo.give_up("this conversation has ended");
             ui.ended = Some(msg);
         }
     }
@@ -1478,6 +1554,20 @@ fn route_modal(ui: &mut Ui, session: Option<&Session>, key: KeyCode) -> bool {
             ui.panel.reset_scroll();
         }
         return true;
+    }
+    if ui.panel.active() == Some(panels::AT_UNDO) {
+        let occupied = not_now(ui);
+        match ui.undo.key(key, session, occupied) {
+            undo_controls::Outcome::Unhandled => {}
+            undo_controls::Outcome::Consumed => {
+                ui.panel.reset_scroll();
+                return true;
+            }
+            undo_controls::Outcome::Navigate(navigation) => {
+                ui.navigation = Some(navigation);
+                return true;
+            }
+        }
     }
     if ui.panel.active() == Some(panels::AT_EXPERTS) && ui.experts.key(key) {
         ui.experts.flush(session);
@@ -1546,15 +1636,23 @@ fn on_key(
     ui.flash = None;
     ui.draft.settle_hints();
     if ui.pending_auth().is_some() {
-        // Authorization owns the keyboard, including modified edit/submit keys.
+        // Authorization owns the keyboard, but for what is being typed.
         // Details scroll inside the transient panel, not in the transcript.
         ui.domain.commands.forget_closed_list();
+        if permission_actions::typed(ui, session, key, hit) {
+            return false;
+        }
         if permission_actions::is_shortcut(key) {
             ack(ui, permission_actions::toggle_permission(session));
             return false;
         }
         if key.modifiers.is_empty() {
             match key.code {
+                KeyCode::Up | KeyCode::Down | KeyCode::Enter
+                    if !ui.domain.authorizations.is_settled() =>
+                {
+                    permission_actions::too_soon(ui);
+                }
                 KeyCode::Up | KeyCode::Down => {
                     let delta = if key.code == KeyCode::Up { -1 } else { 1 };
                     if let Err(error) = ui.domain.authorizations.move_selection(delta) {
@@ -1567,9 +1665,6 @@ fn on_key(
                     }
                     permission_actions::answer_selected(ui, session);
                 }
-                KeyCode::Char('f') => permission_actions::scoped_answer(ui, session, false),
-                KeyCode::Char('p') => permission_actions::scoped_answer(ui, session, true),
-                KeyCode::Char('i') => ack(ui, permission_actions::toggle_permission(session)),
                 KeyCode::PageUp | KeyCode::PageDown => match ui.authorization_prompt() {
                     Ok(Some(prompt)) => {
                         let (width, height) = hit.authorization_size;
@@ -1589,7 +1684,7 @@ fn on_key(
         }
         return false;
     }
-    if running_commands::key(ui, session, key) {
+    if permission_actions::too_late(ui, key) || running_commands::key(ui, session, key) {
         return false;
     }
     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
@@ -1598,10 +1693,26 @@ fn on_key(
     let newline = key
         .modifiers
         .intersects(KeyModifiers::ALT | KeyModifiers::SHIFT);
+    if ui.panel.active() == Some(panels::AT_UNDO) {
+        if ctrl && key.code == KeyCode::Char('o') {
+            ui.navigation = ui.undo.way_back();
+            return false;
+        }
+        let reads = matches!(
+            key.code,
+            KeyCode::Esc | KeyCode::Enter | KeyCode::PageUp | KeyCode::PageDown
+        );
+        // Typing goes on in the input
+        if ui.undo.has_arrived() && !reads {
+            ui.panel.close();
+        }
+    }
     match key.code {
         KeyCode::PageDown if ctrl => ui.navigation = Some(tabs::Navigation::Next),
         KeyCode::PageUp if ctrl => ui.navigation = Some(tabs::Navigation::Previous),
-        _ if ui.panel.active() == Some(panels::AT_GRANTS) && !key.modifiers.is_empty() => {}
+        _ if matches!(ui.panel.active(), Some(panels::AT_GRANTS | panels::AT_UNDO))
+            && !key.modifiers.is_empty()
+            && key.code != KeyCode::BackTab => {}
         _ if form_shortcut(ui, key) => {}
         _ if route_modal(ui, session, key.code) => {}
         // Forms keep their backwards-field navigation; the composer and
@@ -1681,6 +1792,19 @@ fn on_key(
                 }
                 submission::Intent::Message { text, kept } => (text, kept),
             };
+            // What it starts would be half way there when the files are back, or
+            // unknown in the conversation that opens
+            let wait = match (ui.undo.is_working(), ui.is_leaving) {
+                (true, _) => Some("Files are going back. Send it when that is done"),
+                (_, true) => Some("Another conversation is opening. Send it there"),
+                _ => None,
+            };
+            if let Some(wait) = wait {
+                let images = ui.draft.take_images(&kept);
+                ui.draft.compose(&line, images);
+                ack(ui, wait);
+                return false;
+            }
             // Don't echo locally: the USER_MESSAGE we inject comes straight back
             // from the ledger and `ingest` renders it — one source of truth.
             ui.transcript_cache.get_mut().invalidate();

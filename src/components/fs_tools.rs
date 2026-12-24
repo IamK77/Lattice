@@ -419,26 +419,29 @@ impl FileAccess {
                     // what it wrote — "overwrote 900 bytes" and "created" are
                     // different events, and afterwards nothing can tell them
                     // apart.
-                    Ok((found, _)) => json!({"status": "ok", "modelText": json!({
-                        "path": path, "bytes": content.len(), "created": found.is_nothing(),
-                        "replacedBytes": found.bytes,
-                    }).to_string(), "result": {
-                        "path": path,
-                        // What this call CHANGED, said by the only party that
-                        // knows for sure. A reader skimming a finished turn
-                        // asks one question first — did anything change, and
-                        // what — and nothing downstream should have to guess
-                        // the answer from a tool's name or its arguments.
-                        "changed": path,
-                        "bytes": content.len(),
-                        "created": found.is_nothing(),
-                        "replacedBytes": found.bytes,
-                        // What went in, in brief. A write reported only as a
-                        // byte count is unreadable afterwards — neither the
-                        // human watching nor the agent re-reading its own
-                        // trace can tell what the file now says.
-                        "preview": head(content, PREVIEW_LINES),
-                    }}),
+                    Ok((found, _)) => written(
+                        &found,
+                        json!({"status": "ok", "modelText": json!({
+                            "path": path, "bytes": content.len(), "created": found.is_nothing(),
+                            "replacedBytes": found.bytes,
+                        }).to_string(), "result": {
+                            "path": path,
+                            // What this call CHANGED, said by the only party that
+                            // knows for sure. A reader skimming a finished turn
+                            // asks one question first — did anything change, and
+                            // what — and nothing downstream should have to guess
+                            // the answer from a tool's name or its arguments.
+                            "changed": path,
+                            "bytes": content.len(),
+                            "created": found.is_nothing(),
+                            "replacedBytes": found.bytes,
+                            // What went in, in brief. A write reported only as a
+                            // byte count is unreadable afterwards — neither the
+                            // human watching nor the agent re-reading its own
+                            // trace can tell what the file now says.
+                            "preview": head(content, PREVIEW_LINES),
+                        }}),
+                    ),
                     Err(failed) => not_written(failed),
                 }
             }
@@ -656,28 +659,47 @@ impl FileAccess {
             Ok(changed) => changed,
             Err(failed) => return not_written(failed),
         };
-        let text = String::from_utf8(found.content.unwrap_or_default()).unwrap_or_default();
+        let text = found.content.as_deref().unwrap_or_default();
+        let text = String::from_utf8_lossy(text);
         let replaced = if all { text.matches(old).count() } else { 1 };
-        json!({"status": "ok", "modelText": json!({
-            "path": path, "replaced": replaced, "bytes": edited.len(),
-        }).to_string(), "result": {
-            "path": path,
-            "changed": path,
-            "replaced": replaced,
-            "bytes": edited.len(),
-            // The edit IS its own diff: what left and what arrived. No
-            // diff algorithm needed — the caller named both sides.
-            "preview": diff(old, new),
-            "editDiff": crate::edit_diff::EditDiff::between(&text, &edited),
-        }})
+        written(
+            &found,
+            json!({"status": "ok", "modelText": json!({
+                "path": path, "replaced": replaced, "bytes": edited.len(),
+            }).to_string(), "result": {
+                "path": path,
+                "changed": path,
+                "replaced": replaced,
+                "bytes": edited.len(),
+                // The edit IS its own diff: what left and what arrived. No
+                // diff algorithm needed — the caller named both sides.
+                "preview": diff(old, new),
+                "editDiff": crate::edit_diff::EditDiff::between(&text, &edited),
+            }}),
+        )
     }
+}
+
+/// With a word for the person if this cannot be taken back.
+fn written(found: &Found, mut answer: Value) -> Value {
+    if let Some(why) = &found.not_kept {
+        answer["result"]["notKept"] = json!(why);
+    }
+    answer
 }
 
 fn not_written(failed: Failed) -> Value {
     match failed {
         Failed::Cancelled => json!({"status": "cancelled", "result": "Nothing was written."}),
         Failed::Refused(answer) => answer,
-        Failed::Io(error) => io_err(&error),
+        Failed::Io(error) => {
+            let mut answer = io_err(&error);
+            if file_change::is_damaged(&error) {
+                // For whoever takes it back later: what is there now is ours
+                answer["error"]["damaged"] = json!(true);
+            }
+            answer
+        }
     }
 }
 
@@ -771,7 +793,11 @@ impl Component for FsWriter {
             "Write" | "Edit" => match &self.0.problem {
                 Some(problem) => settings::refusal(WRITER, problem),
                 None => {
-                    let ledger = file_change::Ledger { event, ctx };
+                    let ledger = file_change::Ledger {
+                        kind: file_change::FILE_CHANGE,
+                        event,
+                        ctx,
+                    };
                     self.0.write(tool, &event.payload["arguments"], &ledger)
                 }
             },

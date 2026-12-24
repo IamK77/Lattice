@@ -163,8 +163,59 @@ pub fn native_compaction(adapter: &str, base: &str) -> bool {
 /// addresses it is for models with OpenAI's names, but not for its open ones,
 /// which anybody can serve. The caller goes back when it is refused.
 pub(super) fn system_in_input(base: &str, model: &str) -> bool {
+    is_openai(base) || is_gpt(model)
+}
+
+/// The wire formats, where services know different things in each.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Format {
+    Messages,
+    Chat,
+    Responses,
+}
+
+/// Whether a service heeds `tool_choice: none`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum HeedsNone {
+    /// It documents that it does.
+    Yes,
+    /// It should, but passes requests on to others that may not: a service that
+    /// documents it and hosts models of others, or a gateway to Anthropic or
+    /// OpenAI, by the name of the model.
+    Perhaps,
+    /// It documents that it does not, or nothing is known. A server that drops
+    /// the field, as Ollama documents, would let the model call tools.
+    No,
+}
+
+pub(super) fn heeds_none(format: Format, base: &str, model: &str) -> HeedsNone {
+    let host = host(base).unwrap_or_default();
+    let documented = match host.as_str() {
+        // In every format that has a preset here
+        "api.anthropic.com" | "api.openai.com" | "api.deepseek.com" | "api.x.ai"
+        | "us.api.x.ai" | "api.mistral.ai" | "api.groq.com" => true,
+        // `auto` is the only choice in Responses.
+        "api.moonshot.cn" | "api.moonshot.ai" => format != Format::Responses,
+        // `auto` is the only choice in Chat.
+        "open.bigmodel.cn" => format == Format::Responses,
+        // `auto` is the only choice.
+        "api.z.ai" | "api.minimax.cn" | "api.minimax.io" => false,
+        "openrouter.ai" => return HeedsNone::Perhaps,
+        _ if qwen_host(&host) => return HeedsNone::Perhaps,
+        _ if model.contains("claude-") || is_gpt(model) => return HeedsNone::Perhaps,
+        _ => false,
+    };
+    match documented {
+        true => HeedsNone::Yes,
+        false => HeedsNone::No,
+    }
+}
+
+/// A model with OpenAI's names, but not one of its open ones, which anybody can
+/// serve.
+fn is_gpt(model: &str) -> bool {
     let name = model.rsplit('/').next().unwrap_or(model);
-    is_openai(base) || (name.starts_with("gpt-") && !name.starts_with("gpt-oss"))
+    name.starts_with("gpt-") && !name.starts_with("gpt-oss")
 }
 
 /// OpenAI itself, which documents the message for this.
@@ -410,6 +461,57 @@ mod tests {
             let mut body = original.clone();
             assert!(responses_request(base, &mut body, &[], false).is_none());
             assert_eq!(body, original);
+        }
+    }
+
+    #[test]
+    fn a_service_is_told_to_call_no_tools_only_where_it_is_known_to_listen() {
+        use Format::{Chat, Messages, Responses};
+        let all = [Messages, Chat, Responses];
+        for (base, model, heeds) in [
+            ("https://api.anthropic.com", "any", &all[..]),
+            ("https://api.openai.com/v1", "any", &all),
+            ("https://api.deepseek.com/anthropic", "any", &all),
+            ("https://api.x.ai/v1", "any", &all),
+            ("https://us.api.x.ai/v1", "any", &all),
+            ("https://api.mistral.ai/v1", "any", &all),
+            ("https://api.groq.com/openai/v1", "any", &all),
+            ("https://api.moonshot.cn/v1", "any", &[Messages, Chat]),
+            ("https://api.moonshot.ai/v1", "any", &[Messages, Chat]),
+            ("https://open.bigmodel.cn/api/v1", "any", &[Responses]),
+            // They only know `auto`, whatever they call the model.
+            (
+                "https://open.bigmodel.cn/api/anthropic",
+                "claude-opus-5-6",
+                &[Responses],
+            ),
+            ("https://api.z.ai/api/anthropic", "claude-opus-5-6", &[]),
+            ("https://api.minimax.cn/anthropic", "MiniMax-M4", &[]),
+            ("https://api.minimax.io/anthropic", "MiniMax-M4", &[]),
+            // Ollama documents that it does not know the field.
+            ("http://localhost:11434/v1", "gpt-oss:20b", &[]),
+            ("http://localhost:11434/v1", "qwen4", &[]),
+            ("https://api.openai.com.evil.invalid/v1", "any", &[]),
+        ] {
+            for format in all {
+                let expected = match heeds.contains(&format) {
+                    true => HeedsNone::Yes,
+                    false => HeedsNone::No,
+                };
+                assert_eq!(heeds_none(format, base, model), expected, "{base} {model}");
+            }
+        }
+        for (base, model) in [
+            ("https://openrouter.ai/api/v1", "any"),
+            ("https://dashscope.aliyuncs.com/compatible-mode/v1", "any"),
+            ("https://gateway.example/v1", "claude-opus-5-6"),
+            ("https://gateway.example/v1", "us.anthropic.claude-opus-5-6"),
+            ("https://gateway.example/v1", "openai/gpt-6.3-astra"),
+        ] {
+            for format in all {
+                let found = heeds_none(format, base, model);
+                assert_eq!(found, HeedsNone::Perhaps, "{base} {model}");
+            }
         }
     }
 

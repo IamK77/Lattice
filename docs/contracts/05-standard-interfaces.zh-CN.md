@@ -12,7 +12,7 @@
 
 ## 已定口型
 
-**model-adapter v1**：进口 `request` 收 `core.model.call_started`；出口 `result` 发 `core.model.call_completed`。考卷：喂一个合法请求，必须恰好回一条完成事件（错误完成也算完成——考的是契约形状，不是聪明），因果指回请求，全程无核心故障。scripted-model、anthropic-model、openai-model 均已通过（真脑断网应考：无钥匙路径）。**建议**同时带进口 `control` 收 `core.control.interrupted`：口型不强制，但官方脑全部带有——否则接了打断线的装配换脑会体检失败（换脑不应破坏装配）。
+**model-adapter v1**：进口 `request` 收 `core.model.call_started`；出口 `result` 发 `core.model.call_completed`。考卷：喂一个合法请求，必须恰好回一条完成事件（错误完成也算完成——考的是契约形状，不是聪明），因果指回请求，全程无核心故障。scripted-model、anthropic-model、openai-model 均已通过（真脑断网应考：无钥匙路径）。**建议**同时带进口 `control` 收 `core.control.interrupted`：口型不强制，但官方脑全部带有——否则接了打断线的装配换脑会体检失败（换脑不应破坏装配）。请求带 `toolChoice: "none"` 时，要让服务不许模型调用工具，做不到就不带工具（见[核心事件](02-core-events.zh-CN.md)“结束方式”）；考卷不查这一条。
 
 **policy v1**：进口 `review` 收工具请求；出口 `forward` 原样转发（实为带因果的重发出，经手留痕）；出口 `verdict` 发"工具执行结束"（拒绝时替执行器作答，主循环无需改动）。自己的拒绝决策信纸由各 policy 部件自带注册，不属于通用口型。**考卷已落地**（`examine_policy`，与立场无关：每个受审请求必须"转发"或"作答"二选一，拒绝须伴一条带原因的决策事件）。首个官方件 **effects-policy** 已过考：按工具在流水里申报的作用面判断（回查最近一次模型调用材料，从不认工具名），未申报按最危险处理；tests/policy.rs 证明纯工具放行、联网工具被拦且主循环零改动即恢复。
 

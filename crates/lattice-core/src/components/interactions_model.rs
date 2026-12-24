@@ -1,5 +1,7 @@
 //! Google Interactions API transport; the neutral model-adapter ports stay
 //! unchanged. Stateless by design: every request carries the full history.
+use crate::components::model_compat::HeedsNone;
+use crate::components::tool_choice::{Kept, ToolChoice};
 use crate::components::{interactions_wire, model_common, openai_model};
 use crate::contracts::component::ComponentManifest;
 use crate::contracts::core_events as ce;
@@ -48,6 +50,7 @@ pub fn materialize(
 
 pub struct InteractionsModel {
     config: Value,
+    tool_choice: ToolChoice,
     key: Option<String>,
     client: reqwest::Client,
     runtime: tokio::runtime::Runtime,
@@ -61,6 +64,7 @@ impl InteractionsModel {
             .and_then(|name| std::env::var(name).ok());
         Self {
             config,
+            tool_choice: ToolChoice::default(),
             key,
             client: super::model_http::client(),
             runtime: tokio::runtime::Builder::new_current_thread()
@@ -70,20 +74,26 @@ impl InteractionsModel {
         }
     }
 
-    fn body(&self, event: &EventEnvelope, ctx: &Ctx) -> Result<Value, String> {
+    /// The request, and how it keeps the model from calling tools.
+    fn body(&self, event: &EventEnvelope, ctx: &Ctx) -> Result<(Value, Kept), String> {
         let parts = event.payload["input"]["parts"]
             .as_array()
             .ok_or("missing input parts")?;
         model_common::verify_fingerprint(parts, event.payload["input"]["fingerprint"].as_str())?;
         let documents = ctx.log().shelves();
         let input = materialize(parts, ctx.log(), documents.as_ref())?;
-        let tools = ctx.document(&event.payload["tools"])?;
+        let mut tools = ctx.document(&event.payload["tools"])?;
+        // Only Google speaks this format, and documents the word.
+        let kept = self.tool_choice.apply(event, &mut tools, HeedsNone::Yes);
         let mut body = interactions_wire::request(
             self.config["model"].as_str().ok_or("missing model")?,
             input,
             tools.as_array().map(Vec::as_slice).unwrap_or(&[]),
             self.config["maxTokens"].as_u64().unwrap_or(4096),
         );
+        if kept.by_word() {
+            body["generation_config"]["tool_choice"] = json!("none");
+        }
         let system = ctx.document(&event.payload["system"])?;
         if let Some(system) = system.as_str().or(self.config["system"].as_str()) {
             body["system_instruction"] = json!(system);
@@ -99,7 +109,7 @@ impl InteractionsModel {
         if let Some(level) = thinking_level(thinking.as_ref(), &rungs, event, ctx) {
             body["generation_config"]["thinking_level"] = json!(level);
         }
-        Ok(body)
+        Ok((body, kept))
     }
 }
 
@@ -144,6 +154,7 @@ impl Component for InteractionsModel {
             return;
         }
         let body = self.body(event, ctx);
+        let kept = body.as_ref().map_or(Kept::Free, |(_, kept)| *kept);
         let result = match (body, self.key.as_deref(), self.config["baseUrl"].as_str()) {
             (Err(problem), _, _) => failure("material.invalid", &problem, "request", false),
             (_, None, _) => failure(
@@ -158,7 +169,7 @@ impl Component for InteractionsModel {
                 "environment",
                 false,
             ),
-            (Ok(body), Some(key), Some(base)) => {
+            (Ok((body, _)), Some(key), Some(base)) => {
                 let token = ctx.cancellation();
                 self.runtime.block_on(async {
                     let tell = |words| ctx.notify(model_common::retry_notice(event, words));
@@ -309,6 +320,9 @@ impl Component for InteractionsModel {
             }
         };
         let mut result = result;
+        if self.tool_choice.ask_again(kept, &mut result, event, ctx) {
+            return self.handle(port, event, ctx);
+        }
         if let Some(purpose) = event.payload.get("purpose") {
             result["purpose"] = purpose.clone();
         }

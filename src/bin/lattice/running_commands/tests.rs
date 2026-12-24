@@ -675,6 +675,7 @@ fn a_card_after_a_closed_list_ends_the_wait_for_its_key() {
     screen.press(KeyCode::Up, KeyModifiers::NONE);
     screen.complete("ask", &held, "error", json!("refused"));
     assert!(screen.ui.pending_auth().is_none());
+    screen.ui.domain.authorizations.settle();
     screen.press(KeyCode::Enter, KeyModifiers::NONE);
     let sent = screen.sent();
     assert!(

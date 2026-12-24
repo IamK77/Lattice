@@ -392,6 +392,58 @@ pub struct GrantPanel {
     pub problem: Option<String>,
 }
 
+/// What `/undo` shows. Reading takes a while on a slow disk.
+#[derive(Default)]
+pub struct UndoPanel {
+    pub stage: UndoStage,
+    /// To go back to, the newest first
+    pub points: Vec<crate::undo::Point>,
+    pub selected: usize,
+    /// What can go back to the point that is chosen, and which of it is chosen
+    pub ways: Vec<UndoWay>,
+    pub way: usize,
+    /// Why the conversation cannot go back, only files
+    pub only_files: Option<&'static str>,
+    /// The ledger of the conversation that this one was taken from
+    pub from: Option<std::path::PathBuf>,
+    pub problem: Option<String>,
+}
+
+impl UndoPanel {
+    pub fn chosen_way(&self) -> Option<UndoWay> {
+        self.ways.get(self.way).copied()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UndoWay {
+    Both,
+    Conversation,
+    Files,
+}
+
+#[derive(Default)]
+pub enum UndoStage {
+    /// The points are read.
+    #[default]
+    Reading,
+    Choosing,
+    /// It is found out what would happen.
+    Looking,
+    Confirming(crate::undo::Plan),
+    /// It happens.
+    Working,
+    /// As the ledger says it, see `file.undone`
+    Done(Value),
+    /// This is the conversation that goes on.
+    Arrived {
+        /// What became of the files, if they went back too
+        files: Option<Value>,
+        /// What the model here did not know
+        done_since: crate::undo::DoneSince,
+    },
+}
+
 /// Where a person's own files are, for the panels that read them as they draw.
 /// The paths travel with the view: a panel that looked them up itself would
 /// read the real ones in every test that draws it.
@@ -586,6 +638,9 @@ pub trait View {
         None
     }
     fn grant_panel(&self) -> Option<&GrantPanel> {
+        None
+    }
+    fn undo_panel(&self) -> Option<&UndoPanel> {
         None
     }
     /// Current live binding only. Historical permission never lights this indicator.
@@ -960,6 +1015,13 @@ pub fn ingest(entries: &mut Vec<Entry>, event: &EventEnvelope) -> bool {
                         card.changed = event.payload["result"]["changed"]
                             .as_str()
                             .map(str::to_string);
+                        // Cards fold, and nobody would look for this in one
+                        let why = event.payload["result"]["notKept"].as_str();
+                        let file = card.changed.as_deref().unwrap_or("a file");
+                        let notice = why.map(|why| {
+                            format!("/undo cannot take back this change to {file}: {why}")
+                        });
+                        entries.extend(notice.map(Entry::Notice));
                         return true;
                     }
                 }
@@ -1369,6 +1431,22 @@ mod tests {
         decision.reason = Some("the user authorized this admission".to_string());
         ingest(&mut entries, &decision);
         assert!(matches!(entries[1], Entry::Notice(ref t) if t.contains("✓")));
+    }
+
+    #[test]
+    fn a_change_that_cannot_be_taken_back_is_said_beside_its_card() {
+        let mut entries = Vec::new();
+        let call = json!({"call": "1", "tool": "Write", "arguments": {"path": "large"}});
+        ingest(&mut entries, &ev(ce::TOOL_EXEC_STARTED, call));
+        let done = json!({"call": "1", "status": "ok", "result": {"changed": "large",
+            "notKept": "it is larger than 8 MiB"}});
+        ingest(&mut entries, &ev(ce::TOOL_EXEC_COMPLETED, done));
+        let [Entry::Tool(card), Entry::Notice(told)] = &entries[..] else {
+            panic!("{entries:?}");
+        };
+        assert_eq!(card.status, ToolStatus::Ok);
+        let expected = "/undo cannot take back this change to large: it is larger than 8 MiB";
+        assert_eq!(told, expected);
     }
 
     /// A turn that calls tools says things along the way — "let me check the

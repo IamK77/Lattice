@@ -251,3 +251,57 @@ fn folding_and_answering_do_not_deduplicate_questions_or_held_calls() {
     state.observe(&event(ce::INTERRUPTED, "stop", &["call"]));
     assert!(state.history().is_empty());
 }
+
+#[test]
+fn a_card_is_settled_a_second_after_it_appears() {
+    let mut state = Authorizations::default();
+    assert!(state.is_settled());
+    state.observe(&event(trust_policy::AUTH_REQUESTED, "first", &["a"]));
+    assert!(!state.is_settled());
+    state.pass(Duration::from_millis(700));
+    assert!(!state.is_settled());
+    state.pass(Duration::from_millis(300));
+    assert!(state.is_settled());
+    // Another one that waits behind it changes nothing on the screen.
+    state.observe(&event(trust_policy::AUTH_REQUESTED, "second", &["b"]));
+    state.observe(&event(ce::OUTPUT_REPLY, "reply", &["c"]));
+    assert!(state.is_settled());
+    // The first is answered somewhere else, and the second takes its place.
+    state.observe(&event(trust_policy::DECISION, "decided", &["a"]));
+    assert_eq!(state.next(), Some("second"));
+    assert!(!state.is_settled());
+}
+
+#[test]
+fn a_key_that_waited_to_be_read_does_not_count_however_late_it_is() {
+    let mut state = Authorizations::default();
+    state.observe(&event(trust_policy::AUTH_REQUESTED, "first", &["a"]));
+    // The last look at the keys was soon after, and then the program hung.
+    state.pass(Duration::from_millis(100));
+    let late = Duration::from_secs(5);
+    state.disturbed = state.disturbed.and_then(|at| at.checked_sub(late));
+    state.quiet = state.quiet.and_then(|at| at.checked_sub(late));
+    assert!(!state.is_settled());
+    state.quiet(Instant::now());
+    assert!(state.is_settled());
+}
+
+#[test]
+fn time_counts_from_when_the_card_is_drawn() {
+    let mut shown = None;
+    let mut state = Authorizations::default();
+    state.drawn(&mut shown);
+    assert!(state.is_settled(), "there is no card");
+    state.restore(vec![("first".into(), "a".into())]);
+    state.settle();
+    state.drawn(&mut shown);
+    assert!(!state.is_settled(), "it waited for the first frame");
+    state.settle();
+    state.drawn(&mut shown);
+    assert!(state.is_settled(), "drawn again");
+    let mut other = Authorizations::default();
+    other.restore(vec![("other".into(), "b".into())]);
+    other.settle();
+    other.drawn(&mut shown);
+    assert!(!other.is_settled(), "it waited in another tab");
+}

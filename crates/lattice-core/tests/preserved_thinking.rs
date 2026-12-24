@@ -225,6 +225,78 @@ fn a_round_limit_that_takes_tools_away() {
     assert_recovered(&api);
 }
 
+/// The tools stay, so all of the thinking does, and nothing has to be sent twice.
+#[test]
+fn a_round_limit_that_leaves_only_an_answer() {
+    let api = Api::start(
+        Endpoint::Direct,
+        vec![
+            calls("a", "look"),
+            calls("b", "look"),
+            says("two looks"),
+            calls("c", "look"),
+            says("three looks"),
+        ],
+        vec![],
+    );
+    let mut chat = start(
+        &api,
+        Setup {
+            finish: json!({"maxToolRounds": 2}),
+            ..Default::default()
+        },
+    );
+    assert_eq!(chat.say("look twice")["text"], "two looks");
+    assert_eq!(chat.say("and once more")["text"], "three looks");
+    let seen = api.seen("main");
+    assert_eq!(seen.len(), 5, "no request is refused or repeated");
+    // The adapter sends back what the model thought before a tool call.
+    for (request, thoughts) in seen.iter().zip([0, 1, 2, 2, 3]) {
+        assert_eq!(request.refused, None);
+        assert_eq!(request.body["tools"], seen[0].body["tools"]);
+        assert_eq!((request.kept.len(), request.dropped.len()), (thoughts, 0));
+    }
+    let choices: Vec<_> = seen.iter().map(|s| &s.body["tool_choice"]).collect();
+    let none = json!({"type": "none"});
+    let free = Value::Null;
+    assert_eq!(choices, [&free, &free, &none, &free, &free]);
+    // The tools and the system prompt come from the cache. The rest does not,
+    // because the choice changed; the next turn finds what came before.
+    let read: Vec<_> = seen.iter().map(|s| s.cache.read).collect();
+    assert_eq!(read[0], 0);
+    assert!(0 < read[2] && read[2] < read[1], "{read:?}");
+    assert!(read[3] > read[1], "{read:?}");
+    assert_eq!(chat.notes(), Vec::<String>::new());
+}
+
+/// Without the tools, Claude refuses its thinking, so both ways out are needed.
+#[test]
+fn a_round_limit_at_a_gateway_that_fails_at_the_tool_choice() {
+    let api = Api::start(
+        Endpoint::FailsAtChoice,
+        vec![calls("a", "look"), says("one look")],
+        vec![],
+    );
+    let mut chat = start(
+        &api,
+        Setup {
+            finish: json!({"maxToolRounds": 1}),
+            ..Default::default()
+        },
+    );
+    assert_eq!(chat.say("look")["text"], "one look");
+    let seen = api.seen("main");
+    let refused: Vec<_> = seen
+        .iter()
+        .map(|s| s.refused.as_deref().unwrap_or(""))
+        .collect();
+    assert_eq!(refused[..3], ["", "internal error", "internal error"]);
+    assert!(refused[3].contains("bound to a different conversation"));
+    assert_eq!(refused[4..], [""]);
+    assert!(seen[3..].iter().all(|s| s.body.get("tools").is_none()));
+    assert_eq!(seen[4].setting(), "drop_block");
+}
+
 #[test]
 fn a_reminder_sent_only_once() {
     let api = Api::start(

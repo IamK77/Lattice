@@ -52,7 +52,7 @@ mod scope;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub use files::{Archive, Change, FileState, Limits, Plan, Snapshot};
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-pub(crate) use originals::keep;
+pub(crate) use originals::{keep, kept};
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub use scope::{IgnoreKind, IgnoreRule, ScopeInput};
 
