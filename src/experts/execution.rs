@@ -146,17 +146,9 @@ impl Execution {
         options.stream = Some(stream.into());
         options.log_file = ledger;
         for name in &self.credential_names {
-            crate::models::note_key_env(name);
-            if !options.child_env_deny.contains(name) {
-                options.child_env_deny.push(name.clone());
-            }
             // This is a new child's startup boundary, not an expansion of the
             // already-running parent's redaction list.
-            if let Ok(value) = std::env::var(name) {
-                if !value.is_empty() && !options.redact.contains(&value) {
-                    options.redact.push(value);
-                }
-            }
+            crate::models::withhold_from(&mut options, name);
         }
         Kernel::start(
             &template.assembly,

@@ -226,7 +226,7 @@ fn only_an_activated_revision_is_listed_beside_those_of_the_assembly() {
     let config = json!({
         "experts":[{"name":"explorer","description":"looks"}],"definitions":catalog.config});
     let listed = || {
-        let tools = tool_decls(&roster(Some(&config)));
+        let tools = tool_decls(&roster(Some(&config)), &[]);
         let text = tools[0]["description"].as_str().unwrap().to_owned();
         let (_, list) = text.split_once("The experts:\n").unwrap();
         list.lines().map(str::to_owned).collect::<Vec<_>>()

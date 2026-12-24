@@ -98,20 +98,30 @@ fn listed(roster: &[Value]) -> String {
 /// The most that the list says about one expert.
 const LONGEST: usize = 400;
 
+/// The models that an expert can be sent with: those of the catalog whose key
+/// is there. By name, in the order of the catalog.
+pub fn models() -> Vec<String> {
+    let usable = crate::models::usable().into_iter();
+    usable.map(|entry| entry.id).collect()
+}
+
 /// `roster` is who can be named: an object with `name` and `description` each.
-pub fn tool_decls(roster: &[Value]) -> Vec<Value> {
+/// `models` are the names to choose from, if there is a choice.
+pub fn tool_decls(roster: &[Value], models: &[String]) -> Vec<Value> {
     let who = match roster {
         [] => String::new(),
         _ => format!("\n\nThe experts:{}", listed(roster)),
     };
-    vec![
+    let mut decls = vec![
         json!({
             "name": ASK,
             "description": format!("Hand work to an expert: a second agent with its own fresh \
                 context and its own tools. It CANNOT see this conversation, so `prompt` must stand \
                 on its own: what to do, where to look, what to report back. By default the work \
                 runs in the background and its answer reaches you later as a wake; pass \
-                background=false to wait for it instead. Hand over work whose PROCESS you do not \
+                background=false to wait for it instead. Four work at once, and more wait for their \
+                turn. After 30 minutes, or 50 rounds of tool calls, an expert has to answer with \
+                what it has, so do not make one errand of too much. Hand over work whose PROCESS you do not \
                 need to see — a wide search, reading many files to settle one question. Do not \
                 hand over work where watching each step is the point, such as editing code.{who}"),
             "parameters": {
@@ -150,7 +160,18 @@ pub fn tool_decls(roster: &[Value]) -> Vec<Value> {
             },
             "effects": {"reads": [], "writes": ["expert jobs in this stream"], "network": [], "executes": false, "reversible": false}
         }),
-    ]
+    ];
+    if !models.is_empty() {
+        let text = format!(
+            "Leave it out: the expert then has the model that you have. Name another only if the \
+             person asks for it, or if the errand clearly suits it. Not for experts that the \
+             user defined, which have their own. One of: {}",
+            models.join(", ")
+        );
+        decls[0]["parameters"]["properties"]["model"] =
+            json!({"type": "string", "description": text});
+    }
+    decls
 }
 
 pub fn manifest() -> ComponentManifest {
@@ -190,6 +211,8 @@ pub fn manifest() -> ComponentManifest {
                     "background": {"type": "boolean"},
                     "call": {},
                     "execution": {"type": "object"},
+                    // Only when the call asked for one
+                    "model": {"type": "string"},
                 },
             })),
             EventTypeDecl::decision(
@@ -241,7 +264,7 @@ pub fn manifest() -> ComponentManifest {
             ..Default::default()
         }),
         implements: vec!["tool-provider".to_string()],
-        tools: tool_decls(&[]),
+        tools: tool_decls(&[], &[]),
         prompt: Some(
             "An expert starts with a blank context and cannot read this conversation, so \
              everything it needs has to be in the prompt you hand it. An expert cannot ask \
@@ -314,6 +337,8 @@ pub struct Subagent {
     depth: u64,
     roster: Vec<Value>,
     catalog: Option<Result<Catalog, String>>,
+    /// The models named in the description. Others are looked up.
+    models: Vec<String>,
     exclusive: bool,
 }
 
@@ -327,6 +352,9 @@ impl Subagent {
                 .unwrap_or(0),
             roster: experts(config),
             catalog: catalog(config),
+            models: config
+                .and_then(|c| serde_json::from_value(c.get("models")?.clone()).ok())
+                .unwrap_or_default(),
             exclusive: config
                 .and_then(|c| c.get("exclusive"))
                 .and_then(Value::as_bool)
@@ -438,6 +466,30 @@ impl Subagent {
         if execution.is_none() && !self.knows(expert) {
             return (Some(self.nobody(expert)), None);
         }
+        let model = args["model"].as_str().filter(|model| !model.is_empty());
+        if let Some(model) = model {
+            if execution.is_some() {
+                let message = format!(
+                    "{expert} has a model of its own, which the user chose. Leave out `model`."
+                );
+                return (Some(refusal("ask.own_model", &message)), None);
+            }
+            // The host reads the catalog for one that is in the description. Here
+            // it is only read for another name: it may be new.
+            let known = self.models.iter().any(|it| it == model);
+            let models = if known { Vec::new() } else { models() };
+            if !known && !models.iter().any(|it| it == model) {
+                let message = match models.as_slice() {
+                    [] => "No other model is configured. Leave out `model`.".to_string(),
+                    _ => format!(
+                        "There is no model named {model} with a key. There are: {}. Without \
+                         `model` the expert has the model that you have.",
+                        models.join(", ")
+                    ),
+                };
+                return (Some(refusal("ask.unknown_model", &message)), None);
+            }
+        }
         // Background unless the call says otherwise: an expert takes as long
         // as it takes, and waiting is the exception.
         let background = args["background"].as_bool().unwrap_or(true);
@@ -452,6 +504,9 @@ impl Subagent {
         });
         if let Some(execution) = execution {
             wanted["execution"] = execution;
+        }
+        if let Some(model) = model {
+            wanted["model"] = json!(model);
         }
         let outcome = background.then(|| json!({"status": "ok", "result": {"job": job}}));
         (outcome, Some(wanted))
@@ -615,5 +670,32 @@ impl Component for Subagent {
                 EventDraft::new(STREAM_REQUESTED, &[&event.id], body),
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_models_are_named_only_if_there_is_a_choice() {
+        let model = |names: &[&str]| {
+            let names: Vec<_> = names.iter().map(|name| name.to_string()).collect();
+            tool_decls(&[], &names)[0]["parameters"]["properties"]["model"].clone()
+        };
+        assert_eq!(model(&[]), Value::Null);
+        let text = model(&["small", "large"])["description"].to_string();
+        assert!(text.contains("Leave it out"), "{text}");
+        assert!(text.contains("One of: small, large"), "{text}");
+    }
+
+    #[test]
+    fn an_expert_with_a_model_of_its_own_takes_no_other() {
+        let mut subagent = Subagent::from_config(None);
+        let args = json!({"expert":"project:reviewer","prompt":"review","model":"small"});
+        let own = Some(json!({"model_id":"large"}));
+        let (outcome, wanted) = subagent.decide_prepared(&args, &json!("call"), own);
+        assert_eq!(outcome.unwrap()["error"]["code"], "ask.own_model");
+        assert!(wanted.is_none());
     }
 }

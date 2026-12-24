@@ -127,6 +127,14 @@ pub struct StartupNote {
     pub ui_counts: Value,
 }
 
+/// What a session needs to run experts. Both are built on its own thread.
+pub struct Experts {
+    /// Holds only the streams that experts run in
+    pub streams: Box<dyn FnOnce() -> crate::kernel::stream_host::StreamHost + Send>,
+    /// Starts them, with its limits and a recipe for the model
+    pub host: Box<dyn FnOnce() -> crate::subagent_host::SubagentHost + Send>,
+}
+
 /// A completed model swap: what to tell the person, and the event that tells
 /// the context gate what it is now budgeting for.
 struct Swapped {
@@ -168,6 +176,37 @@ fn running_model(kernel: &Kernel) -> Result<(crate::models::Entry, Option<Value>
         },
         config.get("thinking").cloned(),
     ))
+}
+
+/// The model that a conversation runs with now, and the effort the person last
+/// chose for it. Nothing for a model that is not one of a catalog.
+pub(crate) fn present_model(kernel: &Kernel) -> Option<crate::subagent_host::Running> {
+    use crate::components::context_gate::EFFORT_CHANNEL;
+    let (entry, started_with) = running_model(kernel).ok()?;
+    // An assembly of the person's own may have a model of another make there,
+    // or say less about it. That cannot be handed on.
+    let instance = kernel.assembly().instances.get(crate::preset::MAIN_MODEL)?;
+    let known = crate::preset::brain_name(&entry.adapter) == instance.component;
+    let config = instance.config.as_ref()?;
+    let whole = ["baseUrl", "apiKeyEnv"]
+        .iter()
+        .all(|key| config[key].is_string());
+    if !known || !whole {
+        return None;
+    }
+    let chosen = kernel
+        .log()
+        .reader()
+        .scan_back_types(&[ce::EXTERNAL_INPUT], |event, _| {
+            let effort = event.payload["channel"] == EFFORT_CHANNEL;
+            Ok(effort.then(|| event.payload["value"].clone()))
+        });
+    // A value of null is a choice, too: to leave it to the model.
+    let thinking = match chosen {
+        Ok(Some(chosen)) => Some(chosen).filter(|value| !value.is_null()),
+        _ => started_with,
+    };
+    Some((entry, thinking))
 }
 
 /// Every reason a swap is refused, as a rule rather than as code buried in the
@@ -470,6 +509,20 @@ impl Session {
         )>,
         build: impl FnOnce(mpsc::Sender<RenderEvent>) -> Result<Kernel, KernelError> + Send + 'static,
     ) -> Result<Self, String> {
+        let experts = experts.map(|(_, streams)| Experts {
+            streams,
+            host: Box::new(crate::subagent_host::SubagentHost::new),
+        });
+        Self::spawn_with_experts(ui_instance, workshop, experts, build)
+    }
+
+    /// As [`Session::spawn_with_subagents`], with a say in how they are run.
+    pub fn spawn_with_experts(
+        ui_instance: &str,
+        workshop: Option<crate::workshop::Workshop>,
+        experts: Option<Experts>,
+        build: impl FnOnce(mpsc::Sender<RenderEvent>) -> Result<Kernel, KernelError> + Send + 'static,
+    ) -> Result<Self, String> {
         let (cmd_tx, cmd_rx) = mpsc::channel::<FrontendCommand>();
         let (render_tx, render_rx) = mpsc::channel::<RenderEvent>();
         let (ready_tx, ready_rx) = mpsc::channel::<
@@ -539,11 +592,11 @@ impl Session {
                 authorization_sources.interfaces = source;
             }
             // Built here, on the thread, for the same reason the kernel is.
-            let mut subagents = experts.map(|(_main_id, build)| {
+            let mut subagents = experts.map(|experts| {
                 // Only the kernel knows the stream it actually opened. A new
                 // ledger does not exist when the frontend prepares this call.
                 let main_id = kernel.log().stream().to_string();
-                (crate::subagent_host::SubagentHost::new(), build(), main_id)
+                ((experts.host)(), (experts.streams)(), main_id)
             });
 
             // The push loop: every injection into the core fires a wake;
