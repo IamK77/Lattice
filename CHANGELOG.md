@@ -14,6 +14,7 @@ release. Published artifacts and their publication dates are recorded in
 - `lattice -p "TASK"` does one task without a terminal, prints the answer, and exits, for scripts and CI. It reads and searches the working directory, and does more only as far as `--allow` says. The exit code tells an answer from a failure, `--output json` and `--output events` give the details, and `--resume` goes on with the conversation. See [Use Lattice in scripts and CI](docs/guides/scripts-and-ci.md).
 - Lattice can use the tools of MCP servers, both those that run on your machine and those that are reached over HTTP, with a token in a header if they want one. `lattice mcp add` shows what will run or where it will connect and which tools there are, and records what you confirm. Every call asks, unless you allow a tool in `~/.lattice/mcp.json`, and a tool that describes itself differently later is not called until you have confirmed it again. `lattice -p` takes `--allow tool:<name>`. See [Connect MCP servers](docs/guides/mcp-servers.md).
 - Lattice knows the context window, output limit, image input and thinking levels of 21 more models of Anthropic, OpenAI, Google, DeepSeek, Moonshot, Z.AI, Alibaba Cloud, MiniMax and xAI, so setup does not ask for them. Six of them charge a higher price for a whole request when its input is long: Claude Haiku 5.5 five times as much above 100,000 tokens, the four of OpenAI twice for input above 272,000, and Grok 4.7 a higher rate above 200,000. Automatic compaction starts later than that. To compact earlier, put a smaller `profile.contextWindow` into the model's entry. See [Models that Lattice knows](docs/guides/model-providers.md#models-that-lattice-knows).
+- Before `Write` or `Edit` changes a file, Lattice keeps what was in it, in a folder of the conversation that only you can read, and records which file changes and how. Nothing uses this yet. It is there so that a later version can take back changes, including those made from now on. What was overwritten may hold secrets, such as an old `.env`. Not kept are files larger than 8 MiB, what commands change, and anything in a conversation that is one `.jsonl` file.
 
 ### Changed
 
@@ -35,6 +36,7 @@ release. Published artifacts and their publication dates are recorded in
 
 ### Changed in the Rust API
 
+- The component `fs-writer` has a new event, `file.change`, on a new output port, `state`. It says which file is about to change, what is in it, and what will be. No wire is needed. An assembly with a manifest of its own for `fs-writer` goes on working, but the kernel records an error for each change until the manifest has the port and the event of `fs_tools::writer_manifest()`. With the event but another schema for it, nothing is written. Run as a process of its own, with `lattice component fs-writer`, it does not know the ledger and keeps nothing.
 - `core.control.deadline_exceeded` (`core_events::DEADLINE_EXCEEDED`) is a new event: a component ran past its `handleTimeoutMs` and was told to stop. It does not end the call. The kernel records a `core.control.interrupted` event with `by: "deadline"` only if the component does not answer within the grace period. Lattice 0.3.0 opens ledgers with the new event.
 - A model that runs out of time and stops still ends its turn with `TurnOutcome::Unanswered`, but the event that caused the turn's end can be a different one. If the adapter says within the grace period how far it got, it is that answer, a `core.model.call_completed` with the status `cancelled`, and no longer a `core.control.interrupted` whose `reason` you can show. In that case take the reason from the `core.control.deadline_exceeded` event with the same request among its `causes`; it has the `component` and its `timeoutMs`. For every other `Unanswered`, the interruption and its `reason` are there as before. An answer that is complete after all, within the grace period, counts as one.
 - `view::activity::Outcome` has a new variant, `Failed`.
@@ -59,6 +61,8 @@ release. Published artifacts and their publication dates are recorded in
 - Two conversations can install a skill or a component at the same time. Before, both used one temporary folder, and one could end up with files of the other.
 - What a skill says about itself takes one line in the system prompt, also when its description has several, and what is wrong with an unusable skill is told there without repeating its text. The prompt calls the tool that loads skills by its name, `LoadSkill`.
 - A component whose name is a path is refused, instead of being put where the path leads.
+- `Edit` and `Write` read a file again right before they write it. If somebody else, or another call of the same turn, has changed it, they start again with what is there then. Before, that change was lost. A save in the very last moment can still be.
+- `Write` to a path that turns back, such as `a/b/../file`, no longer creates `a/b`.
 
 ## [0.3.0]
 

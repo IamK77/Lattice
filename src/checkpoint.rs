@@ -43,12 +43,16 @@ mod fs;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod objects;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
+mod originals;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 mod permissions;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod scope;
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub use files::{Archive, Change, FileState, Limits, Plan, Snapshot};
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub(crate) use originals::keep;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub use scope::{IgnoreKind, IgnoreRule, ScopeInput};
 

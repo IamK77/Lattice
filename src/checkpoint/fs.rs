@@ -19,6 +19,9 @@ use serde::{Deserialize, Serialize};
 static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
 pub(super) const MAX_DEPTH: usize = 256;
 
+/// The beginning of the name of a file that is not published yet
+pub(super) const STAGE: &str = ".snapshot-stage-";
+
 pub(super) fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message.into())
 }
@@ -295,20 +298,25 @@ impl Directory {
     }
 
     pub fn remove_file(&self, entry: &str) -> io::Result<()> {
+        self.unlink(entry)?;
+        self.sync()
+    }
+
+    fn unlink(&self, entry: &str) -> io::Result<()> {
         let entry = name(entry)?;
         // SAFETY: unlinkat receives a live directory and one validated leaf.
         // Flags=0 never recursively removes a directory or follows a link.
         if unsafe { libc::unlinkat(self.file.as_raw_fd(), entry.as_ptr(), 0) } != 0 {
             return Err(io::Error::last_os_error());
         }
-        self.sync()
+        Ok(())
     }
 
     pub fn temporary(&self) -> io::Result<Temporary> {
         let directory = self.clone_handle()?;
         for _ in 0..128 {
             let serial = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
-            let name = format!(".snapshot-stage-{}-{serial}", std::process::id());
+            let name = format!("{STAGE}{}-{serial}", std::process::id());
             match self.open_entry(&name, libc::O_RDWR | libc::O_CREAT | libc::O_EXCL, 0o600) {
                 Ok(file) => {
                     return Ok(Temporary {
@@ -353,7 +361,12 @@ impl Temporary {
         {
             return Err(io::Error::last_os_error());
         }
-        self.discard()?;
+        // One sync for both when it is one directory, as it mostly is
+        self.directory
+            .unlink(&self.name.take().expect("checked above"))?;
+        if Identity::of(&self.directory.metadata()?) != Identity::of(&destination.metadata()?) {
+            self.directory.sync()?;
+        }
         destination.sync()
     }
 

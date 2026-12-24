@@ -161,6 +161,19 @@ fn stream_limits_read_only_one_byte_past_the_boundary() {
     );
 }
 
+/// Whoever made the folder was killed before it was complete.
+#[test]
+fn an_archive_that_was_only_begun_is_completed() {
+    let fixture = Fixture::new();
+    let begun = fixture.storage.with_file_name("begun");
+    fs::create_dir(&begun).unwrap();
+    fs::set_permissions(&begun, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::write(begun.join(".snapshot-stage-1-0"), b"lattice-f").unwrap();
+    let objects = Objects::open(&begun).unwrap();
+    let kept = objects.put(&mut &b"content"[..], 7).unwrap();
+    Objects::open(&begun).unwrap().verify(&kept).unwrap();
+}
+
 #[test]
 fn archive_never_adopts_unrelated_directories_or_enters_the_workspace() {
     let fixture = Fixture::new();
