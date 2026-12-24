@@ -90,6 +90,19 @@ impl Talk {
         on_key(&mut self.ui, session, KeyEvent::from(key), &hit);
     }
 
+    /// For more than the second in which keys were meant for something else.
+    fn looks_a_while(&mut self) {
+        self.ui.domain.authorizations.settle();
+    }
+
+    fn told(&self) -> &str {
+        self.ui.flash.as_deref().unwrap_or_default()
+    }
+
+    fn selected(&self) -> Choice {
+        self.ui.authorization_prompt().unwrap().unwrap().selected
+    }
+
     fn page(&self) -> String {
         snapshot(&self.ui, 100, 45).rows.join("\n")
     }
@@ -130,11 +143,6 @@ fn a_person_reads_a_skill_to_its_end_and_installs_it() {
         let choices = || vec![Choice::Once, Choice::Refuse];
         let prompt = talk.ui.authorization_prompt().unwrap().unwrap();
         assert_eq!(prompt.choices, choices());
-        // There is no yes to more than this one
-        let session = talk.session.as_ref();
-        permission_actions::scoped_answer(&mut talk.ui, session, false);
-        assert!(talk.ui.flash.take().unwrap().contains("Each skill"));
-        assert!(talk.ui.pending_auth().is_some());
         let mut seen = String::new();
         for _ in 0..200 {
             talk.press(KeyCode::PageDown);
@@ -146,6 +154,7 @@ fn a_person_reads_a_skill_to_its_end_and_installs_it() {
         assert!(page.contains("> Refuse request"), "{page}");
 
         assert!(!library().join("review").exists());
+        talk.looks_a_while();
         talk.press(KeyCode::Up);
         talk.press(KeyCode::Enter);
         assert_eq!(talk.until(DECISION).payload["verdict"], "granted");
@@ -163,6 +172,7 @@ fn enter_alone_refuses_it() {
         let mut talk = Talk::open(Path::new("talk.ledger"));
         talk.session().send_text("find me a skill");
         talk.until(AUTH_REQUESTED);
+        talk.looks_a_while();
         talk.press(KeyCode::Enter);
         assert_eq!(talk.until(DECISION).payload["verdict"], "refused");
         talk.until(core_events::TURN_COMPLETED);
@@ -232,9 +242,63 @@ fn what_cannot_be_shown_cannot_be_installed() {
         assert_eq!(prompt.choices, [Choice::Refuse]);
         let page = talk.page();
         assert!(page.contains("cannot be read here"), "{page}");
+        talk.looks_a_while();
         talk.press(KeyCode::Up);
         talk.press(KeyCode::Enter);
         assert_eq!(talk.until(DECISION).payload["verdict"], "refused");
+        assert!(!library().join("review").exists());
+        talk.close();
+    });
+}
+
+/// The rules for the keys are those of any card. A yes to this one puts files on
+/// the disk, so it must not come from keys that were meant for something else.
+#[test]
+fn no_key_that_was_on_its_way_installs_a_skill() {
+    test_support::isolated(|| {
+        a_long_skill();
+        let mut talk = Talk::open(Path::new("talk.ledger"));
+        talk.session().send_text("find me a skill");
+        talk.until(AUTH_REQUESTED);
+
+        // The card has only just come
+        for key in [KeyCode::Up, KeyCode::Enter, KeyCode::Up, KeyCode::Enter] {
+            talk.press(key);
+            assert!(talk.told().contains("too soon"), "{}", talk.told());
+            assert_eq!(talk.selected(), Choice::Refuse);
+        }
+        // The letters that used to answer a card, and others
+        for letter in "fpiyn".chars() {
+            talk.press(KeyCode::Char(letter));
+        }
+        assert_eq!(talk.ui.input(), "fpiyn");
+        assert!(talk.ui.pending_auth().is_some());
+
+        // Somebody chooses it, and then writes something instead
+        talk.looks_a_while();
+        talk.press(KeyCode::Up);
+        assert_eq!(talk.selected(), Choice::Once);
+        talk.press(KeyCode::Char('!'));
+        assert_eq!(talk.selected(), Choice::Refuse);
+        talk.press(KeyCode::Enter);
+        assert!(talk.told().contains("too soon"), "{}", talk.told());
+        assert!(talk.ui.pending_auth().is_some());
+        assert!(!library().join("review").exists());
+
+        // Enter once more, when the card has just gone, does not send that
+        talk.looks_a_while();
+        talk.press(KeyCode::Enter);
+        assert!(talk.ui.pending_auth().is_none());
+        talk.press(KeyCode::Enter);
+        assert!(talk.told().contains("just gone"), "{}", talk.told());
+        assert_eq!(talk.ui.input(), "fpiyn!");
+        assert_eq!(talk.until(DECISION).payload["verdict"], "refused");
+        talk.until(core_events::TURN_COMPLETED);
+        // Those of the person, and not the copies that are passed on
+        let mut said = talk.reader().replay(1).unwrap();
+        said.retain(|event| event.event_type == core_events::USER_MESSAGE && event.source == "ui");
+        assert_eq!(said.len(), 1);
+        assert_eq!(said[0].payload["text"], "find me a skill");
         assert!(!library().join("review").exists());
         talk.close();
     });
