@@ -198,7 +198,7 @@ mod tests {
             assert!(profile["acceptsImages"].is_boolean(), "{name}");
             assert!(!rungs_of(&profile).is_empty(), "{name}");
         }
-        assert_eq!(context_window("claude-sonnet-5"), Some(200_000));
+        assert_eq!(context_window("claude-sonnet-5"), Some(1_000_000));
         assert!(accepts_images("claude-sonnet-5"));
         assert!(!accepts_images("deepseek-v4-pro"));
     }
@@ -220,7 +220,7 @@ mod tests {
     fn a_profile_says_where_its_numbers_are_from_and_nobody_else_sees_it() {
         for (name, text) in EMBEDDED {
             let document: Value = serde_json::from_str(text).unwrap();
-            // Its window is a matter of its own
+            // Older than the field, and still without it
             if *name != "claude-sonnet-5" {
                 let source = &document["source"];
                 assert!(source["urls"][0].is_string(), "{name}");
