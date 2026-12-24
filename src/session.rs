@@ -420,6 +420,7 @@ pub struct Session {
     interface_id: Option<String>,
     operation_authorization: bool,
     moves_commands: bool,
+    takes_back: bool,
     authorization_sources: crate::components::operation_policy::AuthorizationSources,
     stop: crate::kernel::host::StopHandle,
     startup_cost: crate::startup::Timings,
@@ -482,6 +483,7 @@ impl Session {
                     Option<String>,
                     bool,
                     bool,
+                    bool,
                     crate::components::operation_policy::AuthorizationSources,
                 ),
                 String,
@@ -524,6 +526,7 @@ impl Session {
             let operation_authorization = operations.is_some();
             let moves_commands =
                 answer_service(crate::components::shell_tools::COMMAND_STARTED).is_some();
+            let takes_back = answer_service(crate::components::file_undo::UNDONE).is_some();
             let interface_id = interfaces.as_ref().map(|_| {
                 crate::components::interface_permissions::new_instance_id(&kernel.log().reader())
             });
@@ -592,6 +595,7 @@ impl Session {
                     interface_id.clone(),
                     operation_authorization,
                     moves_commands,
+                    takes_back,
                     authorization_sources,
                 )))
                 .is_err()
@@ -845,11 +849,13 @@ impl Session {
                 interface_id,
                 operation_authorization,
                 moves_commands,
+                takes_back,
                 authorization_sources,
             ))) => Ok(Self {
                 interface_id,
                 operation_authorization,
                 moves_commands,
+                takes_back,
                 authorization_sources,
                 stop,
                 initial_parts,
@@ -922,6 +928,23 @@ impl Session {
                 }),
             ),
         );
+        Ok(())
+    }
+
+    /// Take changes to files back, as the person confirmed it. What became of
+    /// it is a `file.undone` with the name of this request.
+    pub fn take_back(&self, request: &crate::undo::Request) -> Result<(), String> {
+        if self.stopping.load(Ordering::Acquire) {
+            return Err("This interface is closing".into());
+        }
+        if !self.takes_back {
+            return Err("This assembly cannot take changes back: `file-undo` is not in it".into());
+        }
+        let mut payload = serde_json::to_value(request).map_err(|error| error.to_string())?;
+        payload["channel"] = json!(crate::components::file_undo::CHANNEL);
+        payload["interface"] = json!(self.interface_id);
+        self.interrupter
+            .emit("answer", EventDraft::new(ce::EXTERNAL_INPUT, &[], payload));
         Ok(())
     }
 

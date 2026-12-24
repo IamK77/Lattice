@@ -72,8 +72,8 @@ fn close(sides: Vec<Session>, main: Session, ledger: &Path) {
     }
 }
 
-/// Why a conversation cannot be left now.
-fn occupied(ui: &Ui) -> Option<&'static str> {
+/// Why a conversation cannot be left now, or what it did be taken back.
+pub(crate) fn occupied(ui: &Ui) -> Option<&'static str> {
     let domain = &ui.domain;
     if domain.authorizations.next().is_some() {
         Some("a question waits for your answer")

@@ -14,3 +14,14 @@ pub(crate) fn keep(folder: &Path, mut content: &[u8]) -> io::Result<ObjectRef> {
     let limit = content.len() as u64;
     objects.put(&mut content, limit)
 }
+
+/// What was kept in `folder`. It is checked against its name.
+pub(crate) fn kept(folder: &Path, of: &ObjectRef) -> io::Result<Vec<u8>> {
+    // Opening it would make it
+    if !std::fs::symlink_metadata(folder)?.is_dir() {
+        return Err(io::ErrorKind::NotADirectory.into());
+    }
+    let mut content = Vec::new();
+    Objects::open_location(location(folder)?)?.copy(of, &mut content)?;
+    Ok(content)
+}

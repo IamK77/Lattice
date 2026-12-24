@@ -239,8 +239,15 @@ fn what_cannot_be_kept_is_changed_all_the_same() {
     let kept = change(&mut kernel, write(&large, "text"));
     assert_eq!(kept["before"]["bytes"], most);
     file.set_len(most + 1).unwrap();
-    let written = change(&mut kernel, write(&large, "text"));
+    let events = make(&mut kernel, &[write(&large, "text")]);
+    let written = &events[1].payload;
     assert_eq!(written["notKept"], "it is larger than 8 MiB");
+    // The person is told as well, but only of what is an exception
+    let answer = &events[2].payload["result"];
+    assert_eq!(answer["notKept"], "it is larger than 8 MiB");
+    let events = make(&mut kernel, &[write(&large, "more")]);
+    assert_eq!(events[2].payload["result"].get("notKept"), None);
+    std::fs::write(&large, "text").unwrap();
     assert_eq!(written.get("before"), None);
     assert_eq!(std::fs::read(&large).unwrap(), b"text");
 
@@ -355,8 +362,11 @@ fn a_ledger_of_one_file_says_that_nothing_is_kept() {
     let ledger = place.ledger.with_file_name("old.jsonl");
     let mut kernel = kernel(Some(ledger.clone()));
     let file = place.put("file", "old", 0o644);
-    let written = change(&mut kernel, write(&file, "new"));
+    let events = make(&mut kernel, &[write(&file, "new")]);
+    let written = &events[1].payload;
     assert!(written["notKept"].as_str().unwrap().contains("one file"));
+    // True of every change there, so it is not said each time
+    assert_eq!(events[2].payload["result"].get("notKept"), None);
     assert_eq!(written.get("before"), None);
     assert!(!ledger.with_extension("").join("originals").exists());
 }
