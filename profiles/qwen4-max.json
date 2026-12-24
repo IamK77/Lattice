@@ -1,0 +1,19 @@
+{
+  "model": "qwen4-max",
+  "contextWindow": 800000,
+  "maxOutputTokens": 131072,
+  "acceptsImages": true,
+  "effort": [
+    "none",
+    "low",
+    "high",
+    "xhigh"
+  ],
+  "source": {
+    "urls": [
+      "https://www.alibabacloud.com/help/en/model-studio/qwen4-max",
+      "https://www.alibabacloud.com/help/en/model-studio/qwen-api-via-openai-responses"
+    ],
+    "read": "2026-12-23"
+  }
+}

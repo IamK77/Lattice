@@ -40,6 +40,54 @@ Known MiniMax, Kimi, SiliconFlow and OpenRouter Messages routes use Bearer authe
 
 Model discovery remains an explicit action. OpenAI, Anthropic, DeepSeek, Gemini, Kimi, MiniMax, SiliconFlow, OpenRouter, xAI, Mistral, Groq and Together offer integrated list requests; manual entry is always available. MiniMax uses its documented [OpenAI-format catalog](https://platform.minimax.io/docs/api-reference/models/openai/list-models). Qwen, GLM and Ark remain manual because no suitable listing route has been integrated and verified. Together's top-level array is handled separately from the common `data` array. A listed model does not establish image, tool or thinking capabilities.
 
+## Models that Lattice knows
+
+For these models Lattice brings the limits, image input and thinking levels. Setup fills them in, and an entry written by hand gets them by its `model`. What your entry says itself comes first. The numbers are from the providers' documentation of 2026-12-23; each file in [`profiles/`](../../profiles) names its pages. No request was sent to a real service for this.
+
+| Provider | Models | Window | Output | Thinking levels |
+|---|---|---|---|---|
+| Anthropic | `claude-fable-5-2`, `claude-opus-5-6`, `claude-sonnet-5-6`, `claude-haiku-5-5`, `claude-opus-5-5`, `claude-sonnet-5-5` | 1,000,000 | 128,000 | low, medium, high, xhigh, max |
+| OpenAI | `gpt-6.3-astra`, `gpt-6.2-sol` | 1,050,000 | 128,000 | low, medium, high, xhigh, max |
+| OpenAI | `gpt-6.1-terra`, `gpt-6-luna` | 1,050,000 | 128,000 | none, low, medium, high, xhigh, max |
+| Google | `gemini-4-neon` | 1,048,576 | 65,536 | low, medium, high, xhigh |
+| Google | `gemini-4-carbon` | 1,048,576 | 65,536 | low, medium, high |
+| Google | `gemini-3.8-flash` | 1,114,112 | 65,536 | low, medium, high |
+| DeepSeek | `deepseek-flash`, `deepseek-v4-flash`, `deepseek-v4-pro` | 1,048,576 | 393,216 | none, low, high, max |
+| Moonshot | `kimi-k3.1-pro` | 1,048,576 | 131,072 | low, high, max |
+| Z.AI | `glm-5.4`, `glm-5.3-flash` | 1,000,000 | 131,072 | low, high, max |
+| Alibaba Cloud | `qwen4-max` | 800,000 | 131,072 | none, low, high, xhigh |
+| MiniMax | `MiniMax-M4` | 1,000,000 | 128,000 | low, medium, high, xhigh, max |
+| xAI | `grok-4.7` | 500,000 | 128,000 | low, medium, high, xhigh |
+
+`claude-sonnet-5` is known too, with a window of 1,000,000. All of them take images except `deepseek-v4-pro`. With `none` among the levels, thinking can be turned off. Some numbers differ from the provider's, on purpose:
+
+- Where a page says only "1M", the window is 1,000,000.
+- Kimi and MiniMax allow a longer reply, and Grok sets no limit. Kimi's could take the whole window and leave no room for the conversation. The numbers here are the ones these services use by default.
+- Gemini 4 can write more in a mode of its own ("long decode"), which Lattice does not use.
+- Google gives `gemini-3.8-flash` separate limits for input and output, 1,048,576 and 65,536. The window here is their sum.
+- Qwen's output limit is 262,144 with thinking and 131,072 without. The smaller one fits both.
+- Qwen in the Responses format cuts input beyond about 80% of its window of 1,000,000 without an error. With 800,000, Lattice compacts the conversation before that.
+
+OpenAI's models here take tools together with thinking in the Responses format only, so use that one and not Chat.
+
+### Long input can cost more
+
+Lattice compacts a conversation when a request fills 85% of the window, so a large window keeps more and makes each request more expensive. Six of these models charge a higher price for the whole request when its input is long:
+
+| Models | Above | Price of the request | Window that compacts before that |
+|---|---|---|---|
+| [`claude-haiku-5-5`](https://platform.claude.com/docs/en/about-claude/pricing#long-context-pricing) | 100,000 | 5 times, also for the cache | `117000` |
+| [`gpt-6.3-astra`](https://developers.openai.com/api/docs/models/gpt-6.3-astra), `gpt-6.2-sol`, `gpt-6.1-terra`, `gpt-6-luna` | 272,000 | 2 times for input, 1.5 times for output | `319000` |
+| [`grok-4.7`](https://docs.grok.com/developers/models/grok-4.7) | 200,000 | a higher rate | `235000` |
+
+To compact earlier, put the smaller number into your entry in `~/.lattice/models.json` and start Lattice again:
+
+```json
+"profile": {"contextWindow": 319000}
+```
+
+If the output limit does not fit into the smaller window, Lattice asks for half of the window instead. One request can still go over the price limit, because Lattice looks at the size of the last one.
+
 ## Compatibility limits
 
 - Optional OpenAI fields are not inherited indiscriminately. For example, Groq does not accept the encrypted-reasoning include or prompt cache key. OpenRouter and Ark retain their documented encrypted include and cache key; Qwen and GLM do not receive an unverified encrypted include. Kimi keeps supported web-search includes while omitting the encrypted-reasoning include.

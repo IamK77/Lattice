@@ -1,0 +1,19 @@
+{
+  "model": "gemini-3.8-flash",
+  "contextWindow": 1114112,
+  "maxOutputTokens": 65536,
+  "acceptsImages": true,
+  "effort": [
+    "low",
+    "medium",
+    "high"
+  ],
+  "source": {
+    "urls": [
+      "https://aistudio.google.com/docs/models/gemini-3.8-flash",
+      "https://aistudio.google.com/docs/tokens",
+      "https://aistudio.google.com/docs/thinking"
+    ],
+    "read": "2026-12-23"
+  }
+}

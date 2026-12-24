@@ -326,7 +326,7 @@ fn the_models_own_rungs_reach_the_adapter_that_will_send_them() {
     let config = assembly.instances["model"].config.clone().unwrap();
     assert_eq!(
         config["effort"],
-        json!(["high", "max"]),
+        json!(["none", "low", "high", "max"]),
         "the adapter must be told what this model actually offers"
     );
 

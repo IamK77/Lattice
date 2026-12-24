@@ -40,6 +40,54 @@ GLM Messages 故意**不作为普通标准账号预设**。其 `/api/anthropic` 
 
 获取模型列表仍须明确选择。OpenAI、Anthropic、DeepSeek、Gemini、Kimi、MiniMax、硅基流动、OpenRouter、xAI、Mistral、Groq、Together 已接入列表，也始终可以手填。MiniMax 使用其已记录的 [OpenAI 格式目录](https://platform.minimax.io/docs/api-reference/models/openai/list-models)。百炼、GLM、方舟尚未接入并验证适用的列表路线，仍然手填。Together 的顶层数组与常见的 `data` 数组分别处理。出现在列表中，不证明模型支持图片、工具或思考。
 
+## Lattice 认识的模型
+
+下面这些模型，Lattice 自带上限、能否看图和思考档位。设置向导会自动填好，手写的条目按 `model` 取用。你在条目里写的值始终优先。数字来自各厂商 2026-12-23 的官方文档，[`profiles/`](../../profiles) 里每份文件写明了出处。没有为此向真实服务发过请求。
+
+| 厂商 | 模型 | 窗口 | 单次输出 | 思考档位 |
+|---|---|---|---|---|
+| Anthropic | `claude-fable-5-2`、`claude-opus-5-6`、`claude-sonnet-5-6`、`claude-haiku-5-5`、`claude-opus-5-5`、`claude-sonnet-5-5` | 1,000,000 | 128,000 | low、medium、high、xhigh、max |
+| OpenAI | `gpt-6.3-astra`、`gpt-6.2-sol` | 1,050,000 | 128,000 | low、medium、high、xhigh、max |
+| OpenAI | `gpt-6.1-terra`、`gpt-6-luna` | 1,050,000 | 128,000 | none、low、medium、high、xhigh、max |
+| Google | `gemini-4-neon` | 1,048,576 | 65,536 | low、medium、high、xhigh |
+| Google | `gemini-4-carbon` | 1,048,576 | 65,536 | low、medium、high |
+| Google | `gemini-3.8-flash` | 1,114,112 | 65,536 | low、medium、high |
+| DeepSeek | `deepseek-flash`、`deepseek-v4-flash`、`deepseek-v4-pro` | 1,048,576 | 393,216 | none、low、high、max |
+| Moonshot | `kimi-k3.1-pro` | 1,048,576 | 131,072 | low、high、max |
+| 智谱 | `glm-5.4`、`glm-5.3-flash` | 1,000,000 | 131,072 | low、high、max |
+| 阿里云 | `qwen4-max` | 800,000 | 131,072 | none、low、high、xhigh |
+| MiniMax | `MiniMax-M4` | 1,000,000 | 128,000 | low、medium、high、xhigh、max |
+| xAI | `grok-4.7` | 500,000 | 128,000 | low、medium、high、xhigh |
+
+`claude-sonnet-5` 也认识，窗口是 1,000,000。除 `deepseek-v4-pro` 外都能看图。档位里有 `none` 的，可以关掉思考。有几个数字特意和厂商写的不同：
+
+- 官方只写“1M”的，窗口按 1,000,000 写。
+- Kimi 和 MiniMax 允许更长的回答，Grok 不设上限。其中 Kimi 的上限等于整个窗口，照抄就没有位置放对话了。这里写的是它们的默认值。
+- Gemini 4 有一种专门的模式（long decode）能写得更长，Lattice 不用它。
+- Google 给 `gemini-3.8-flash` 的输入和输出各定了上限，分别是 1,048,576 和 65,536。这里的窗口是两者之和。
+- 通义的输出上限，开着思考时是 262,144，关掉时是 131,072。写小的那个，两种情况都适用。
+- 通义走 Responses 格式时，输入超过窗口（1,000,000）的八成左右会被直接截掉，不报错。写成 800,000，Lattice 会在那之前先压缩对话。
+
+这里的 OpenAI 模型只有在 Responses 格式下才能一边思考一边用工具，请选它，不要选 Chat。
+
+### 输入很长时可能更贵
+
+一次请求占满窗口的 85% 时，Lattice 才压缩对话。所以窗口越大，记得越多，每次请求也越贵。其中六个模型在输入很长时，整次请求按更高的价格算：
+
+| 模型 | 输入超过 | 这次请求的价格 | 想在那之前压缩，窗口写成 |
+|---|---|---|---|
+| [`claude-haiku-5-5`](https://platform.claude.com/docs/en/about-claude/pricing#long-context-pricing) | 100,000 | 5 倍，缓存也算 | `117000` |
+| [`gpt-6.3-astra`](https://developers.openai.com/api/docs/models/gpt-6.3-astra)、`gpt-6.2-sol`、`gpt-6.1-terra`、`gpt-6-luna` | 272,000 | 输入 2 倍，输出 1.5 倍 | `319000` |
+| [`grok-4.7`](https://docs.grok.com/developers/models/grok-4.7) | 200,000 | 按更高的单价 | `235000` |
+
+想早点压缩，就在 `~/.lattice/models.json` 自己的条目里写上小一点的数字，再重新启动 Lattice：
+
+```json
+"profile": {"contextWindow": 319000}
+```
+
+输出上限在调小后的窗口里放不下时，Lattice 改为最多要窗口的一半。偶尔仍会有一次请求超过加价线，因为 Lattice 看的是上一次请求的大小。
+
 ## 兼容边界
 
 - 不把 OpenAI 的选填字段整包照搬。例如 Groq 不接受获取加密推理的 include 或提示缓存键。OpenRouter、方舟保留文档已确认的加密 include 和缓存键；百炼、GLM 不发送未经确认的加密 include。Kimi 保留已支持的网页搜索 include，只去掉加密推理这一项。

@@ -1,0 +1,21 @@
+{
+  "model": "MiniMax-M4",
+  "contextWindow": 1000000,
+  "maxOutputTokens": 128000,
+  "acceptsImages": true,
+  "effort": [
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+    "max"
+  ],
+  "source": {
+    "urls": [
+      "https://platform.minimax.io/docs/guides/text-models-matrix",
+      "https://platform.minimax.io/docs/guides/text-generation",
+      "https://platform.minimax.io/docs/api-reference/text-chat-anthropic"
+    ],
+    "read": "2026-12-23"
+  }
+}

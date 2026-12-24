@@ -1,0 +1,18 @@
+{
+  "model": "glm-5.3-flash",
+  "contextWindow": 1000000,
+  "maxOutputTokens": 131072,
+  "acceptsImages": true,
+  "effort": [
+    "low",
+    "high",
+    "max"
+  ],
+  "source": {
+    "urls": [
+      "https://docs.z.ai/guides/vlm/glm-5.3-flash",
+      "https://docs.z.ai/api-reference/llm/chat-completion"
+    ],
+    "read": "2026-12-23"
+  }
+}

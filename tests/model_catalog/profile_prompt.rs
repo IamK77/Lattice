@@ -20,7 +20,7 @@ fn effective_profile_preserves_authored_text_and_inherits_unrelated_defaults() {
         local.system_prompt_supplement().unwrap().as_deref(),
         Some(text)
     );
-    assert_eq!(local.profile().unwrap()["contextWindow"], 1_000_000);
+    assert_eq!(local.profile().unwrap()["contextWindow"], 1_048_576);
     assert_eq!(
         local.profile().unwrap()["usageFields"]["input"],
         "prompt_tokens"
