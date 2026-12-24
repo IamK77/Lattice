@@ -143,7 +143,7 @@ fn busy(place: &Place) -> (Session, u64) {
             call("tick", "Schedule",
                 json!({"delay_ms": LONG, "interval_ms": 50, "max_fires": 1000, "note": "tick"})),
             call("look", "Watch", json!({"path": watched})),
-            call("ask", "ask", json!({"expert": "explorer", "prompt": "look around"})),
+            call("ask", "AskExpert", json!({"expert": "explorer", "prompt": "look around"})),
         ]},
         text("all set"),
         text("later"),

@@ -319,8 +319,10 @@ pub(super) fn daemon() -> std::io::Result<()> {
     let key_env = cfg.key_env.clone();
     let note = json!({"host": "daemon", "model": cfg.model, "adapter": cfg.adapter});
     let daemon = Daemon::serve(&socket, move || {
-        let (registry, factories, assembly) =
-            preset::standard(&cfg).expect("validated at daemon startup");
+        let mut parts = preset::standard(&cfg).expect("validated at daemon startup");
+        // Nothing here runs an expert, so the model must not be told to send one.
+        preset::without_experts(&mut parts);
+        let (registry, factories, assembly) = parts;
         let template = StreamTemplate {
             registry,
             factories,

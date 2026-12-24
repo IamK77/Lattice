@@ -478,7 +478,7 @@ pub const INTERRUPTED_FRAGMENT: &str =
     "A tool result may come back as \"[interrupted: …]\". That call ended with no \
      result and whether it took effect is UNKNOWN — it may have half happened, on \
      disk or over the network. Find out what the state actually is before doing it \
-     again.";
+     again. Only where it says that nothing was done is that certain.";
 
 /// What an interruption says to the model in place of a result. Never "it
 /// failed": a component can die with its work half done, and a model told
@@ -493,6 +493,13 @@ pub fn interrupted_text(event: &Value) -> String {
     if by == "rejected" {
         return "[interrupted: rejected] this call ran and answered, but its answer was \
                 not valid and could not be recorded; what it actually did is unknown"
+            .to_string();
+    }
+    // And one where it knows that nothing happened: the request reached nobody.
+    // Its component may have died, or the tool had another name before.
+    if by == "no_provider" {
+        return "[interrupted: no_provider] no running component provides this tool, so \
+                nothing was done; do not call it again"
             .to_string();
     }
     format!(
@@ -920,6 +927,18 @@ mod tests {
         assert_eq!(place(Effort::Minimal, &odd), Some("high"));
         assert_eq!(place(Effort::Max, &["turbo".to_string()]), None);
         assert_eq!(place(Effort::Max, &[]), None);
+    }
+
+    /// Unknown is the word for everything but a request that reached nobody.
+    #[test]
+    fn only_a_call_that_reached_nobody_is_said_to_have_done_nothing() {
+        let said = |by: &str| interrupted_text(&json!({"by": by}));
+        for by in ["user", "deadline", "crash", "host", "restart", "rejected"] {
+            assert!(said(by).contains("unknown"), "{by}");
+        }
+        let nobody = said("no_provider");
+        assert!(nobody.contains("nothing was done"), "{nobody}");
+        assert!(!nobody.contains("unknown"), "{nobody}");
     }
 
     /// A ladder word becomes a rung every dialect can translate; anything

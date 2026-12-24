@@ -183,6 +183,20 @@ fn private_daemon_keeps_host_metadata_name_filter_redaction_and_graceful_stop() 
         "invalid stream names must remain memory-only"
     );
     assert!(!settings.join("escaped.ledger").exists());
+    // Nothing here runs an expert, so the model is offered none.
+    let documents = settings.join("streams/valid-Name_7.ledger/documents");
+    let mut offered = String::new();
+    for entry in std::fs::read_dir(documents).unwrap() {
+        let path = entry.unwrap().path();
+        let name = path.to_string_lossy();
+        if name.ends_with("-tools.json") || name.ends_with("-system.txt") {
+            offered.push_str(&std::fs::read_to_string(path).unwrap());
+        }
+    }
+    assert!(offered.contains("\"Run\""));
+    for gone in ["AskExpert", "CancelExpert"] {
+        assert!(!offered.contains(gone), "{gone}");
+    }
 
     // Complete round trips precede shutdown; keep the client attached while all
     // streams stop. Pipe EOF is the completion signal, not a fixed delay.
