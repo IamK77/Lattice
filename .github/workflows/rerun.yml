@@ -1,0 +1,38 @@
+name: Rerun jobs without a runner
+
+# GitHub cancels a job that waits about 15 minutes for a hosted runner, and the
+# whole run then counts as failed. This asks for those jobs again. It uses the
+# code of the default branch and never checks out or runs anything from the run
+# that ended. GitHub starts it again after every attempt it asked for.
+on:
+  workflow_run:
+    workflows: [CI, Release]
+    types: [completed]
+
+permissions: {}
+
+concurrency:
+  group: rerun-${{ github.event.workflow_run.id }}
+  cancel-in-progress: false
+
+jobs:
+  rerun:
+    if: github.repository == 'IamK77/Lattice' && github.event.workflow_run.conclusion == 'failure'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      checks: read
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Rerun the run if its unsuccessful jobs never got a runner
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 scripts/rerun_unassigned.py
