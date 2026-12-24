@@ -37,76 +37,6 @@ pub(super) struct Groups {
 const GROUP_BUDGET: usize = 16 * 1024 * 1024;
 const GROUP_LIMIT: usize = 64;
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::terminal_host::transcript::Row;
-    use lattice::view::TranscriptBlock;
-
-    fn rows(bytes: usize) -> GroupRows {
-        vec![Located {
-            row: Row {
-                line: ratatui::text::Line::from("x".repeat(bytes)),
-                owner: None,
-                links: vec![],
-            },
-            position: TranscriptPosition {
-                block: TranscriptBlock::Entries(0),
-                line: 0,
-                byte: 0,
-            },
-            spinner_span: None,
-            source_ranges: Vec::new(),
-        }]
-        .into()
-    }
-    #[test]
-    fn group_cache_counts_table_source_ranges() {
-        let mut cache = Groups::default();
-        let mut group = rows(0);
-        std::sync::Arc::make_mut(&mut group)[0].source_ranges =
-            vec![0..1; GROUP_BUDGET / std::mem::size_of::<std::ops::Range<usize>>()];
-        cache.insert(0, 1, group);
-        assert!(
-            cache.get(0).is_none(),
-            "source intervals alone exceed the group budget"
-        );
-    }
-
-    #[test]
-    fn group_cache_bounds_bytes_and_empty_group_count() {
-        let mut cache = Groups::default();
-        let big = rows(GROUP_BUDGET / 2);
-        cache.insert(0, 1, big.clone());
-        cache.insert(1, 2, big);
-        assert!(
-            cache.get(0).is_none(),
-            "old rows must be evicted to make room"
-        );
-        assert!(cache.get(1).is_some());
-        assert!(cache.bytes <= GROUP_BUDGET);
-        cache.insert(2, 3, rows(GROUP_BUDGET));
-        assert!(
-            cache.get(2).is_none(),
-            "oversized groups must not be retained"
-        );
-        cache.clear();
-        for n in 0..GROUP_LIMIT * 2 {
-            cache.insert(n, n + 1, Default::default());
-        }
-        assert_eq!(
-            cache.rows.len(),
-            GROUP_LIMIT,
-            "zero-byte groups still need a count bound"
-        );
-        cache.prepare(100, true, 1);
-        assert!(
-            cache.rows.is_empty(),
-            "a layout change invalidates all groups"
-        );
-    }
-}
-
 impl Groups {
     fn prepare(&mut self, width: usize, busy: bool, folds: u64) {
         if self.layout != Some((width, busy, folds)) {
@@ -246,5 +176,75 @@ impl Cache {
             }
         }
         Ok(page)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::terminal_host::transcript::Row;
+    use lattice::view::TranscriptBlock;
+
+    fn rows(bytes: usize) -> GroupRows {
+        vec![Located {
+            row: Row {
+                line: ratatui::text::Line::from("x".repeat(bytes)),
+                owner: None,
+                links: vec![],
+            },
+            position: TranscriptPosition {
+                block: TranscriptBlock::Entries(0),
+                line: 0,
+                byte: 0,
+            },
+            spinner_span: None,
+            source_ranges: Vec::new(),
+        }]
+        .into()
+    }
+    #[test]
+    fn group_cache_counts_table_source_ranges() {
+        let mut cache = Groups::default();
+        let mut group = rows(0);
+        std::sync::Arc::make_mut(&mut group)[0].source_ranges =
+            vec![0..1; GROUP_BUDGET / std::mem::size_of::<std::ops::Range<usize>>()];
+        cache.insert(0, 1, group);
+        assert!(
+            cache.get(0).is_none(),
+            "source intervals alone exceed the group budget"
+        );
+    }
+
+    #[test]
+    fn group_cache_bounds_bytes_and_empty_group_count() {
+        let mut cache = Groups::default();
+        let big = rows(GROUP_BUDGET / 2);
+        cache.insert(0, 1, big.clone());
+        cache.insert(1, 2, big);
+        assert!(
+            cache.get(0).is_none(),
+            "old rows must be evicted to make room"
+        );
+        assert!(cache.get(1).is_some());
+        assert!(cache.bytes <= GROUP_BUDGET);
+        cache.insert(2, 3, rows(GROUP_BUDGET));
+        assert!(
+            cache.get(2).is_none(),
+            "oversized groups must not be retained"
+        );
+        cache.clear();
+        for n in 0..GROUP_LIMIT * 2 {
+            cache.insert(n, n + 1, Default::default());
+        }
+        assert_eq!(
+            cache.rows.len(),
+            GROUP_LIMIT,
+            "zero-byte groups still need a count bound"
+        );
+        cache.prepare(100, true, 1);
+        assert!(
+            cache.rows.is_empty(),
+            "a layout change invalidates all groups"
+        );
     }
 }

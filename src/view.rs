@@ -134,7 +134,7 @@ impl Usage {
     /// How much of the prompt came from cache. `None` when nothing was sent —
     /// a rate over zero is not zero percent, it is no reading at all.
     pub fn hit_rate(&self) -> Option<f64> {
-        (self.prompt > 0).then(|| self.cached as f64 / self.prompt as f64)
+        (self.prompt > 0).then_some(self.cached as f64 / self.prompt as f64)
     }
     pub fn add(&mut self, other: &Usage) {
         self.prompt += other.prompt;
