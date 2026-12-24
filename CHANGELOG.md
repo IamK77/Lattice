@@ -7,6 +7,14 @@ release. Published artifacts and their publication dates are recorded in
 
 ## [Unreleased]
 
+### Added
+
+- `lattice --resume` opens a conversation that branches from another one (`EventLog::fork` in `lattice-core`), and `lattice -c` finds it like any other. What the first conversation has running or allowed stays there: a branch starts without its permissions for the conversation, timers, watches, background commands and experts, and the model is told so with your next message.
+
+### Changed in the Rust API
+
+- `core.input.wake` can carry `quiet: true`. It tells the model something with the next request and starts no turn. `AgentLoop` and `view::activity` follow it; a loop of your own has to do the same if you use the built-in timer, watch, shell or subagent component in a branch.
+
 ### Fixed
 
 - Saving a model or a preference is no longer refused with `is being edited` when nobody edits it. This happened when Lattice started a program at the same moment.

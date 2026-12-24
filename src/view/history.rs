@@ -288,7 +288,7 @@ impl History {
     /// ingest meaning (handled), including swallowed duplicate command wakes.
     fn observe(&mut self, event: &EventEnvelope) -> io::Result<bool> {
         self.healthy()?;
-        if event.seq != self.through + 1 || event.stream != self.reader.stream() {
+        if event.seq != self.through + 1 || !self.reader.holds(&event.stream, event.seq)? {
             return Err(invalid(
                 "card projection event is outside its next prefix boundary",
             ));

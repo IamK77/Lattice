@@ -16,6 +16,47 @@ pub(super) fn lines(path: &Path) -> io::Result<Lines> {
     })
 }
 
+/// The ledger, then those that it shares events with, nearest first, each with
+/// the number of the last event that counts.
+fn parts(path: &Path) -> io::Result<Vec<(PathBuf, u64)>> {
+    let mut parts = vec![(path.to_path_buf(), u64::MAX)];
+    while let Some(point) = crate::EventLog::branch_point(&parts[parts.len() - 1].0)? {
+        // The catalogs are only read here, not checked against each other.
+        if point.through >= parts[parts.len() - 1].1 {
+            return Err(io::Error::other("a ledger branches from itself"));
+        }
+        parts.push((point.path, point.through));
+    }
+    Ok(parts)
+}
+
+/// Which ledgers hold the events that this one shares, oldest first: the numbers
+/// of the first and the last that count, and the place.
+pub(super) fn shared(path: &Path) -> io::Result<Vec<(u64, u64, PathBuf)>> {
+    let mut from = 1;
+    let shared = parts(path)?.into_iter().skip(1).rev();
+    Ok(shared
+        .map(|(path, through)| {
+            let first = std::mem::replace(&mut from, through + 1);
+            (first, through, path)
+        })
+        .collect())
+}
+
+/// The lines of a branch after those it shares with other ledgers. For any other
+/// ledger the same as [`lines`].
+pub(super) fn with_shared(path: &Path) -> io::Result<impl Iterator<Item = io::Result<String>>> {
+    let parts = parts(path)?;
+    let mut before = 0;
+    let mut all = Vec::new();
+    for (path, through) in parts.into_iter().rev() {
+        let own = usize::try_from(through - before).unwrap_or(usize::MAX);
+        all.push(lines(&path)?.take(own));
+        before = through;
+    }
+    Ok(all.into_iter().flatten())
+}
+
 impl Iterator for Lines {
     type Item = io::Result<String>;
 
@@ -98,10 +139,13 @@ pub(super) fn visit_appended(
     Ok(committed)
 }
 
+/// A branch that has not been opened yet belongs where the other ledger does.
 pub(super) fn cwd(path: &Path) -> io::Result<Option<String>> {
-    for path in crate::EventLog::source_paths(path)?.into_iter().rev() {
-        if let Some(cwd) = super::recorded_cwd(&mut File::open(path)?)? {
-            return Ok(Some(cwd));
+    for (path, _) in parts(path)? {
+        for path in crate::EventLog::source_paths(&path)?.into_iter().rev() {
+            if let Some(cwd) = super::recorded_cwd(&mut File::open(path)?)? {
+                return Ok(Some(cwd));
+            }
         }
     }
     Ok(None)

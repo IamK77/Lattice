@@ -110,10 +110,10 @@ pub(crate) fn run_tui(resume: Resume, mut startup: StartupTrace) -> std::io::Res
         0
     };
     startup.history_snapshot(history_end);
-    let (result, children, mut closing) = tui_loop(
+    let (result, mut children, mut closing) = tui_loop(
         &mut screen.term,
         &mut screen.input,
-        &session,
+        session,
         Some(startup),
         initialization::Main {
             title,
@@ -132,6 +132,8 @@ pub(crate) fn run_tui(resume: Resume, mut startup: StartupTrace) -> std::io::Res
         &mut diagnostics,
     );
 
+    // Not the one from the start, if the person went on with another one.
+    let (session, ledger_at) = children.take_main().expect("the tabs own it");
     // It is taken up again when everything has been closed.
     let (result, crash) = match result {
         Ok(result) => (result, None),

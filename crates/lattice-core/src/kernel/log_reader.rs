@@ -347,7 +347,8 @@ impl LogReader {
 
     /// Whether an event of `stream` with this number is part of this history:
     /// its own, or one that a branch shares with an ancestor.
-    pub(crate) fn holds(&self, stream: &str, seq: u64) -> io::Result<bool> {
+    #[doc(hidden)]
+    pub fn holds(&self, stream: &str, seq: u64) -> io::Result<bool> {
         let history = self.history.read();
         let history = history.map_err(|_| io::Error::other("log history lock poisoned"))?;
         if seq == 0 || seq > history.len() as u64 {
@@ -367,6 +368,16 @@ impl LogReader {
             .rev()
             .find(|(_, _, through)| seq <= *through);
         Ok(owner.is_some_and(|(_, owner, _)| owner == stream))
+    }
+
+    /// How many events a branch shares with the ledger it was taken from. They
+    /// come first, and 0 means that this is no branch.
+    #[doc(hidden)]
+    pub fn shared(&self) -> io::Result<u64> {
+        let history = self.history.read();
+        let history = history.map_err(|_| io::Error::other("log history lock poisoned"))?;
+        let ancestors = history.ancestors()?;
+        Ok(ancestors.first().map_or(0, |(_, _, through)| *through))
     }
 
     /// Where the documents of this history are. None if it is only in memory.

@@ -467,3 +467,23 @@ fn event_sizes_count_native_or_normalized_content_once_and_ignore_accounting() {
         );
     }
 }
+
+#[test]
+fn an_event_of_another_stream_is_refused_and_a_shared_one_is_not() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut log = log(&dir.path().join("first.ledger"));
+    let shared = append(&mut log, ce::USER_MESSAGE, &[], json!({"text": "one"}));
+    let place = dir.path().join("second.ledger");
+    EventLog::fork(&dir.path().join("first.ledger"), 1, &place, "second").unwrap();
+    let branch = LogReader::segmented_snapshot(&place).unwrap();
+    let empty = || EventFacts::recover(branch.clone(), 0).unwrap();
+    empty().fold(&shared).unwrap();
+    // The branch's own name is wrong here as well: the other stream has it.
+    for stream in ["second", "third"] {
+        let foreign = EventEnvelope {
+            stream: stream.into(),
+            ..shared.clone()
+        };
+        assert!(empty().fold(&foreign).is_err(), "{stream}");
+    }
+}
