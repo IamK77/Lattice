@@ -280,7 +280,7 @@ fn ledger(path: &Path) -> Vec<EventEnvelope> {
 }
 
 fn send(id: &str, commands: &[&str], background: bool) -> Value {
-    json!({"id":id,"tool":"ask","arguments":{
+    json!({"id":id,"tool":"AskExpert","arguments":{
         "expert":"worker","prompt":commands.join("\n"),"background":background}})
 }
 
@@ -416,8 +416,7 @@ fn what_is_allowed_for_the_conversation_covers_every_expert_until_it_is_revoked(
         json!([
             calls(&first),
             says("sent"),
-            says("one is back"),
-            says("the other is back"),
+            says("both are back"),
             calls(&[own]),
             says("mine"),
             calls(&[one()]),
@@ -433,10 +432,10 @@ fn what_is_allowed_for_the_conversation_covers_every_expert_until_it_is_revoked(
     chat.report(1);
     chat.report(2);
     assert_eq!(chat.marks(), "x x ");
-    chat.wait("quiet", 3, |e| e.event_type == ce::TURN_COMPLETED);
+    chat.wait("quiet", 2, |e| e.event_type == ce::TURN_COMPLETED);
 
     chat.session().send_text("run it yourself");
-    chat.wait("end", 4, |e| e.event_type == ce::TURN_COMPLETED);
+    chat.wait("end", 3, |e| e.event_type == ce::TURN_COMPLETED);
     assert_eq!(chat.marks(), "x x x ");
     assert_eq!(chat.count(op::AUTH_REQUESTED), 2, "it counts for both");
 
@@ -771,30 +770,32 @@ fn esc_tells_the_experts_apart() {
     assert_eq!(chat.count(op::DECISION), 2);
 }
 
+/// The two are independent, but an interruption is for all that is waited for.
 #[test]
-fn an_expert_that_was_stopped_before_it_began_does_not_begin() {
+fn esc_stops_a_command_and_the_expert_that_runs_beside_it() {
     isolated!();
     let dir = tempfile::tempdir().unwrap();
     let own = json!({"id":"own","tool":"Run","arguments":{"command":format!("{}; {WAIT_FOR_STOP}", mark("own"))}});
     let chat = chat(
         dir.path(),
         json!([
-            calls(&[own, send("t", &[&mark("one")], false)]),
-            says("it was stopped")
+            calls(&[own, send("t", &[WAIT_FOR_GO, &mark("one")], false)]),
+            says("both were stopped")
         ]),
     );
     chat.permission(true);
     chat.session().send_text("go");
     chat.until_marks("own ");
-    chat.until("request", |e| {
-        e.event_type == lattice::components::subagent::STREAM_REQUESTED
-    });
+    chat.until("command of the expert", |e| e.event_type == ASKED);
     chat.session().interrupt();
     chat.until("end of the turn", |e| e.event_type == ce::TURN_COMPLETED);
-    let ends = ends_of(&chat, "t");
-    assert_eq!(ends.len(), 1);
-    assert_eq!(ends[0].payload["status"], "cancelled");
-    assert!(chat.expert(1).is_empty(), "it was never opened");
+    for call in ["own", "t"] {
+        let ends = ends_of(&chat, call);
+        assert_eq!(ends.len(), 1, "{call}");
+        assert_eq!(ends[0].payload["status"], "cancelled", "{call}");
+    }
+    until_stopped(&chat, 1);
+    std::fs::write(dir.path().join("go"), "").unwrap();
     assert_eq!(chat.marks(), "own ");
 }
 

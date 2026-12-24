@@ -129,6 +129,22 @@ pub fn after_setup(sections: &[Section]) -> String {
     join(sections.iter().filter(|s| s.at >= SETUP))
 }
 
+/// What an expert is told of the sections before the setup: how to work, but
+/// not who Eva is, nor what is about working with a person who is there. A
+/// section that a person added is kept, whatever it says.
+pub fn for_an_expert(sections: &[Section]) -> String {
+    let others = [
+        "100-identity.md",
+        "400-collaboration.md",
+        "450-reporting.md",
+    ];
+    join(
+        sections
+            .iter()
+            .filter(|s| s.at < SETUP && !others.contains(&s.name.as_str())),
+    )
+}
+
 fn join<'a>(sections: impl Iterator<Item = &'a Section>) -> String {
     sections
         .map(|s| s.text.as_str())

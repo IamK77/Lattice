@@ -245,6 +245,12 @@ pub fn load() -> Vec<Entry> {
     load_reported().0
 }
 
+/// The entries of the catalog that can be used now: those with a key.
+pub fn usable() -> Vec<Entry> {
+    let usable = |entry: &Entry| entry.adapter == "scripted" || entry.key_present();
+    load().into_iter().filter(usable).collect()
+}
+
 /// Where the catalog is, or why there is nowhere to put one.
 fn catalog_path() -> Result<PathBuf, String> {
     path().ok_or_else(|| "there is no home directory to keep a catalog in".to_string())
@@ -328,6 +334,20 @@ static KNOWN_KEY_ENVS: Mutex<BTreeMap<String, bool>> = Mutex::new(BTreeMap::new(
 pub fn note_key_env(name: &str) {
     if !name.is_empty() {
         known_key_envs().insert(name.to_string(), true);
+    }
+}
+
+/// Keep a key out of the environment of the components of one stream, and its
+/// value out of the chat there.
+pub(crate) fn withhold_from(options: &mut crate::KernelOptions, name: &str) {
+    note_key_env(name);
+    if !options.child_env_deny.iter().any(|known| known == name) {
+        options.child_env_deny.push(name.to_string());
+    }
+    if let Ok(value) = std::env::var(name) {
+        if !value.is_empty() && !options.redact.contains(&value) {
+            options.redact.push(value);
+        }
     }
 }
 

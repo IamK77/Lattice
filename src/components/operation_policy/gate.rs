@@ -3,13 +3,15 @@ use std::collections::{HashMap, HashSet};
 use serde_json::{json, Value};
 
 use crate::components::branch::Branch;
+use crate::components::shell_tools::MOVE_CHANNEL;
 use crate::components::{
     browser_tools, expert_definitions, interface_permissions, interruption, skill_library,
     subagent, trust_policy,
 };
 use crate::contracts::event::EventTypeDecl;
 use crate::{
-    core_events as ce, Component, ComponentManifest, Ctx, EventDraft, EventEnvelope, PortDecl,
+    core_events as ce, Component, ComponentManifest, Ctx, EventDraft, EventEnvelope, LogReader,
+    PortDecl,
 };
 
 use super::{
@@ -56,6 +58,46 @@ pub fn manifest() -> ComponentManifest {
 struct Pending {
     request: EventEnvelope,
     proposals: Vec<GrantMatcher>,
+}
+
+/// How this call ended, if it has.
+fn ending(log: &LogReader, sent: &EventEnvelope) -> std::io::Result<Option<EventEnvelope>> {
+    let mut found = None;
+    log.scan_back_headers(|header, _| {
+        if header.seq <= sent.seq || found.is_some() {
+            return Ok(Some(()));
+        }
+        if ce::is_outcome(&header.event_type) && header.causes.contains(&sent.id) {
+            found = Some(header.id.clone());
+        }
+        Ok(None)
+    })?;
+    found.map_or(Ok(None), |id| log.get(&id))
+}
+
+/// Whether the person asked for this call to go on in the background, and had
+/// not interrupted before that.
+fn moved(log: &LogReader, sent: &EventEnvelope) -> std::io::Result<bool> {
+    let mut said = Vec::new();
+    log.scan_back_headers(|header, _| {
+        if header.seq <= sent.seq {
+            return Ok(Some(()));
+        }
+        if [ce::EXTERNAL_INPUT, ce::INTERRUPTED].contains(&header.event_type.as_str()) {
+            said.push(header.id.clone());
+        }
+        Ok(None)
+    })?;
+    for id in said.iter().rev() {
+        let Some(event) = log.get(id)? else { continue };
+        if interruption::is_stop(&event) {
+            return Ok(false);
+        }
+        if event.payload["channel"] == MOVE_CHANNEL && event.payload["started"] == sent.id {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Whether this is the command of an expert. It is called in the expert's own
@@ -545,10 +587,16 @@ impl OperationPolicy {
                 return Ok(false);
             }
             // Otherwise the call that waits for the expert is what was stopped.
+            // It has ended, too, when the person moved it to the background.
             let sent = request.causes.first().ok_or("no call sent this expert")?;
             let sent = ctx.log().get(sent).map_err(|e| e.to_string())?;
             let sent = sent.ok_or("the call that sent this expert is not recorded")?;
-            return self.stopped(&sent, ctx);
+            return Ok(match ending(ctx.log(), &sent).map_err(|e| e.to_string())? {
+                Some(ending) => ending.payload["result"]["background"] != true,
+                // The receipt of a move may still be on its way.
+                None if moved(ctx.log(), &sent).map_err(|e| e.to_string())? => false,
+                None => interruption::covers(ctx.log(), &sent).map_err(|e| e.to_string())?,
+            });
         }
         if ctx
             .log()

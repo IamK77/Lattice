@@ -154,8 +154,8 @@ fn template(script: Value, depth: u64) -> StreamTemplate {
 fn parent_script() -> Value {
     json!([
         {"status": "ok", "toolCalls": [
-            {"id": "t1", "tool": "ask",
-             "arguments": {"expert": "explorer", "prompt": "count the files"}}]},
+            {"id": "t1", "tool":"AskExpert",
+             "arguments": {"expert": "explorer", "prompt": "count the files", "background": true}}]},
         {"status": "ok", "text": "the expert said 42"},
     ])
 }
@@ -370,8 +370,8 @@ fn a_subagent_cannot_start_another_subagent() {
         parent_script(),
         json!([
             {"status": "ok", "toolCalls": [
-                {"id": "n1", "tool": "ask",
-                 "arguments": {"expert": "explorer", "prompt": "go deeper"}}]},
+                {"id": "n1", "tool":"AskExpert",
+                 "arguments": {"expert": "explorer", "prompt": "go deeper", "background": true}}]},
             {"status": "ok", "text": "fine, I did it myself"},
         ]),
     );
@@ -495,20 +495,26 @@ fn reopened(path: std::path::PathBuf) -> StreamHost {
 fn foreground_script() -> Value {
     json!([
         {"status": "ok", "toolCalls": [
-            {"id": "t1", "tool": "ask", "arguments": {
+            {"id": "t1", "tool":"AskExpert", "arguments": {
                 "expert": "explorer", "prompt": "count the files", "background": false}}]},
         {"status": "ok", "text": "so there are 42"},
     ])
 }
 
+/// Without a name, or with a wrong one, nothing is handed over, and the answer
+/// says who there is.
 #[test]
-fn asking_with_no_expert_named_is_answered_here_and_hands_nothing_over() {
+fn a_call_that_names_nobody_gets_the_list_and_hands_nothing_over() {
     let dir = fresh_dir();
+    let ask = |id: &str, arguments: Value| {
+        json!({"status": "ok", "toolCalls": [
+            {"id": id, "tool": subagent::ASK, "arguments": arguments}]})
+    };
     let mut host = host(
         &dir,
         json!([
-            {"status": "ok", "toolCalls": [
-                {"id": "t1", "tool": "ask", "arguments": {"prompt": "who can search"}}]},
+            ask("t1", json!({"prompt": "who can search"})),
+            ask("t2", json!({"prompt": "search", "expert": "searcher"})),
             {"status": "ok", "text": "I will ask the explorer"},
         ]),
         json!([{"status": "ok", "text": "unused"}]),
@@ -517,29 +523,27 @@ fn asking_with_no_expert_named_is_answered_here_and_hands_nothing_over() {
     host.open("chat", "chat").unwrap();
     say(&host, "chat", "find something");
     settle(&mut host, &mut subagents, |h| {
-        reached(h, ce::TOOL_EXEC_COMPLETED)
+        reached(h, ce::TURN_COMPLETED)
     });
 
     let parent = events(&host, "chat");
-    let listed = parent
-        .iter()
-        .find(|e| e.event_type == ce::TOOL_EXEC_COMPLETED)
-        .expect("the question was answered");
-    assert_eq!(listed.payload["status"], "ok");
-    assert_eq!(listed.payload["result"]["experts"][0]["name"], "explorer");
-
-    // Asking who is there hands no work over, so nothing was opened and
-    // nothing will wake anyone later.
-    assert!(
-        !parent
+    for (call, problem) in [
+        ("t1", "`expert` has to name the expert to send."),
+        ("t2", "There is no expert named searcher."),
+    ] {
+        let mut answers = parent
             .iter()
-            .any(|e| e.event_type == subagent::STREAM_REQUESTED),
-        "no stream was asked for"
-    );
-    assert!(
-        !parent.iter().any(|e| e.event_type == ce::WAKE),
-        "and nothing wakes later"
-    );
+            .filter(|e| e.event_type == ce::TOOL_EXEC_COMPLETED && e.payload["call"] == call);
+        let error = &answers.next().expect("it was answered").payload["error"];
+        assert!(answers.next().is_none());
+        assert_eq!(error["code"], "ask.unknown_expert");
+        assert_eq!(
+            error["message"],
+            format!("{problem} These can be sent:\n- explorer: reads things")
+        );
+    }
+    let sent = [subagent::STREAM_REQUESTED, ce::WAKE];
+    assert!(!parent.iter().any(|e| sent.contains(&e.event_type.as_str())));
 }
 
 #[test]
@@ -655,16 +659,16 @@ fn each_expert_is_an_assembly_that_starts_and_omits_what_it_may_not_do() {
             lattice::preset::expert_assembly(&cfg, expert).expect("the expert assembles");
 
         // An expert cannot hand work on, and the way it cannot is that the
-        // component offering `ask` is not in its stream at all.
+        // component offering the tool is not in its stream at all.
         assert!(
             !assembly.instances.contains_key("subagent"),
             "{}: an expert has no way to ask for another expert",
             expert.name
         );
         // What it was told it is for reaches the thing that assembles prompts.
-        assert_eq!(
-            assembly.instances["ctx"].config.as_ref().unwrap()["system"],
-            json!(expert.prompt),
+        let told = &assembly.instances["ctx"].config.as_ref().unwrap()["system"];
+        assert!(
+            told.as_str().unwrap().starts_with(expert.prompt),
             "{}: the expert is told what it is",
             expert.name
         );

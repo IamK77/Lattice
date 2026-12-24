@@ -61,7 +61,7 @@ impl ProbeRun {
         });
         let mut parent = template(
             json!([
-                {"status":"ok","toolCalls":[{"id":"delegate","tool":"ask","arguments":args}]},
+                {"status":"ok","toolCalls":[{"id":"delegate","tool":"AskExpert","arguments":args}]},
                 {"status":"ok","text":"parent continued"},
                 {"status":"ok","text":"parent received result"}
             ]),
@@ -81,7 +81,7 @@ impl ProbeRun {
             .unwrap()
             .tools
             .iter_mut()
-            .find(|tool| tool["name"] == "ask")
+            .find(|tool| tool["name"] == subagent::ASK)
             .unwrap();
         // The real ask tool has no admission marker. This is deliberately a
         // test-only producer declaration, not a silent change to its contract.

@@ -38,7 +38,7 @@ impl Component for WaitingModel {
         runtime.block_on(ctx.cancellation().cancelled());
         // A late result must be retained, but it must not start another tool.
         ctx.emit("result", EventDraft::new(ce::MODEL_CALL_COMPLETED, &[&event.id], json!({
-            "status": "ok", "toolCalls": [{"id": "late", "tool": "ask", "arguments": {"prompt": "must not run"}}]
+            "status": "ok", "toolCalls": [{"id": "late", "tool":"AskExpert", "arguments": {"prompt": "must not run"}}]
         })));
     }
 }
@@ -166,7 +166,7 @@ fn own_expert_round_trip(aliases: bool) {
         }
     };
     let script = json!([
-        {"status":"ok", "toolCalls":[{"id":"ask", "tool":"ask", "arguments":{"expert":"worker", "prompt":"wait"}}]},
+        {"status":"ok", "toolCalls":[{"id":"ask", "tool":"AskExpert", "arguments":{"expert":"worker", "prompt":"wait", "background":true}}]},
         {"status":"ok", "text":"delegated"},
         {"status":"ok", "toolCalls":[cancel("cancel"), cancel("again"), cancel_call("unknown", 99)]},
         {"status":"ok", "text":"acknowledged"}
@@ -359,7 +359,7 @@ fn own_expert_round_trip(aliases: bool) {
 fn foreground_cancel_has_one_cancelled_answer_and_no_background_wake() {
     let mut parent = template(json!([
         {"status":"ok", "toolCalls":[
-            {"id":"ask", "tool":"ask", "arguments":{"expert":"worker", "prompt":"wait", "background":false}},
+            {"id":"ask", "tool":"AskExpert", "arguments":{"expert":"worker", "prompt":"wait", "background":false}},
             cancel_call("cancel", 1)
         ]},
         {"status":"ok", "text":"done"}

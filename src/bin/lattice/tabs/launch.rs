@@ -219,19 +219,23 @@ impl Start {
             }
         };
         let session = if host_services {
-            Session::spawn_with_subagents(
+            let recipe_cfg = expert_cfg.clone();
+            Session::spawn_with_experts(
                 "ui",
                 Some(lattice::workshop::Workshop::standard()),
-                Some((
-                    String::new(),
-                    Box::new(move || {
+                Some(lattice::session::Experts {
+                    streams: Box::new(move || {
                         preset::expert_host(&expert_cfg).with_ledger_path(move |stream| {
                             let directory = experts.as_ref()?;
                             std::fs::create_dir_all(directory).ok()?;
                             Some(lattice::ledgers::named_path(directory, stream))
                         })
                     }),
-                )),
+                    host: Box::new(move || {
+                        let recipe = preset::expert_recipe(&recipe_cfg);
+                        lattice::subagent_host::SubagentHost::new().with_recipe(Some(recipe))
+                    }),
+                }),
                 build,
             )
         } else {

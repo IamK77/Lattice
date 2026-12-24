@@ -12,6 +12,7 @@ fn aliases_resolve_exactly_before_execution_and_legacy_numbers_are_untouched() {
         ("Schedule", "Unschedule", "timer", Kind::Timer),
         ("Watch", "Unwatch", "watch", Kind::Watch),
         ("ask", "CancelExpert", "job", Kind::Expert),
+        ("AskExpert", "CancelExpert", "job", Kind::Expert),
     ] {
         let mut log = EventLog::in_memory(ce::core_event_decls(), "owner");
         let start = append(

@@ -127,6 +127,14 @@ pub struct StartupNote {
     pub ui_counts: Value,
 }
 
+/// What a session needs to run experts. Both are built on its own thread.
+pub struct Experts {
+    /// Holds only the streams that experts run in
+    pub streams: Box<dyn FnOnce() -> crate::kernel::stream_host::StreamHost + Send>,
+    /// Starts them, with its limits and a recipe for the model
+    pub host: Box<dyn FnOnce() -> crate::subagent_host::SubagentHost + Send>,
+}
+
 /// A completed model swap: what to tell the person, and the event that tells
 /// the context gate what it is now budgeting for.
 struct Swapped {
@@ -168,6 +176,38 @@ fn running_model(kernel: &Kernel) -> Result<(crate::models::Entry, Option<Value>
         },
         config.get("thinking").cloned(),
     ))
+}
+
+/// The model that a conversation runs with now, and the effort it began with
+/// (see [`present_effort`]). Nothing for a model that is not one of a catalog.
+pub(crate) fn present_model(kernel: &Kernel) -> Option<crate::subagent_host::Running> {
+    let (entry, started_with) = running_model(kernel).ok()?;
+    // An assembly of the person's own may have a model of another make there,
+    // or say less about it. That cannot be handed on.
+    let instance = kernel.assembly().instances.get(crate::preset::MAIN_MODEL)?;
+    let known = crate::preset::brain_name(&entry.adapter) == instance.component;
+    let config = instance.config.as_ref()?;
+    let whole = ["baseUrl", "apiKeyEnv"]
+        .iter()
+        .all(|key| config[key].is_string());
+    if !known || !whole {
+        return None;
+    }
+    Some((entry, started_with))
+}
+
+/// The effort the person last chose, or else the one that was set at the start.
+pub(crate) fn present_effort(reader: &crate::LogReader, set: Option<Value>) -> Option<Value> {
+    use crate::components::context_gate::EFFORT_CHANNEL;
+    let chosen = reader.scan_back_types(&[ce::EXTERNAL_INPUT], |event, _| {
+        let effort = event.payload["channel"] == EFFORT_CHANNEL;
+        Ok(effort.then(|| event.payload["value"].clone()))
+    });
+    // A value of null is a choice, too: to leave it to the model.
+    match chosen {
+        Ok(Some(chosen)) => Some(chosen).filter(|value| !value.is_null()),
+        _ => set,
+    }
 }
 
 /// Every reason a swap is refused, as a rule rather than as code buried in the
@@ -420,6 +460,8 @@ pub struct Session {
     interface_id: Option<String>,
     operation_authorization: bool,
     moves_commands: bool,
+    /// Whoever runs experts takes these requests from the ledger.
+    moves_experts: bool,
     takes_back: bool,
     authorization_sources: crate::components::operation_policy::AuthorizationSources,
     stop: crate::kernel::host::StopHandle,
@@ -470,6 +512,21 @@ impl Session {
         )>,
         build: impl FnOnce(mpsc::Sender<RenderEvent>) -> Result<Kernel, KernelError> + Send + 'static,
     ) -> Result<Self, String> {
+        let experts = experts.map(|(_, streams)| Experts {
+            streams,
+            host: Box::new(crate::subagent_host::SubagentHost::new),
+        });
+        Self::spawn_with_experts(ui_instance, workshop, experts, build)
+    }
+
+    /// As [`Session::spawn_with_subagents`], with a say in how they are run.
+    pub fn spawn_with_experts(
+        ui_instance: &str,
+        workshop: Option<crate::workshop::Workshop>,
+        experts: Option<Experts>,
+        build: impl FnOnce(mpsc::Sender<RenderEvent>) -> Result<Kernel, KernelError> + Send + 'static,
+    ) -> Result<Self, String> {
+        let moves_experts = experts.is_some();
         let (cmd_tx, cmd_rx) = mpsc::channel::<FrontendCommand>();
         let (render_tx, render_rx) = mpsc::channel::<RenderEvent>();
         let (ready_tx, ready_rx) = mpsc::channel::<
@@ -539,12 +596,8 @@ impl Session {
                 authorization_sources.interfaces = source;
             }
             // Built here, on the thread, for the same reason the kernel is.
-            let mut subagents = experts.map(|(_main_id, build)| {
-                // Only the kernel knows the stream it actually opened. A new
-                // ledger does not exist when the frontend prepares this call.
-                let main_id = kernel.log().stream().to_string();
-                (crate::subagent_host::SubagentHost::new(), build(), main_id)
-            });
+            let experts = experts
+                .map(|it| crate::subagent_host::Service::start(&mut kernel, it.host, it.streams));
 
             // The push loop: every injection into the core fires a wake;
             // forward each batch as one `Wake` command so a turn runs. This
@@ -706,24 +759,12 @@ impl Session {
                         // in the daemon, at its own quiet point) is what makes
                         // "the agent can install a tool" true of the product and
                         // not just of an example.
-                        let ran = match &workshop {
+                        // A failed ledger is reported below, whichever command
+                        // ran into it.
+                        let _ = match &workshop {
                             Some(shop) => shop.run(&mut kernel),
                             None => kernel.run_until_quiescent(),
                         };
-                        // A failed ledger is reported below, whichever command
-                        // ran into it.
-                        let recording = !matches!(ran, Err(KernelError::Ledger(_)));
-                        if recording
-                            && !worker_stopping.load(Ordering::Acquire)
-                            && !kernel.is_stopping()
-                        {
-                            if let Err(error) = run_experts(&mut kernel, &mut subagents) {
-                                let _ = render_tx.send(RenderEvent::Notice {
-                                    source: "session".into(),
-                                    payload: json!({"note": format!("subagent dispatch failed: {error}")}),
-                                });
-                            }
-                        }
                         if kernel.check_ledger().is_ok() {
                             let _ = render_tx.send(RenderEvent::Quiescent);
                         }
@@ -785,6 +826,9 @@ impl Session {
                     }
                     FrontendCommand::Shutdown => break,
                 }
+                if let Some(experts) = &experts {
+                    experts.runs_with(&kernel);
+                }
                 if let Err(error) = kernel.check_ledger() {
                     let _ = render_tx.send(RenderEvent::LedgerFailed(error.to_string()));
                     break;
@@ -816,8 +860,8 @@ impl Session {
                 .unwrap_or_else(|e| e.into_inner())
                 .unwrap_or_else(Instant::now);
             let mut timer = crate::startup::PhaseTimer::since(began);
-            if let Some((host, _, _)) = subagents.as_ref() {
-                host.request_shutdown();
+            if let Some(experts) = &experts {
+                experts.request_shutdown();
             }
             // Also consume the stop on an idle session, where no Wake ran it.
             kernel
@@ -827,7 +871,7 @@ impl Session {
             timer.checkpoint("active_drain");
             // Children report through the parent's injector: join them while
             // that inbox and ledger are still alive, then take a finite cut.
-            drop(subagents);
+            drop(experts);
             timer.checkpoint("experts_shutdown");
             kernel.drain_stopped_inputs();
             timer.checkpoint("final_messages");
@@ -855,6 +899,7 @@ impl Session {
                 interface_id,
                 operation_authorization,
                 moves_commands,
+                moves_experts,
                 takes_back,
                 authorization_sources,
                 stop,
@@ -901,22 +946,33 @@ impl Session {
         );
     }
 
-    /// Ask for a command the conversation is waiting for to go on in the
-    /// background. `started` is the request it runs for, the first cause of its
-    /// `shell.command_started`.
+    /// Ask for a command or an expert the conversation is waiting for to go on
+    /// in the background. `started` is the request it runs for: the first cause
+    /// of its `shell.command_started`, or of its `subagent.stream.requested`.
     ///
     /// The outcome of that request says what became of this: a background
     /// receipt with the event of this one in `result.movedBy`, or the ordinary
-    /// result if the command was done first. Asking twice, or for a command
-    /// that has ended, changes nothing.
+    /// result if it was done first. Asking twice, or for something that has
+    /// ended, changes nothing.
     pub fn move_to_background(&self, started: &str) -> Result<(), String> {
         use crate::components::shell_tools::MOVE_CHANNEL;
         if self.stopping.load(Ordering::Acquire) {
             return Err("This interface is closing".into());
         }
+        let request = self.reader.get(started).ok().flatten();
+        let expert = request
+            .as_ref()
+            .and_then(|request| request.payload["tool"].as_str())
+            .is_some_and(crate::components::subagent::sends_an_expert);
         // The wire is how an assembly says that its shell takes these requests.
-        if !self.moves_commands {
-            return Err("This assembly does not support moving commands".into());
+        match expert {
+            true if !self.moves_experts => {
+                return Err("This session does not run experts".into());
+            }
+            false if !self.moves_commands => {
+                return Err("This assembly does not support moving commands".into());
+            }
+            _ => {}
         }
         self.interrupter.emit(
             "answer",
@@ -1361,33 +1417,6 @@ pub fn render_line(event: &EventEnvelope) -> Option<(&'static str, String)> {
         )),
         _ => None,
     }
-}
-
-/// Hand out any work the turn just asked for, and return.
-///
-/// One pass, no waiting, no loop: each expert gets a thread of its own and
-/// reports by injecting back into this conversation, which fires a wake and
-/// drives a turn exactly the way a finished background command does. So this
-/// returns at once and the session thread goes back to reading commands —
-/// which is what lets a person keep typing, and lets several experts run at
-/// the same time.
-fn run_experts(
-    kernel: &mut Kernel,
-    subagents: &mut Option<(
-        crate::subagent_host::SubagentHost,
-        crate::kernel::stream_host::StreamHost,
-        String,
-    )>,
-) -> Result<(), String> {
-    let Some((host_side, experts, main_id)) = subagents.as_mut() else {
-        return Ok(());
-    };
-    let mut view = crate::subagent_host::MainAndChildren {
-        main_id,
-        main: kernel,
-        children: experts,
-    };
-    host_side.poll(&mut view)
 }
 
 #[cfg(test)]

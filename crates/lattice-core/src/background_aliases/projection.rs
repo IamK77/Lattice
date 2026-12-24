@@ -196,7 +196,8 @@ fn creators(reader: &LogReader, causes: &[String]) -> io::Result<Vec<(Kind, Stri
             continue;
         }
         let kind = match header.tool.as_deref() {
-            Some("ask") => Kind::Expert,
+            // `ask` in ledgers from before it had its present name
+            Some("AskExpert" | "ask") => Kind::Expert,
             Some("Run") => Kind::Run,
             Some("Schedule") => Kind::Timer,
             Some("Watch") => Kind::Watch,

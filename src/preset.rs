@@ -1280,6 +1280,8 @@ fn assemble(cfg: &PresetConfig, depth: u64, cards: bool) -> Result<StandardAssem
         sink.config = Some(json!({"installedInstances": installed}));
     }
 
+    let running = running_entry(cfg).id;
+    list_the_experts(&mut registry, &mut assembly, &running);
     check_ask_has_an_answerer(&registry, &assembly)?;
 
     // Every key this assembly uses, whichever component reads it: a model
@@ -1303,6 +1305,71 @@ fn assemble(cfg: &PresetConfig, depth: u64, cards: bool) -> Result<StandardAssem
     }
 
     Ok((registry, factories, assembly))
+}
+
+/// Say in the tool that sends experts who they are. Its declaration is part of
+/// the component, which cannot know; the instance's config does. Whoever is
+/// activated later is not in it until the next start, so that the model's
+/// prompt cache stays valid, but can be sent at once.
+fn list_the_experts(
+    registry: &mut HashMap<String, ComponentManifest>,
+    assembly: &mut AssemblyManifest,
+    running: &str,
+) {
+    let mut instances = assembly.instances.values_mut();
+    let sender = instances.find(|instance| instance.component == subagent::NAME);
+    if let (Some(sender), Some(manifest)) = (sender, registry.get_mut(subagent::NAME)) {
+        let mut models = subagent::models();
+        if models.iter().all(|model| model == running) {
+            models.clear(); // nothing to choose
+        }
+        let roster = subagent::roster(sender.config.as_ref());
+        manifest.tools = subagent::tool_decls(&roster, &models);
+        let config = sender.config.get_or_insert_with(|| json!({}));
+        config["models"] = json!(models);
+    }
+}
+
+/// Take out the tools that send and cancel experts, for a host that does not
+/// run any. The component stays, and settles what an earlier process left
+/// open; so does everything else about experts, such as their definitions.
+pub fn without_experts(parts: &mut StandardAssembly) {
+    let (registry, _, assembly) = parts;
+    if let Some(manifest) = registry.get_mut(subagent::NAME) {
+        manifest.tools.clear();
+        manifest.prompt = None;
+    }
+    let instances = &assembly.instances;
+    assembly.wires.retain(|wire| {
+        let instance = wire.to.strip_suffix(".execute");
+        let sends = instance.and_then(|name| instances.get(name));
+        sends.is_none_or(|instance| instance.component != subagent::NAME)
+    });
+    drop_absent_tools(registry, assembly);
+}
+
+/// Only advertise deferred tools that somebody in this assembly has.
+fn drop_absent_tools(
+    registry: &HashMap<String, ComponentManifest>,
+    assembly: &mut AssemblyManifest,
+) {
+    let manifests = assembly.instances.values();
+    let manifests = manifests.filter_map(|instance| registry.get(&instance.component));
+    let available: std::collections::HashSet<String> = manifests
+        .flat_map(|manifest| manifest.tools.iter())
+        .filter_map(|tool| Some(tool["name"].as_str()?.to_string()))
+        .collect();
+    for (instance, key) in [("tool-catalog", "deferred"), ("ctx", "deferTools")] {
+        if let Some(names) = assembly
+            .instances
+            .get_mut(instance)
+            .and_then(|i| i.config.as_mut())
+            .and_then(|c| c.get_mut(key))
+            .and_then(Value::as_array_mut)
+        {
+            names.retain(|name| name.as_str().is_some_and(|name| available.contains(name)));
+        }
+    }
 }
 
 /// The stance-ask contradiction check: a trust gate configured to ASK needs
@@ -1585,8 +1652,8 @@ pub const EXPERTS: &[Expert<'static>] = &[
     },
     Expert {
         name: "worker",
-        description: "Reads, searches, and runs commands. Use when the work needs doing, \
-                      not just finding out — but you will not see the steps.",
+        description: "Reads, searches, writes and edits files, and runs commands. Use when the \
+                      work needs doing, not just finding out — but you will not see the steps.",
         tools: &["fs", "fs-write", "search", "shell"],
         prompt: "You are a worker. You were sent one job and you do it. Whoever sent you \
                  will see only your final reply, so it must say what you actually changed \
@@ -1594,7 +1661,14 @@ pub const EXPERTS: &[Expert<'static>] = &[
     },
 ];
 
-/// What the `ask` tool shows the model when no expert is named.
+/// Told to every expert, before the sections that speak of a conversation.
+const SENT_ALONE: &str = "You work alone. Nobody reads along and nobody answers a question, so \
+     where the text below tells you to ask the person, or to tell them something, put it into \
+     your reply. Where it wants something said before you act, do not act unless your errand \
+     asks for exactly that: say in your reply what is left to do, and why. You have the tools \
+     you are given and no others, whatever is mentioned below.";
+
+/// The experts that come with Lattice, for the tool that sends them.
 pub fn expert_roster() -> Value {
     Value::Array(
         EXPERTS
@@ -1631,6 +1705,39 @@ fn expert_definition_config(cfg: &PresetConfig) -> Option<Value> {
         gate: "trust".into(),
         defaults,
     }))
+}
+
+/// What a dialect calls the tokens that went in, where no profile says.
+fn usage_input_field(adapter: &str) -> &'static str {
+    match adapter {
+        "anthropic" | "scripted" => "input_tokens",
+        _ => "prompt_tokens",
+    }
+}
+
+/// Makes a built-in expert for the model that it is sent with. Everything else
+/// is as when the conversation was opened.
+pub fn expert_recipe(cfg: &PresetConfig) -> crate::subagent_host::Recipe {
+    let cfg = cfg.clone();
+    Box::new(move |name, (entry, thinking)| {
+        let expert = EXPERTS.iter().find(|expert| expert.name == name);
+        let expert = expert.ok_or_else(|| format!("there is no built-in expert named {name}"))?;
+        let mut cfg = cfg.clone();
+        cfg.usage_input_field = usage_input_field(&entry.adapter).into();
+        cfg.adapter = entry.adapter.clone();
+        cfg.model = entry.model.clone();
+        cfg.entry_id = Some(entry.id.clone());
+        cfg.base_url = entry.base_url.clone();
+        cfg.key_env = entry.key_env.clone();
+        cfg.profile = entry.profile.clone();
+        cfg.thinking = thinking.clone();
+        let (registry, factories, assembly) = expert_assembly(&cfg, expert)?;
+        Ok(crate::StreamTemplate {
+            registry,
+            factories,
+            assembly,
+        })
+    })
 }
 
 /// The product's expert host, with the same startup credential boundaries as
@@ -1690,35 +1797,17 @@ pub fn expert_assembly(
         .copied()
         .collect();
     keep_only(&mut assembly, &keep);
-    // Only advertise deferred tools owned by the final expert assembly, not
-    // unused implementations in the registry or the main stream's tool list.
-    let available: std::collections::HashSet<&str> = assembly
-        .instances
-        .values()
-        .flat_map(|instance| registry[&instance.component].tools.iter())
-        .filter_map(|tool| tool["name"].as_str())
-        .collect();
-    for (instance, key) in [("tool-catalog", "deferred"), ("ctx", "deferTools")] {
-        if let Some(names) = assembly
-            .instances
-            .get_mut(instance)
-            .and_then(|i| i.config.as_mut())
-            .and_then(|c| c.get_mut(key))
-            .and_then(Value::as_array_mut)
-        {
-            names.retain(|name| name.as_str().is_some_and(|name| available.contains(name)));
-        }
-    }
-    // What this expert is for, said to the expert itself. The base system text
-    // lives in the context gate's config — it is the gate that assembles the
-    // prompt (base text plus each component's fragment), so replacing it there
-    // is replacing the whole of what this stream is told it is.
+    drop_absent_tools(&registry, &mut assembly);
+    // Who this expert is takes the place of who Eva is. The base system text
+    // lives in the context gate's config, which puts the prompt together; the
+    // sections after the setup are there already.
     let gate = assembly
         .instances
         .get_mut("ctx")
         .ok_or_else(|| "the standard assembly has no context gate to tell".to_string())?;
     let mut config = gate.config.clone().unwrap_or_else(|| json!({}));
-    config["system"] = json!(expert.prompt);
+    let kept = crate::prompts::for_an_expert(&sections());
+    config["system"] = json!(format!("{}\n\n{SENT_ALONE}\n\n{kept}", expert.prompt).trim_end());
     gate.config = Some(config);
     // It holds a command and asks. The host takes the question to the
     // conversation that sent the expert, whose gate decides, or refuses it

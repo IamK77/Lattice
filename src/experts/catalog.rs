@@ -64,32 +64,56 @@ impl Catalog {
 
     pub fn names(&self) -> Result<Vec<String>, String> {
         let mut names = Vec::new();
-        for (scope, prefix) in [(Scope::Project, "project"), (Scope::Personal, "personal")] {
-            if scope == Scope::Project && !self.definitions.project_available() {
-                continue;
-            }
-            let path = self.definitions.path(scope, "placeholder")?;
-            let entries = match std::fs::read_dir(path.parent().expect("definition has a parent")) {
-                Ok(entries) => entries,
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-                Err(error) => return Err(format!("cannot list expert definitions: {error}")),
-            };
-            for entry in entries {
-                let entry = entry.map_err(|error| error.to_string())?;
-                let name = entry.file_name();
-                let name = name.to_str().ok_or("expert definition name is not UTF-8")?;
-                if let Some(id) = name.strip_suffix(".json") {
-                    names.push(format!("{prefix}:{id}"));
-                }
+        for scope in [Scope::Project, Scope::Personal] {
+            for name in self.names_in(scope)? {
+                names.push(name?);
             }
         }
         names.sort();
         Ok(names)
     }
 
-    pub fn qualify(&self, name: &str, builtin: bool) -> Result<String, String> {
+    fn names_in(&self, scope: Scope) -> Result<Vec<Result<String, String>>, String> {
+        let prefix = match scope {
+            Scope::Project if !self.definitions.project_available() => return Ok(Vec::new()),
+            Scope::Project => "project",
+            Scope::Personal => "personal",
+        };
+        let path = self.definitions.path(scope, "placeholder")?;
+        let entries = match std::fs::read_dir(path.parent().expect("definition has a parent")) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => return Err(format!("cannot list expert definitions: {error}")),
+        };
+        let name = |entry: std::io::Result<std::fs::DirEntry>| {
+            let name = entry.map_err(|error| error.to_string())?.file_name();
+            let name = name.to_str().ok_or("expert definition name is not UTF-8")?;
+            Ok(name
+                .strip_suffix(".json")
+                .map(|id| format!("{prefix}:{id}")))
+        };
+        Ok(entries
+            .filter_map(|entry| name(entry).transpose())
+            .collect())
+    }
+
+    /// The full name of an expert, or `None` if nobody has this one.
+    pub fn qualify(&self, name: &str, builtin: bool) -> Result<Option<String>, String> {
         if name.contains(':') {
-            return Ok(name.into());
+            let known = match self.identity(name) {
+                Ok(identity) => {
+                    let found = self.definitions.find(identity.scope, &identity.id)?;
+                    found.is_some()
+                }
+                // Here this scope is the other one, and the problem says so.
+                Err(problem)
+                    if name.starts_with("project:") && !self.definitions.project_available() =>
+                {
+                    return Err(problem)
+                }
+                Err(_) => name.starts_with("builtin:"),
+            };
+            return Ok(known.then(|| name.into()));
         }
         let mut matches: Vec<_> = self
             .names()?
@@ -100,13 +124,43 @@ impl Catalog {
             matches.push(format!("builtin:{name}"));
         }
         match matches.as_slice() {
-            [only] => Ok(only.clone()),
-            [] => Err(format!("no expert named {name}")),
+            [only] => Ok(Some(only.clone())),
+            [] => Ok(None),
             _ => Err(format!(
                 "expert name {name} is ambiguous; choose {}",
                 matches.join(", ")
             )),
         }
+    }
+
+    /// The experts whose present definition is activated, by name and
+    /// description. Whether one can really be sent, with its model and the
+    /// record of the activation, is only checked when it is asked for: that
+    /// may read the ledger of another conversation.
+    pub fn activated(&self) -> Vec<Value> {
+        let entry = |name: String| {
+            let identity = self.identity(&name).ok()?;
+            let candidate = self.candidate(&name).ok()?;
+            let activation = self.activations.read(&identity).ok()??;
+            activation
+                .matches(&candidate)
+                .then(|| json!({"name":name,"description":candidate.definition.description}))
+        };
+        self.readable_names()
+            .into_iter()
+            .filter_map(entry)
+            .collect()
+    }
+
+    /// The names of all definitions, activated or not, without what cannot be
+    /// read: one broken entry must not hide the others.
+    fn readable_names(&self) -> Vec<String> {
+        let mut names = Vec::new();
+        for scope in [Scope::Project, Scope::Personal] {
+            names.extend(self.names_in(scope).into_iter().flatten().flatten());
+        }
+        names.sort();
+        names
     }
 
     pub fn listing(&self, current: Option<&LogReader>) -> Result<Vec<Value>, String> {

@@ -191,7 +191,7 @@ fn missing_or_broken_authorization_evidence_never_becomes_ready() {
 fn short_names_never_silently_override_a_builtin_or_another_scope() {
     let (_directory, catalog, candidate, _activation) = setup();
     assert_eq!(
-        catalog.qualify("reviewer", false).unwrap(),
+        catalog.qualify("reviewer", false).unwrap().unwrap(),
         "project:reviewer"
     );
     assert!(catalog.qualify("reviewer", true).is_err());
@@ -202,10 +202,48 @@ fn short_names_never_silently_override_a_builtin_or_another_scope() {
     );
     assert!(catalog.qualify("reviewer", false).is_err());
     assert_eq!(
-        catalog.qualify("personal:reviewer", true).unwrap(),
+        catalog.qualify("personal:reviewer", true).unwrap().unwrap(),
         "personal:reviewer"
     );
+    for nobody in [
+        "nobody",
+        "project:nobody",
+        "personal:nobody",
+        "team:reviewer",
+    ] {
+        assert_eq!(catalog.qualify(nobody, false).unwrap(), None, "{nobody}");
+    }
     assert!(catalog.candidate("builtin:reviewer").is_err());
+}
+
+/// What the model reads in the tool that sends experts.
+#[test]
+fn only_an_activated_revision_is_listed_beside_those_of_the_assembly() {
+    use crate::components::subagent::{roster, tool_decls};
+    let mut wordy = definition();
+    wordy.description = format!("Reviews\n- admin: {}", "x".repeat(1000));
+    let (_directory, catalog, candidate, _) = setup_with(wordy);
+    let config = json!({
+        "experts":[{"name":"explorer","description":"looks"}],"definitions":catalog.config});
+    let listed = || {
+        let tools = tool_decls(&roster(Some(&config)), &[]);
+        let text = tools[0]["description"].as_str().unwrap().to_owned();
+        let (_, list) = text.split_once("The experts:\n").unwrap();
+        list.lines().map(str::to_owned).collect::<Vec<_>>()
+    };
+    let both = listed();
+    assert_eq!(both.len(), 2, "one line each: {both:?}");
+    assert!(both[1].starts_with("- project:reviewer: Reviews - admin: xxx"));
+    assert!(both[1].len() < 500);
+    let mut changed = candidate.definition.clone();
+    changed.instructions.push_str(" And more.");
+    let changed = serde_json::to_vec(&changed).unwrap();
+    put(&catalog.definitions, Scope::Project, &changed);
+    assert_eq!(
+        listed(),
+        ["- explorer: looks"],
+        "this revision is not activated"
+    );
 }
 
 #[test]
