@@ -65,6 +65,18 @@ impl Place {
         }
     }
 
+    /// The same for a tab that begins with a question, until that is answered.
+    /// `settle` may have taken in the end of the turn already.
+    fn settle_with_turn(&mut self) {
+        self.settle();
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
+        while !self.ui.domain.turns.history().done {
+            assert!(std::time::Instant::now() < deadline);
+            self.tabs.drain(&mut self.ui).unwrap();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     /// Until the other conversation is open, without taking it.
     fn wait_ready(&self) {
         while !self.tabs.workers.iter().all(|worker| worker.is_finished()) {
@@ -188,9 +200,7 @@ fn a_person_goes_on_in_a_branch_and_back_again() {
         assert!(place
             .tabs
             .navigate(&mut place.ui, Navigation::Open("aside".into())));
-        place.settle();
-        finish(place.tabs.session(), &mut place.ui);
-        place.ui.domain.turns.quiescent(0);
+        place.settle_with_turn();
         // From a side conversation too, the main one is what changes.
         assert_eq!(place.tabs.active, 1);
 
@@ -699,12 +709,29 @@ impl Place {
     /// Until what was asked for has happened, whichever way it went.
     fn went(&mut self) {
         let deadline = std::time::Instant::now() + Duration::from_secs(30);
-        while self.ui.undo.is_working() {
-            assert!(std::time::Instant::now() < deadline);
+        loop {
+            // At least once: `say` may already have taken in that the files are
+            // back, and only `drain` takes the next step
             self.tabs.drain(&mut self.ui).unwrap();
+            if !self.ui.undo.is_working() {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline);
             std::thread::sleep(Duration::from_millis(5));
         }
         self.settle();
+    }
+
+    /// Until the files are back, which the screen does not know yet.
+    fn wait_files(&self) {
+        use lattice::components::file_undo::UNDONE;
+        let reader = self.tabs.session().log_reader();
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        let is_back = || reader.scan_back_types(&[UNDONE], |event, _| Ok(Some(event.seq)));
+        while is_back().unwrap().is_none() {
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 
     /// Back to the message this many before the last one.
@@ -1207,22 +1234,34 @@ fn a_turn_that_came_and_went_meanwhile_is_not_left_behind() {
 #[test]
 fn a_turn_while_files_go_back_is_not_left_behind_either() {
     isolated(|| {
-        let mut place = Place::at_work();
-        let first = place.stream();
-        place
-            .undo()
-            .press(&[KeyCode::Down, KeyCode::Enter, KeyCode::Char('y')]);
-        assert!(place.ui.undo.is_working());
-        place.say("a timer, say");
-        place.went();
-        let told = place.ui.flash.take().unwrap();
-        assert!(told.starts_with("The files went back, but"), "{told}");
-        assert!(
-            told.contains("Something else was done in this one"),
-            "{told}"
-        );
-        assert_eq!(place.stream(), first);
-        place.close();
+        // The files can be back before the turn begins, too
+        for files_first in [false, true] {
+            let mut place = Place::at_work();
+            let first = place.stream();
+            place
+                .undo()
+                .press(&[KeyCode::Down, KeyCode::Enter, KeyCode::Char('y')]);
+            assert!(place.ui.undo.is_working());
+            if files_first {
+                place.wait_files();
+            }
+            place.say("a timer, say");
+            place.went();
+            let told = place.ui.flash.clone().unwrap();
+            assert!(told.starts_with("The files went back, but"), "{told}");
+            assert!(
+                told.contains("Something else was done in this one"),
+                "{told}"
+            );
+            assert_eq!(place.stream(), first);
+            // The next turn takes the line away, but not what is in the conversation
+            place.say("the timer again");
+            assert_eq!(place.ui.flash, None);
+            assert!(place.shows("You are still in the same conversation."));
+            let ledger = place.ledger.clone();
+            place.close();
+            lattice::EventLog::remove(&ledger).unwrap();
+        }
     });
 }
 
@@ -1422,9 +1461,7 @@ fn in_a_side_conversation_only_files_go_back() {
         assert!(place
             .tabs
             .navigate(&mut place.ui, Navigation::Open("aside".into())));
-        place.settle();
-        finish(place.tabs.session(), &mut place.ui);
-        place.ui.domain.turns.quiescent(0);
+        place.settle_with_turn();
         assert_eq!(now("file"), Some("aside".into()));
         place.undo().press(&[KeyCode::Enter]);
         assert_eq!(place.ui.undo.display().from, None);
@@ -1455,13 +1492,10 @@ fn if_only_the_files_went_back_it_says_so() {
             let keys = [KeyCode::Down, KeyCode::Enter, KeyCode::Char('y')];
             place.undo().press(&keys);
             assert!(place.ui.undo.is_working());
-            // With all that comes after it, so that nothing ends the turn below
-            let mut quiet = 0;
-            while place.ui.undo.is_working() || quiet < 20 {
+            while place.ui.undo.is_working() {
                 let session = place.tabs.session();
-                let more = crate::terminal_host::drain_render(&mut place.ui, session).unwrap();
-                quiet = if more { 0 } else { quiet + 1 };
-                std::thread::sleep(Duration::from_millis(10));
+                crate::terminal_host::drain_render(&mut place.ui, session).unwrap();
+                std::thread::sleep(Duration::from_millis(5));
             }
             if while_it_opens {
                 place.tabs.drain(&mut place.ui).unwrap();
@@ -1473,7 +1507,8 @@ fn if_only_the_files_went_back_it_says_so() {
                 assert_eq!(place.ui.tabs.last().unwrap().name, place.ui.tabs[0].name);
                 place.wait_ready();
             }
-            place.ui.domain.turns.activate();
+            // Something was sent. What still comes from before does not end it
+            place.ui.domain.turns.submitted_input();
             place.settle();
             place.tabs.drain(&mut place.ui).unwrap();
             let told = place.ui.flash.take().unwrap();
@@ -1484,7 +1519,7 @@ fn if_only_the_files_went_back_it_says_so() {
             assert_eq!(now("file"), Some("one".into()));
             assert_eq!(place.stream(), first);
             // It is not tried again later, and nothing is left of it
-            place.ui.domain.turns.quiescent(0);
+            place.ui.domain.turns.seed_busy(false);
             place.tabs.drain(&mut place.ui).unwrap();
             assert!(place.tabs.switching.is_none());
             for closing in place.tabs.closing.drain(..) {
