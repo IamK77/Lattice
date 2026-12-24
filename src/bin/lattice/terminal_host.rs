@@ -1142,17 +1142,18 @@ fn run_slash(ui: &mut Ui, line: &str, session: Option<&Session>) -> bool {
 fn tui_loop(
     term: &mut Terminal<ratatui::backend::CrosstermBackend<Stdout>>,
     input: &mut backdrop::Input,
-    session: &Session,
+    session: Session,
     mut startup: Option<StartupTrace>,
     initial: initialization::Main,
     diagnostics: &mut diagnostics::Capture,
 ) -> (std::io::Result<()>, tabs::Shutdown, shutdown::Trace) {
-    let (mut ui, tab_config, main_ledger) = match initial.install(session, &mut startup) {
+    let ledger = initial.main_ledger.clone();
+    let (mut ui, tab_config, main_ledger) = match initial.install(&session, &mut startup) {
         Ok(initial) => initial,
         Err(error) => {
             return (
                 Err(error),
-                tabs::Shutdown::default(),
+                tabs::Shutdown::of_main(session, ledger),
                 shutdown::Trace::start(),
             )
         }
@@ -1193,7 +1194,14 @@ fn tui_loop(
             }
 
             redraw |= drain_link_open_results(&mut ui);
+            let arrivals = tabs.arrivals();
             let folded = tabs.drain(&mut ui)?;
+            if tabs.arrivals() != arrivals {
+                // What was drawn so far belongs to the conversation before.
+                cost = RenderCost::default();
+                settled_at = ui.domain.turns.done_at();
+                hit = Hit::default();
+            }
             notify::call(
                 &mut watch,
                 tabs.standings(&ui),

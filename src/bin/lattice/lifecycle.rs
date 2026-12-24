@@ -134,10 +134,10 @@ pub(crate) fn run_tui(resume: Resume, mut startup: StartupTrace) -> std::io::Res
         0
     };
     startup.history_snapshot(history_end);
-    let (result, children, mut closing) = tui_loop(
+    let (result, mut children, mut closing) = tui_loop(
         &mut term,
         &mut input,
-        &session,
+        session,
         Some(startup),
         initialization::Main {
             title,
@@ -156,6 +156,8 @@ pub(crate) fn run_tui(resume: Resume, mut startup: StartupTrace) -> std::io::Res
         &mut diagnostics,
     );
 
+    // Not the one from the start, if the person went on with another one.
+    let (session, ledger_at) = children.take_main().expect("the tabs own it");
     session.request_shutdown();
     closing.timer.checkpoint("request_stop");
     // While raw mode still keeps an answer off the screen.

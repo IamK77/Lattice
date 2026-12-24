@@ -92,9 +92,9 @@
 
 | 看到的事件 | `busy`（正在干活） | `waiting`（在等后台结果） |
 |---|---|---|
-| `core.input.user_message`（`causes` 为空）、`core.input.wake`、没有 `purpose` 的 `core.model.call_started` | true | false |
+| `core.input.user_message`（`causes` 为空）、没有 `quiet: true` 的 `core.input.wake`、没有 `purpose` 的 `core.model.call_started` | true | false |
 | `loop.waiting` | false | true |
-| `core.control.turn_completed` | false | false |
+| `core.control.turn_completed`、`core.stream.resumed` | false | false |
 
 `skills` 是技能清单，看到 `skill.listing` 就整份换成它的 `skills`。
 

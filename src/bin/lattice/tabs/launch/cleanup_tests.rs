@@ -192,7 +192,7 @@ fn broken_shutdown() -> Session {
 }
 
 fn blank(session: Session) -> Ready {
-    Ready::initialize(session, Ui::replayed(&[]), 0, |_, _| Ok(()))
+    Ready::initialize(session, Ui::replayed(&[]), Some(0), |_, _| Ok(()))
         .unwrap_or_else(|error| panic!("{error}"))
 }
 
@@ -205,7 +205,7 @@ fn real_replay_failure_collects_before_return_without_admitting_input() {
     let (session, dropped) = fixture();
     let reader = session.log_reader();
     let mut primary = None;
-    let result = Ready::initialize(session, Ui::replayed(&[]), 0, |session, ui| {
+    let result = Ready::initialize(session, Ui::replayed(&[]), Some(0), |session, ui| {
         let log = session.log_reader();
         let error = ui
             .replay_prefix(&log, log.snapshot_end() + 1)
@@ -314,7 +314,7 @@ fn initialization_unwind_uses_the_same_real_collection_path() {
     let (_hooks, collected) = observe();
     let (session, dropped) = fixture();
     let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let _ = Ready::initialize(session, Ui::replayed(&[]), 0, |_, _| {
+        let _ = Ready::initialize(session, Ui::replayed(&[]), Some(0), |_, _| {
             panic!("original initialization panic")
         });
     }))
@@ -350,7 +350,7 @@ fn failing_writer() -> Arc<Mutex<Vec<String>>> {
 fn original_error_survives_join_error_and_failed_missing_receiver_diagnostic() {
     let (_hooks, collected) = observe();
     let attempts = failing_writer();
-    let result = Ready::initialize(broken_shutdown(), Ui::replayed(&[]), 0, |_, _| {
+    let result = Ready::initialize(broken_shutdown(), Ui::replayed(&[]), Some(0), |_, _| {
         Err("original replay error".into())
     });
     let error = match result {
@@ -376,7 +376,7 @@ fn failed_unwind_diagnostic_does_not_replace_the_original_panic() {
     let attempts = failing_writer();
     let session = broken_shutdown();
     let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let _ = Ready::initialize(session, Ui::replayed(&[]), 0, |_, _| {
+        let _ = Ready::initialize(session, Ui::replayed(&[]), Some(0), |_, _| {
             panic!("original initialization panic")
         });
     }))

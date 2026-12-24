@@ -28,8 +28,10 @@ impl Drop for Running {
 
 fn history(home: &std::path::Path) -> Vec<EventEnvelope> {
     let mut events = Vec::new();
-    for entry in std::fs::read_dir(home.join(".lattice/ledgers")).unwrap() {
-        let path = entry.unwrap().path();
+    let ledgers = std::fs::read_dir(home.join(".lattice/ledgers")).unwrap();
+    let mut ledgers: Vec<_> = ledgers.map(|entry| entry.unwrap().path()).collect();
+    ledgers.sort();
+    for path in ledgers {
         let files = if path.extension().is_some_and(|ext| ext == "jsonl") {
             vec![path]
         } else if path.extension().is_some_and(|ext| ext == "ledger")
@@ -74,15 +76,31 @@ fn assert_history_sample(value: &serde_json::Value) {
 
 #[test]
 fn fresh_and_resumed_tui_record_one_complete_startup_each() {
-    check_startups(false);
+    check_startups(Second::Same);
+}
+
+#[test]
+fn a_branch_is_resumed_like_any_other_conversation() {
+    check_startups(Second::Branch);
 }
 
 #[test]
 fn damaged_checkpoint_reports_captured_diagnostics_on_resume() {
-    check_startups(true);
+    check_startups(Second::Damaged);
 }
 
-fn check_startups(corrupt_on_resume: bool) {
+/// What the second launch goes on with
+#[derive(PartialEq)]
+enum Second {
+    Same,
+    /// Its saved state cannot be read.
+    Damaged,
+    /// A conversation that branches from the first one
+    Branch,
+}
+
+fn check_startups(second: Second) {
+    let corrupt_on_resume = second == Second::Damaged;
     let dir = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(dir.path().join(".lattice/ledgers")).unwrap();
     let (changed_tx, changed_rx) = mpsc::channel();
@@ -114,6 +132,20 @@ fn check_startups(corrupt_on_resume: bool) {
                 "first launch must publish the terminal checkpoint"
             );
             std::fs::write(&checkpoints[0], b"{").unwrap();
+        }
+        if second == Second::Branch && launch == 2 {
+            let ledgers = dir.path().join(".lattice/ledgers");
+            let mut found = std::fs::read_dir(&ledgers)
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .filter(|path| path.is_dir());
+            let first = found.next().unwrap();
+            assert!(found.next().is_none());
+            let reader = lattice::LogReader::segmented_snapshot(&first).unwrap();
+            let through = reader.snapshot_end();
+            drop(reader);
+            let branch = ledgers.join("99990101-000000-tui.ledger");
+            lattice::EventLog::fork(&first, through, &branch, "branch").unwrap();
         }
         let mut master = -1;
         let mut slave = -1;
@@ -306,6 +338,8 @@ fn check_startups(corrupt_on_resume: bool) {
         .filter(|e| e.event_type == STARTUP_COST)
         .collect();
     assert_eq!(notes.len(), 2);
+    let streams: std::collections::BTreeSet<_> = notes.iter().map(|e| &e.stream).collect();
+    assert_eq!(streams.len(), if second == Second::Branch { 2 } else { 1 });
     for (index, event) in notes.iter().enumerate() {
         let note: lattice::session::StartupNote =
             serde_json::from_value(event.payload.clone()).unwrap();

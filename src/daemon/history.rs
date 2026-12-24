@@ -59,6 +59,23 @@ mod tests {
     }
 
     #[test]
+    fn a_note_is_no_work_and_a_new_process_has_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("history.ledger");
+        let mut log = EventLog::open(ce::core_event_decls(), "notes", Some(path)).unwrap();
+        let mut add = |kind: &str, payload| {
+            log.append(EventDraft::new(kind, &[], payload), "fixture")
+                .unwrap();
+            Projection::recover(&log.reader()).unwrap().state.busy
+        };
+        assert!(!add(ce::WAKE, json!({"source": "timer:1", "quiet": true})));
+        assert!(add(ce::WAKE, json!({"source": "timer:1"})));
+        assert!(add(ce::WAKE, json!({"source": "timer:1", "quiet": true})));
+        let resumed = json!({"lattice": "0", "resumed": "now", "fromSeq": 3, "instances": {}});
+        assert!(!add(ce::STREAM_RESUMED, resumed));
+    }
+
+    #[test]
     fn recovery_matches_full_fold_and_pages_obey_both_limits() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("history.ledger");
@@ -123,7 +140,7 @@ pub struct Projection {
 impl Projection {
     pub fn recover(reader: &LogReader) -> io::Result<Self> {
         let end = reader.snapshot_end();
-        let checkpoint = reader.load_checkpoint::<Self>("daemon-current-state", 2, end)?;
+        let checkpoint = reader.load_checkpoint::<Self>("daemon-current-state", 3, end)?;
         let mut projection = checkpoint
             .state
             .filter(|state| state.through == checkpoint.through)
@@ -149,9 +166,9 @@ impl Projection {
         }
         let phase = match event.event_type.as_str() {
             ce::USER_MESSAGE if event.causes.is_empty() => Some(true),
-            ce::WAKE => Some(true),
+            ce::WAKE => (event.payload["quiet"] != true).then_some(true),
             ce::MODEL_CALL_STARTED if event.payload.get("purpose").is_none() => Some(true),
-            "loop.waiting" | ce::TURN_COMPLETED => Some(false),
+            "loop.waiting" | ce::TURN_COMPLETED | ce::STREAM_RESUMED => Some(false),
             _ => None,
         };
         if let Some(busy) = phase {
@@ -206,7 +223,7 @@ impl Projection {
     }
 
     pub fn save(&self, reader: &LogReader) {
-        if let Err(error) = reader.save_checkpoint("daemon-current-state", 2, self.through, self) {
+        if let Err(error) = reader.save_checkpoint("daemon-current-state", 3, self.through, self) {
             eprintln!("cannot save daemon current state: {error}");
         }
     }

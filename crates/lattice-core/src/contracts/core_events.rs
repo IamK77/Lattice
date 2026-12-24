@@ -14,6 +14,8 @@ pub const EXTERNAL_INPUT: &str = "core.input.external";
 /// A wake source injected input: a background task finished, a timer fired, a
 /// monitor tripped. Same input family as a user message — the loop treats it
 /// as one, adapters render it as a user-like turn; `source` names who woke it.
+/// With `quiet: true` it only leaves word: it starts no turn, and the model
+/// reads it with the next request.
 pub const WAKE: &str = "core.input.wake";
 pub const MODEL_CALL_STARTED: &str = "core.model.call_started";
 pub const MODEL_CALL_COMPLETED: &str = "core.model.call_completed";

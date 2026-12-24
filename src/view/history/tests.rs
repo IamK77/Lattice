@@ -308,3 +308,23 @@ fn invalid_recipe_sources_and_updates_are_errors_not_missing_cards() {
         .to_string()
         .contains("absent"));
 }
+
+#[test]
+fn an_event_of_another_stream_is_refused_and_a_shared_one_is_not() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = dir.path().join("first.ledger");
+    let mut log = EventLog::open(declarations(), "first", Some(first.clone())).unwrap();
+    let shared = append(&mut log, ce::USER_MESSAGE, json!({"text": "one"}));
+    let place = dir.path().join("second.ledger");
+    EventLog::fork(&first, 1, &place, "second").unwrap();
+    let branch = LogReader::segmented_snapshot(&place).unwrap();
+    let empty = || History::recover(branch.clone(), 0).unwrap();
+    empty().observe(&shared).unwrap();
+    for stream in ["second", "third"] {
+        let foreign = EventEnvelope {
+            stream: stream.into(),
+            ..shared.clone()
+        };
+        assert!(empty().observe(&foreign).is_err(), "{stream}");
+    }
+}

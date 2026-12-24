@@ -254,6 +254,16 @@ impl Component for FsWatch {
             eprintln!("slow recovery for file watches: {reason}");
         }
         let state = restored.state;
+        for watch in &state.left {
+            let (id, path) = (watch.id, &watch.arguments["path"]);
+            let body = json!({"watch": id, "path": path});
+            let source = format!("watch:{id}");
+            let what = format!("Watch {id} of {path}");
+            let note = restored.branch.note(&source, &what, body, &watch.cause);
+            if let Some(note) = note {
+                ctx.emit("wake", note);
+            }
+        }
         // Required history reads finish before any OS watch is armed.
         for watch in state.live {
             let Some(path) = watch.arguments["path"].as_str() else {

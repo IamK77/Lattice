@@ -20,9 +20,11 @@ pub struct Summary {
 impl Summary {
     /// Fold the next actual event while another consumer is already reading
     /// history. This avoids a second full pass just to publish the exit index.
+    ///
+    /// A branch begins with events of other streams, so it goes by the stream of
+    /// its last event. Whoever reads the events knows whether they belong here.
     pub fn observe_event(&mut self, event: &crate::EventEnvelope) -> std::io::Result<()> {
-        if event.seq != self.events + 1 || (!self.stream.is_empty() && self.stream != event.stream)
-        {
+        if event.seq != self.events + 1 {
             return Err(std::io::Error::other(
                 "summary event is outside its next prefix",
             ));
@@ -38,7 +40,7 @@ impl Summary {
     }
 
     pub fn save_checkpoint(&self, reader: &crate::LogReader) -> std::io::Result<bool> {
-        if self.events > 0 && self.stream != reader.stream() {
+        if self.events > 0 && !reader.holds(&self.stream, self.events)? {
             return Err(std::io::Error::other(
                 "summary belongs to a different stream",
             ));
@@ -59,7 +61,7 @@ impl Summary {
         causeless: bool,
     ) {
         self.events += 1;
-        if self.stream.is_empty() {
+        if self.stream != stream {
             self.stream = stream.to_string();
         }
         if self.opened.is_none() {
