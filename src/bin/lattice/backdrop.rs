@@ -10,10 +10,17 @@ use ratatui::crossterm::style::Colored;
 use ratatui::style::Color;
 use std::collections::VecDeque;
 use std::io::{self, IsTerminal, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 const QUESTION: &str = "\x1b]11;?\x07";
-const RESET_CURSOR: &str = "\x1b]112\x1b\\";
+pub(super) const RESET_CURSOR: &str = "\x1b]112\x1b\\";
+
+/// For a signal handler, which has no `Input` to ask.
+static CURSOR_SET: AtomicBool = AtomicBool::new(false);
+pub(super) fn cursor_is_set() -> bool {
+    CURSOR_SET.load(Ordering::Acquire)
+}
 
 /// Put the backdrop under a finished frame. A dark terminal never gets here:
 /// there `Reset` stays, and with it the terminal's own transparency.
@@ -110,6 +117,7 @@ impl<S: Source> Input<S> {
     pub fn backdrop(&mut self, terminal: &mut impl Write) -> io::Result<bool> {
         if self.light && !self.cursor_set {
             self.cursor_set = true;
+            CURSOR_SET.store(true, Ordering::Release);
             if let Color::Rgb(r, g, b) = FG {
                 write!(terminal, "\x1b]12;#{r:02x}{g:02x}{b:02x}\x1b\\")?;
                 terminal.flush()?;
@@ -124,6 +132,7 @@ impl<S: Source> Input<S> {
         if self.cursor_set {
             terminal.write_all(RESET_CURSOR.as_bytes())?;
             terminal.flush()?;
+            CURSOR_SET.store(false, Ordering::Release);
         }
         while self.awaited.is_some() {
             let left = Self::PARTING.saturating_sub(self.asked.elapsed());

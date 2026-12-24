@@ -65,7 +65,7 @@ impl ExpertDefinitions {
                         EventDraft::new(
                             ce::INTERRUPTED,
                             &[id, &event.id],
-                            json!({"by":"user","call":request.payload["call"]}),
+                            crate::components::interruption::not_run("user", request),
                         ),
                     );
                     remove.push(id.clone());

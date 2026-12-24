@@ -1,5 +1,6 @@
 //! Optimistic, non-destructive catalog editing shared by frontend writers.
 //! The lock coordinates participating writers, not arbitrary external editors.
+use crate::file_lock;
 use crate::kernel::log::REDACTED;
 use serde_json::{json, Value};
 use std::io::Write;
@@ -130,8 +131,7 @@ impl Snapshot {
         let lock = options
             .open(self.path.with_extension("json.lock"))
             .map_err(|e| format!("cannot open catalog lock: {e}"))?;
-        lock.try_lock()
-            .map_err(|_| "catalog is being edited; reload and try again".to_string())?;
+        file_lock::lock(&lock, "catalog is being edited; reload and try again")?;
         if bytes(&self.path)? != self.original {
             return Err("catalog changed during setup; reload before saving".into());
         }
@@ -283,6 +283,13 @@ pub fn validate_target(spec: &Value) -> Result<(), String> {
 /// Adapters append their own path, which a query or a fragment would swallow.
 /// A login would be shown in the panel and recorded with the host name.
 pub fn validate_endpoint(address: &str) -> Result<(), String> {
+    // Parsing drops line breaks and encodes blanks, and would take what follows
+    // for a part of the address, such as a key that was copied with it. At the
+    // end, as from a variable, they do no harm.
+    let gap = |c: char| c.is_whitespace() || c.is_control();
+    if address.trim().contains(gap) {
+        return Err("the endpoint address cannot contain blanks or line breaks".into());
+    }
     let url = reqwest::Url::parse(address)
         .ok()
         .filter(|url| matches!(url.scheme(), "http" | "https") && url.host_str().is_some())

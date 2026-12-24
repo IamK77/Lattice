@@ -884,7 +884,7 @@ impl Accumulator {
     /// tell them apart from here. Splitting on a literal tag IS a guess; it is
     /// made because a gateway already guessed wrong upstream, and this is the
     /// dialect's job — knowing how one endpoint really answers.
-    fn split_inline_thinking(text: &str) -> (String, String) {
+    pub fn split_inline_thinking(text: &str) -> (String, String) {
         const OPEN: &str = "<thinking>";
         const CLOSE: &str = "</thinking>";
         let (mut reply, mut thought) = (String::new(), String::new());

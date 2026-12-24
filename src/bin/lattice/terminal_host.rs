@@ -648,6 +648,20 @@ impl Ui {
         self.browsing.forget_position();
     }
 
+    /// Text that has been read must not vanish because no more of it comes.
+    fn keep_unfinished_text(&mut self, event: &lattice::EventEnvelope) {
+        let (thinking, reply) = self.live_output.take_unfinished();
+        if !thinking.is_empty() {
+            self.push_local_card(Entry::Thinking(view::ThinkingCard {
+                call: event.id.clone(),
+                lines: thinking.lines().map(str::to_string).collect(),
+            }));
+        }
+        if !reply.is_empty() {
+            self.push_local_card(Entry::Agent(reply));
+        }
+    }
+
     fn push_local_card(&mut self, entry: Entry) {
         self.transcript_cache.get_mut().invalidate();
         match &mut self.cards {
@@ -876,17 +890,18 @@ impl Ui {
             self.browsing
                 .remap_entry(self.domain.unseen.pending.before(source));
         }
+        if self.domain.turns.fails(event) {
+            // The error comes with the reply, and belongs below what it cut
+            // off. Some adapters record that text, and then the reply has it.
+            self.live_output.card_landed(view::committed_text(event));
+            if event.payload["text"].as_str().is_none_or(str::is_empty) {
+                let thinking = core_events::reasoning_text(&event.payload);
+                self.live_output.drop_recorded_thinking(&thinking);
+                self.keep_unfinished_text(event);
+            }
+        }
         if self.domain.turns.ended() && self.domain.turns.interrupted() {
-            let (thinking, reply) = self.live_output.take_interrupted();
-            if !thinking.is_empty() {
-                self.push_local_card(Entry::Thinking(view::ThinkingCard {
-                    call: event.id.clone(),
-                    lines: thinking.lines().map(str::to_string).collect(),
-                }));
-            }
-            if !reply.is_empty() {
-                self.push_local_card(Entry::Agent(reply));
-            }
+            self.keep_unfinished_text(event);
         }
         if event.event_type != core_events::TURN_COMPLETED || self.domain.turns.ended() {
             self.live_output.round_event(&event.event_type);
@@ -1146,13 +1161,17 @@ fn tui_loop(
     mut startup: Option<StartupTrace>,
     initial: initialization::Main,
     diagnostics: &mut diagnostics::Capture,
-) -> (std::io::Result<()>, tabs::Shutdown, shutdown::Trace) {
+) -> (
+    std::thread::Result<std::io::Result<()>>,
+    tabs::Shutdown,
+    shutdown::Trace,
+) {
     let ledger = initial.main_ledger.clone();
     let (mut ui, tab_config, main_ledger) = match initial.install(&session, &mut startup) {
         Ok(initial) => initial,
         Err(error) => {
             return (
-                Err(error),
+                Ok(Err(error)),
                 tabs::Shutdown::of_main(session, ledger),
                 shutdown::Trace::start(),
             )
@@ -1173,7 +1192,9 @@ fn tui_loop(
     let way = notify::Way::of(|name| std::env::var(name).ok());
     let mut watch = notify::Watch::new(way, std::time::Instant::now());
 
-    let result = (|| {
+    // After a panic the terminal must not wait for the conversations to end,
+    // which it would if they were dropped on the way out of here.
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         input.settle()?;
         loop {
             ui.tick = ui.tick.wrapping_add(1);
@@ -1278,7 +1299,7 @@ fn tui_loop(
                 redraw = true;
             }
         }
-    })();
+    }));
     let trace = shutdown::Trace::start();
     (result, tabs.release_sessions(), trace)
 }
@@ -1424,6 +1445,30 @@ fn fold_render(ui: &mut Ui, render: RenderEvent) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Ctrl+U clears a field of a form, as in setup. Any other letter with Ctrl does
+/// nothing there: typed into a masked key, nobody would notice it.
+fn form_shortcut(ui: &mut Ui, key: ratatui::crossterm::event::KeyEvent) -> bool {
+    let KeyCode::Char(letter) = key.code else {
+        return false;
+    };
+    // AltGr arrives as Ctrl and Alt together and does type a character.
+    if !key.modifiers.contains(KeyModifiers::CONTROL) || key.modifiers.contains(KeyModifiers::ALT) {
+        return false;
+    }
+    let experts = ui.panel.active() == Some(panels::AT_EXPERTS) && ui.experts.has_form();
+    if !experts && ui.controls.form().is_none() {
+        return false;
+    }
+    // Nothing is cleared where nobody sees it: another tab can be in front.
+    match ui.panel.active() {
+        _ if letter != 'u' => {}
+        Some(panels::AT_EXPERTS) if experts => ui.experts.clear_field(),
+        Some(AT_MODELS) => ui.controls.clear_field(),
+        _ => {}
+    }
+    true
+}
+
 fn route_modal(ui: &mut Ui, session: Option<&Session>, key: KeyCode) -> bool {
     if ui.panel.active() == Some(panels::AT_GRANTS) && ui.grants.key(key, session) {
         if matches!(
@@ -1557,6 +1602,7 @@ fn on_key(
         KeyCode::PageDown if ctrl => ui.navigation = Some(tabs::Navigation::Next),
         KeyCode::PageUp if ctrl => ui.navigation = Some(tabs::Navigation::Previous),
         _ if ui.panel.active() == Some(panels::AT_GRANTS) && !key.modifiers.is_empty() => {}
+        _ if form_shortcut(ui, key) => {}
         _ if route_modal(ui, session, key.code) => {}
         // Forms keep their backwards-field navigation; the composer and
         // authorization cards use Shift+Tab without consuming the draft.

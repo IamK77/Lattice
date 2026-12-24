@@ -9,12 +9,31 @@ release. Published artifacts and their publication dates are recorded in
 
 ### Added
 
+- `lattice --resume` opens a conversation that branches from another one (`EventLog::fork` in `lattice-core`), and `lattice -c` finds it like any other. What the first conversation has running or allowed stays there: a branch starts without its permissions for the conversation, timers, watches, background commands and experts, and the model is told so with your next message.
+
+### Changed in the Rust API
+
+- `core.input.wake` can carry `quiet: true`. It tells the model something with the next request and starts no turn. `AgentLoop` and `view::activity` follow it; a loop of your own has to do the same if you use the built-in timer, watch, shell or subagent component in a branch.
+
+### Fixed
+
+- Saving a model or a preference is no longer refused with `is being edited` when nobody edits it. This happened when Lattice started a program at the same moment.
+- First-time setup refuses a paste of several lines. An address copied together with its key showed the key on the page and saved it as a part of the address. If that happened to you, look at `baseUrl` in `~/.lattice/models.json`. The line break at the end of a copied line does no harm. An address with a blank in it is refused, too.
+- Ctrl+U clears a field in the forms that add a model or an expert. Before, it typed the letter `u`, also into a key, where it cannot be seen.
+- When the model service fails in the middle of an answer, the text stays on the screen with the error below it. Before, depending on the failure, either the text or the reason was lost.
+- The card of a call that was interrupted says so, and that the outcome is unknown, or that it was not run. Before, it kept spinning, for example after you stopped a call to an MCP server. A folded group says `changed nothing` only if every call in it has a result, and counts the calls that were stopped.
+- After a crash of the interface, or a signal such as `TERM` or `HUP`, the terminal is as it was before Lattice. Before, it stayed in the mode of the interface until you typed `reset`. After a crash, Lattice ends the conversations as it does when you leave, so that a running command is stopped, and says where the message is.
+- The line that sums up a question about an installation says when a component is written by the model, and under which name it would be installed. Clients of `lattice serve` show it, and it is kept with the grant.
+
+## [0.4.0]
+
+### Added
+
 - The terminal interface calls you when a turn has ended, or when Lattice asks for permission, and its window is not the one in use. iTerm2, Ghostty, WezTerm and kitty show a system notification with the name of the project directory, and nothing of the conversation; other terminals, and tmux, ring the bell. Where a terminal does not report which window is in use, half a minute without a key or the mouse counts. A turn that you stop yourself does not call. `/notify off` turns it off, and the choice is kept.
 - An assembly of your own can keep commands to one directory (`root` for the shell component), prepare the shell for a run that nobody watches (`unattended`), keep names such as `.git` from being written (`readOnly` for `fs-write`), and let only its own rules allow commands (`rulesOnly` for `operations`).
 - `lattice -p "TASK"` does one task without a terminal, prints the answer, and exits, for scripts and CI. It reads and searches the working directory, and does more only as far as `--allow` says. The exit code tells an answer from a failure, `--output json` and `--output events` give the details, and `--resume` goes on with the conversation. See [Use Lattice in scripts and CI](docs/guides/scripts-and-ci.md).
 - Lattice can use the tools of MCP servers, both those that run on your machine and those that are reached over HTTP, with a token in a header if they want one. `lattice mcp add` shows what will run or where it will connect and which tools there are, and records what you confirm. Every call asks, unless you allow a tool in `~/.lattice/mcp.json`, and a tool that describes itself differently later is not called until you have confirmed it again. `lattice -p` takes `--allow tool:<name>`. See [Connect MCP servers](docs/guides/mcp-servers.md).
 - Lattice knows the context window, output limit, image input and thinking levels of 21 more models of Anthropic, OpenAI, Google, DeepSeek, Moonshot, Z.AI, Alibaba Cloud, MiniMax and xAI, so setup does not ask for them. Six of them charge a higher price for a whole request when its input is long: Claude Haiku 5.5 five times as much above 100,000 tokens, the four of OpenAI twice for input above 272,000, and Grok 4.7 a higher rate above 200,000. Automatic compaction starts later than that. To compact earlier, put a smaller `profile.contextWindow` into the model's entry. See [Models that Lattice knows](docs/guides/model-providers.md#models-that-lattice-knows).
-- `lattice --resume` opens a conversation that branches from another one (`EventLog::fork` in `lattice-core`), and `lattice -c` finds it like any other. What the first conversation has running or allowed stays there: a branch starts without its permissions for the conversation, timers, watches, background commands and experts, and the model is told so with your next message.
 
 ### Changed
 
@@ -38,7 +57,6 @@ release. Published artifacts and their publication dates are recorded in
 
 - `core.control.deadline_exceeded` (`core_events::DEADLINE_EXCEEDED`) is a new event: a component ran past its `handleTimeoutMs` and was told to stop. It does not end the call. The kernel records a `core.control.interrupted` event with `by: "deadline"` only if the component does not answer within the grace period. Lattice 0.3.0 opens ledgers with the new event.
 - A model that runs out of time and stops still ends its turn with `TurnOutcome::Unanswered`, but the event that caused the turn's end can be a different one. If the adapter says within the grace period how far it got, it is that answer, a `core.model.call_completed` with the status `cancelled`, and no longer a `core.control.interrupted` whose `reason` you can show. In that case take the reason from the `core.control.deadline_exceeded` event with the same request among its `causes`; it has the `component` and its `timeoutMs`. For every other `Unanswered`, the interruption and its `reason` are there as before. An answer that is complete after all, within the grace period, counts as one.
-- `core.input.wake` can carry `quiet: true`. It tells the model something with the next request and starts no turn. `AgentLoop` and `view::activity` follow it; a loop of your own has to do the same if you use the built-in timer, watch, shell or subagent component in a branch.
 - `view::activity::Outcome` has a new variant, `Failed`.
 - `View::tabs` returns a list of `view::Tab` instead of a finished line of text.
 - `view::authorization_request` returns the parts of a permission request, and `view::AuthorizationPrompt` holds them in `asks` instead of a text in `description`. `view::authorization_description` still returns one text, in new words.

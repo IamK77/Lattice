@@ -54,7 +54,7 @@ messages! {
     SelectHelp, MultiHelp, InputHelp, SecretHelp, ConfirmHelp, Yes, No, Unknown, Enabled, Disabled,
     Home, Provider, Service, ServiceNotice, StandardApiNotice, ManualModelsNotice, Custom, RepairEntry, RepairLaunch, UnsafeCatalog, CheckAgain, LaunchOverride,
     Protocol, Recommended, Compatibility, Endpoint, ConnectionSummary, ConnectionMenu, UseConnection, EditConnection, CredentialMenu, LocalKey, EnvKey, ApiKey, EnvName, KeyWarning, HttpWarning, ReplaceKey,
-    BadUrl, BadModel, BadName, DuplicateName, BadKey, BadEnv, BadTokens, BadUsage, BadEffort,
+    BadUrl, BadModel, BadName, DuplicateName, BadKey, BadEnv, BadTokens, BadUsage, BadEffort, PasteSingle,
     ModelMenu, FetchModels, ManualModel, CachedModels, KeepModel, DiscoveryNotice, DiscoveryFailed, EmptyModels, AvailableModels, ModelIdentifier,
     Review, ReviewSummary, LocalName, DefaultModel, SetDefault, KeepDefault, CredentialLocal, CredentialEnv, SaveContinue, EditModel, EditCapabilities, EditName, ToggleDefault, EditProvider, HomeBack,
     CapabilitiesTitle, CapabilitiesMenu, LimitsMissing, EditLimits, SelectCapabilities, EditEffort, Advanced, ContextWindow, OutputLimit, ImageInput, EffortRungs, WebSearch, ImageGeneration, UsageMapping,

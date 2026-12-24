@@ -141,6 +141,12 @@ impl Completion {
                 .is_some_and(|end| event.id == end.id || event.causes.contains(&end.id))
     }
 
+    /// Whether this is the end of the current call, with an error.
+    pub fn fails(&self, event: &EventEnvelope) -> bool {
+        let end = self.pending.as_ref();
+        end.is_some_and(|end| end.id == event.id && end.outcome == Outcome::Failed)
+    }
+
     pub fn ends_activity(&self, turn: usize) -> bool {
         self.finished_turn.is_none_or(|finished| finished == turn)
     }

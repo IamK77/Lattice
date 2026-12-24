@@ -117,35 +117,36 @@ impl Terminal {
     }
     fn wait(&mut self, text: &str) {
         let deadline = Instant::now() + Duration::from_secs(30);
-        loop {
-            if String::from_utf8_lossy(&self.bytes[self.mark..]).contains(text) {
-                return;
-            }
-            let next = self
-                .output
-                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-                .unwrap_or_else(|_| {
-                    panic!(
-                        "missing {text:?}; terminal output: {}",
-                        String::from_utf8_lossy(&self.bytes)
-                    )
-                });
-            // Some terminal backends query cursor position; emulate the terminal response.
-            let query_start = self.bytes.len().saturating_sub(3);
-            self.bytes.extend_from_slice(&next);
-            self.parser.process(&next);
-            if self.bytes[query_start..]
-                .windows(4)
-                .any(|w| w == b"\x1b[6n")
-            {
-                let (row, col) = self.parser.screen().cursor_position();
-                write!(self.master, "\x1b[{};{}R", row + 1, col + 1).unwrap();
-            }
-            assert!(
-                self.bytes.len() < 2_000_000,
-                "unexpected unbounded terminal output"
-            );
+        while !String::from_utf8_lossy(&self.bytes[self.mark..]).contains(text) {
+            self.take_more(text, deadline);
         }
+    }
+    /// Take what comes next, whatever it is, while waiting for `text`.
+    fn take_more(&mut self, text: &str, deadline: Instant) {
+        let next = self
+            .output
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .unwrap_or_else(|_| {
+                panic!(
+                    "missing {text:?}; terminal output: {}",
+                    String::from_utf8_lossy(&self.bytes)
+                )
+            });
+        // Some terminal backends query cursor position; emulate the terminal response.
+        let query_start = self.bytes.len().saturating_sub(3);
+        self.bytes.extend_from_slice(&next);
+        self.parser.process(&next);
+        if self.bytes[query_start..]
+            .windows(4)
+            .any(|w| w == b"\x1b[6n")
+        {
+            let (row, col) = self.parser.screen().cursor_position();
+            write!(self.master, "\x1b[{};{}R", row + 1, col + 1).unwrap();
+        }
+        assert!(
+            self.bytes.len() < 2_000_000,
+            "unexpected unbounded terminal output"
+        );
     }
     fn wait_prompt(&mut self, text: &str) {
         let previous = self.mark;
