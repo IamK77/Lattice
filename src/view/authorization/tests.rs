@@ -50,6 +50,41 @@ fn a_command_is_shown_as_it_is_and_the_wider_permission_says_what_it_covers() {
 }
 
 #[test]
+fn the_command_of_an_expert_says_whose_it_is_and_that_permission_is_shared() {
+    let asked = |grants: Value| {
+        json!({
+            "tool": "Run", "expert": {"name": "worker", "job": 3}, "grants": grants,
+            "summary": "Execute this shell operation: cargo test",
+        })
+    };
+    let wide = asked(json!([prefix(&["cargo", "test"])]));
+    let arguments = json!({"command": "cargo test", "cwd": "/work", "background": true});
+    let request = authorization_request(&wide, &arguments);
+    assert_eq!(request.title, "Let the expert worker run this command?");
+    assert_eq!(
+        request.notes,
+        [
+            "The expert is job 3.",
+            "In /work",
+            "In the background: it ends with the expert at the latest."
+        ]
+    );
+    assert_eq!(
+        request.beyond,
+        "here and for every expert, in any directory, whatever the program does"
+    );
+    let exact = asked(json!([{"kind": "exact_arguments", "tool": "Run"}]));
+    let exact = authorization_request(&exact, &Value::Null);
+    assert_eq!(exact.beyond, "here and for every expert");
+    // A name is somebody else's text.
+    let mut odd = asked(json!([]));
+    odd["expert"]["name"] = json!("a\nb\u{202e}");
+    let odd = authorization_request(&odd, &Value::Null);
+    assert_eq!(odd.title, "Let the expert a b\\u{202e} run this command?");
+    assert_eq!(odd.beyond, "");
+}
+
+#[test]
 fn a_permission_of_a_kind_this_version_does_not_know_is_shown_and_not_left_out() {
     let grant = json!({"kind": "tool", "tool": "Search", "fingerprint": "abc"});
     let asked = json!({"tool": "Search", "summary": "q", "grants": [grant]});

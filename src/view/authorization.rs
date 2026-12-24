@@ -51,9 +51,21 @@ pub fn authorization_request(payload: &Value, arguments: &Value) -> Authorizatio
         if let Some(directory) = arguments["cwd"].as_str() {
             request.notes.push(format!("In {directory}"));
         }
+        let expert = payload["expert"].as_object();
         if arguments["background"] == true {
-            let runs_on = "In the background: it keeps running when you interrupt.";
+            let runs_on = match expert {
+                None => "In the background: it keeps running when you interrupt.",
+                // It runs in the expert's own stream, which closes after it
+                Some(_) => "In the background: it ends with the expert at the latest.",
+            };
             request.notes.push(runs_on.into());
+        }
+        if let Some(expert) = expert {
+            let name = expert.get("name").and_then(Value::as_str).unwrap_or("?");
+            let job = expert.get("job").map(Value::to_string).unwrap_or_default();
+            // In the title: a long command would push a note off the card.
+            request.title = format!("Let the expert {name} run this command?");
+            request.notes.insert(0, format!("The expert is job {job}."));
         }
         request.covers = covers(grants);
         if grants.is_empty() {
@@ -62,6 +74,14 @@ pub fn authorization_request(payload: &Value, arguments: &Value) -> Authorizatio
                 .push("A rule in your configuration asks for this every time.".into());
         } else if grants.iter().any(|grant| grant["kind"] == "command_prefix") {
             request.beyond = "in any directory, whatever the program does".into();
+        }
+        if expert.is_some() && !grants.is_empty() {
+            // The permission is the conversation's, not that expert's
+            let shared = "here and for every expert";
+            request.beyond = match request.beyond.as_str() {
+                "" => shared.into(),
+                beyond => format!("{shared}, {beyond}"),
+            };
         }
     } else if payload["confirmation"] == "expert-delete" {
         request.title = "Delete this expert?".into();

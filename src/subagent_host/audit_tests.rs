@@ -153,6 +153,7 @@ fn empty_request_batches_still_advance_the_poll_cursor() {
             Ok(RequestBatch {
                 through: 100,
                 requests: Vec::new(),
+                stopped: Vec::new(),
             })
         }
         fn open_detached(&mut self, _: &str, _: &str) -> Result<Kernel, String> {
@@ -187,7 +188,7 @@ fn a_closed_input_without_a_reply_is_not_success() {
     .unwrap();
     let report = run_expert_turn(&mut kernel, &Mutex::new(JobState::default()), |_| false).unwrap();
     match report.outcome {
-        ExpertOutcome::Failure(error) => assert_eq!(error["code"], "ask.no_reply"),
+        job::ExpertOutcome::Failure(error) => assert_eq!(error["code"], "ask.no_reply"),
         other => panic!("closed input must report failure, got {other:?}"),
     }
     kernel.shutdown();
@@ -263,7 +264,7 @@ fn a_quiet_expert_waits_for_external_input_instead_of_reporting_an_empty_answer(
         true
     });
     assert!(
-        matches!(answer.unwrap().outcome, ExpertOutcome::Success(text) if text == "after wake")
+        matches!(answer.unwrap().outcome, job::ExpertOutcome::Success(text) if text == "after wake")
     );
     assert_eq!(waits, 1);
     kernel.shutdown();

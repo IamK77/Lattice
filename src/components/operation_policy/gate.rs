@@ -2,8 +2,9 @@ use std::collections::{HashMap, HashSet};
 
 use serde_json::{json, Value};
 
+use crate::components::branch::Branch;
 use crate::components::{
-    browser_tools, expert_definitions, interface_permissions, interruption, trust_policy,
+    browser_tools, expert_definitions, interface_permissions, interruption, subagent, trust_policy,
 };
 use crate::contracts::event::EventTypeDecl;
 use crate::{
@@ -23,6 +24,10 @@ pub fn manifest() -> ComponentManifest {
         PortDecl::new("review", &[ce::TOOL_EXEC_STARTED]),
         PortDecl::new("answer", &[ce::EXTERNAL_INPUT]),
         PortDecl::new("control", &[ce::INTERRUPTED]),
+        // Commands of experts. They are judged like those of this stream, and
+        // a decision is all that comes of it here: the expert runs them. Not
+        // by their types, which only an assembly with experts has.
+        PortDecl::new("experts", &["*"]),
     ];
     manifest.outputs = vec![
         PortDecl::new("forward", &[ce::TOOL_EXEC_STARTED]),
@@ -50,6 +55,13 @@ pub fn manifest() -> ComponentManifest {
 struct Pending {
     request: EventEnvelope,
     proposals: Vec<GrantMatcher>,
+}
+
+/// Whether this is the command of an expert. It is called in the expert's own
+/// stream, so here it must neither be forwarded to a tool nor be given the
+/// outcome of a call: this stream would run it, or answer a call it never made.
+fn from_expert(request: &EventEnvelope) -> bool {
+    request.event_type == subagent::PERMISSION_REQUESTED
 }
 
 pub struct OperationPolicy {
@@ -174,10 +186,12 @@ impl OperationPolicy {
             )
             .with_reason(reason),
         );
-        ctx.emit(
-            "forward",
-            EventDraft::new(ce::TOOL_EXEC_STARTED, &causes, request.payload.clone()),
-        );
+        if !from_expert(request) {
+            ctx.emit(
+                "forward",
+                EventDraft::new(ce::TOOL_EXEC_STARTED, &causes, request.payload.clone()),
+            );
+        }
         self.settled.insert(request.id.clone());
     }
 
@@ -201,11 +215,129 @@ impl OperationPolicy {
             )
             .with_reason(message),
         );
-        ctx.emit("verdict", EventDraft::new(ce::TOOL_EXEC_COMPLETED, &causes, json!({
-            "call":request.payload["call"],"status":"error",
-            "error":{"code":"operation.denied","message":message,"blame":"request","retryable":false,"transient":false}
-        })));
+        if !from_expert(request) {
+            ctx.emit("verdict", EventDraft::new(ce::TOOL_EXEC_COMPLETED, &causes, json!({
+                "call":request.payload["call"],"status":"error",
+                "error":{"code":"operation.denied","message":message,"blame":"request","retryable":false,"transient":false}
+            })));
+        }
         self.settled.insert(request.id.clone());
+    }
+
+    /// Whether the commands of this request are for this gate to judge.
+    fn judges_command(&self, request: &EventEnvelope, tool: &str) -> bool {
+        // The gate of the expert has already said that this one is.
+        from_expert(request) || self.shell_tools.iter().any(|name| name == tool)
+    }
+
+    /// What the rules and the permissions of this conversation say about a
+    /// request, before anybody is asked.
+    fn standing(&self, request: &EventEnvelope) -> Decision {
+        let tool = request.payload["tool"].as_str().unwrap_or_default();
+        let arguments = &request.payload["arguments"];
+        let grants = self.grants.matchers();
+        if self.judges_command(request, tool) {
+            let script = arguments["command"].as_str().unwrap_or_default();
+            return Invocation::parse(script).decision(&self.rules, &grants, tool, arguments);
+        }
+        match ToolRule::find(&self.tool_rules, tool) {
+            Some(rule)
+                if rule.decision == Decision::Prompt
+                    && !self.rules_only
+                    && rule.granted(&grants, tool, arguments) =>
+            {
+                Decision::Allow
+            }
+            Some(rule) => rule.decision,
+            None => Decision::Prompt,
+        }
+    }
+
+    /// Let go of the questions that what was just allowed answers as well, in
+    /// the order they were asked. Live permission does not count: it never
+    /// answers a question that is already on the screen.
+    fn release(&mut self, answer: &EventEnvelope, ctx: &mut Ctx) -> Result<(), String> {
+        let mut covered: Vec<_> = self
+            .pending
+            .values()
+            .filter(|pending| self.standing(&pending.request) == Decision::Allow)
+            .map(|pending| (pending.request.seq, pending.request.id.clone()))
+            .collect();
+        covered.sort();
+        for (_, id) in covered {
+            let Some(pending) = self.pending.remove(&id) else {
+                continue;
+            };
+            if self.stopped(&pending.request, ctx)? {
+                self.interrupt(&pending.request, ctx)?;
+                continue;
+            }
+            self.forward(
+                &pending.request,
+                Some(answer),
+                "Covered by what the user has just allowed for this conversation",
+                json!({"scope":"flow"}),
+                ctx,
+            );
+        }
+        Ok(())
+    }
+
+    /// An expert is over: nobody waits for the answers to its questions.
+    fn withdraw(&mut self, notice: &EventEnvelope, ctx: &mut Ctx) {
+        let job = &notice.payload["job"];
+        let mut over: Vec<_> = self
+            .pending
+            .values()
+            .map(|pending| &pending.request)
+            .filter(|request| from_expert(request) && request.payload["job"] == *job)
+            .map(|request| (request.seq, request.id.clone()))
+            .collect();
+        over.sort();
+        for (_, id) in over {
+            if self.pending.remove(&id).is_some() {
+                self.cancel(&id, "The expert ended before this was decided", ctx);
+            }
+        }
+    }
+
+    /// The one ending of an expert's question that nobody decided.
+    fn cancel(&mut self, request: &str, reason: &str, ctx: &mut Ctx) {
+        let decision = json!({"held":request,"verdict":"cancelled"});
+        ctx.emit(
+            "decision",
+            EventDraft::new(DECISION, &[request], decision).with_reason(reason),
+        );
+        self.settled.insert(request.to_owned());
+    }
+
+    /// Experts do not outlive the program. Questions that one of them left are
+    /// not asked again, and nothing else would end them.
+    fn cancel_left_over(&mut self, ctx: &mut Ctx) -> std::io::Result<()> {
+        let branch = Branch::of(ctx.log())?;
+        let (mut asked, mut decided) = (Vec::new(), HashSet::new());
+        let mut restored = false;
+        ctx.log().scan_back_headers(|header, _| {
+            match header.event_type.as_str() {
+                subagent::PERMISSION_REQUESTED => asked.push((header.seq, header.id.clone())),
+                DECISION => decided.extend(header.causes.iter().cloned()),
+                // A gate says so when it is restored, and has done this before.
+                STATE => restored = true,
+                ce::STREAM_OPENED | ce::STREAM_RESUMED if restored => return Ok(Some(())),
+                _ => {}
+            }
+            Ok(None)
+        })?;
+        for (seq, id) in asked.into_iter().rev() {
+            if !decided.contains(&id) {
+                let reason = match branch.left(seq) {
+                    true => "The expert belongs to the conversation that this one branches from",
+                    false => "The program ended before this was decided",
+                };
+                self.cancel(&id, reason, ctx);
+            }
+        }
+        Ok(())
     }
 
     fn review(&mut self, request: &EventEnvelope, ctx: &mut Ctx) -> Result<(), String> {
@@ -232,7 +364,7 @@ impl OperationPolicy {
             return Ok(());
         }
         let tool = request.payload["tool"].as_str().unwrap_or_default();
-        if !self.shell_tools.iter().any(|name| name == tool) {
+        if !self.judges_command(request, tool) {
             if let Some(rule) = ToolRule::find(&self.tool_rules, tool).cloned() {
                 return self.review_tool(request, tool, &rule, ctx);
             }
@@ -259,7 +391,7 @@ impl OperationPolicy {
             return Ok(());
         };
         let invocation = Invocation::parse(script);
-        let decision = invocation.decision(&self.rules, &self.grants.matchers(), tool, arguments);
+        let decision = self.standing(request);
         if decision == Decision::Forbidden {
             self.deny(
                 request,
@@ -295,12 +427,11 @@ impl OperationPolicy {
             return Ok(());
         }
         if !self.ask {
-            self.deny(
-                request,
-                None,
-                "This operation is not granted and the unattended policy does not ask",
-                ctx,
-            );
+            let message = match from_expert(request) {
+                true => super::NOBODY_TO_ASK,
+                false => "This operation is not granted and the unattended policy does not ask",
+            };
+            self.deny(request, None, message, ctx);
             return Ok(());
         }
         // An explicit prompt rule outranks a stored allow rule. Do not offer a
@@ -322,12 +453,20 @@ impl OperationPolicy {
                 proposals: proposals.clone(),
             },
         );
-        ctx.emit("request", EventDraft::new(AUTH_REQUESTED, &[&request.id], json!({
+        let mut question = json!({
             "request":request.id,"held":request.id,"key":request.id,"tool":tool,
             "summary":format!("Execute this shell operation: {script}"),
             "commands":invocation.commands,"decomposed":invocation.decomposed,"grants":proposals,
             "grantScope":"This flow, including after reopening. Prefix grants do not restrict trailing arguments, working directory, or executable contents."
-        })));
+        });
+        if from_expert(request) {
+            question["expert"] =
+                json!({"name":request.payload["expert"],"job":request.payload["job"]});
+        }
+        ctx.emit(
+            "request",
+            EventDraft::new(AUTH_REQUESTED, &[&request.id], question),
+        );
         Ok(())
     }
 
@@ -341,20 +480,20 @@ impl OperationPolicy {
         ctx: &mut Ctx,
     ) -> Result<(), String> {
         let arguments = &request.payload["arguments"];
-        let allowed = match rule.decision {
+        let allowed = match self.standing(request) {
             Decision::Forbidden => {
                 self.deny(request, None, "A configured rule forbids this tool", ctx);
                 return Ok(());
             }
-            Decision::Allow => Some((
+            Decision::Allow if rule.decision == Decision::Allow => Some((
                 "A configured rule allows this tool",
                 json!({"scope":"rule"}),
             )),
-            Decision::Prompt if self.rules_only => None,
-            Decision::Prompt if rule.granted(&self.grants.matchers(), tool, arguments) => Some((
+            Decision::Allow => Some((
                 "The user allowed this tool for the conversation",
                 json!({"scope":"flow"}),
             )),
+            Decision::Prompt if self.rules_only => None,
             Decision::Prompt => {
                 interface_permissions::allowance(ctx.log(), request, &self.sources.interfaces)
                     .map_err(|e| e.to_string())?
@@ -398,6 +537,18 @@ impl OperationPolicy {
     }
 
     fn stopped(&self, request: &EventEnvelope, ctx: &Ctx) -> Result<bool, String> {
+        if from_expert(request) {
+            // Like a command in the background, an expert there goes on when
+            // the person interrupts, and what it asks can still be answered.
+            if request.payload["background"] == true {
+                return Ok(false);
+            }
+            // Otherwise the call that waits for the expert is what was stopped.
+            let sent = request.causes.first().ok_or("no call sent this expert")?;
+            let sent = ctx.log().get(sent).map_err(|e| e.to_string())?;
+            let sent = sent.ok_or("the call that sent this expert is not recorded")?;
+            return self.stopped(&sent, ctx);
+        }
         if ctx
             .log()
             .has_outcome(&request.id)
@@ -409,6 +560,11 @@ impl OperationPolicy {
     }
 
     fn interrupt(&mut self, request: &EventEnvelope, ctx: &mut Ctx) -> Result<(), String> {
+        if from_expert(request) {
+            let reason = "The user stopped the expert before this was decided";
+            self.cancel(&request.id, reason, ctx);
+            return Ok(());
+        }
         if !ctx
             .log()
             .has_outcome(&request.id)
@@ -493,13 +649,13 @@ impl OperationPolicy {
                 self.interrupt(&pending.request, ctx)?;
                 return Ok(());
             }
+            // The host answers for an expert's gate, and says what was decided
+            // and by whom. A person's answer gives no reason.
+            let said = answer.payload["reason"].as_str();
             if answer.payload["approve"] != true {
-                self.deny(
-                    &pending.request,
-                    Some(answer),
-                    "The user refused this operation. Do not retry it through another tool.",
-                    ctx,
-                );
+                let refused =
+                    "The user refused this operation. Do not retry it through another tool.";
+                self.deny(&pending.request, Some(answer), said.unwrap_or(refused), ctx);
             } else if answer.payload["scope"] == "flow" && pending.proposals.is_empty() {
                 self.deny(
                     &pending.request,
@@ -514,10 +670,13 @@ impl OperationPolicy {
                 self.forward(
                     &pending.request,
                     Some(answer),
-                    "The user approved this operation",
+                    said.unwrap_or("The user approved this operation"),
                     json!({"scope":answer.payload["scope"].as_str().unwrap_or("once")}),
                     ctx,
                 );
+                if answer.payload["scope"] == "flow" {
+                    self.release(answer, ctx)?;
+                }
             }
         } else if matches!(
             question.event_type.as_str(),
@@ -592,6 +751,10 @@ impl OperationPolicy {
 impl Component for OperationPolicy {
     fn restore(&mut self, ctx: &mut Ctx) {
         self.restored_through = ctx.log().snapshot_end();
+        if let Err(error) = self.cancel_left_over(ctx) {
+            ctx.fail("cancel questions of experts", error.to_string(), &[]);
+            return;
+        }
         if self.rules_only {
             return;
         }
@@ -614,6 +777,11 @@ impl Component for OperationPolicy {
     fn handle(&mut self, port: &str, event: &EventEnvelope, ctx: &mut Ctx) {
         let result = match port {
             "review" => self.review(event, ctx),
+            "experts" if from_expert(event) => self.review(event, ctx),
+            "experts" if event.event_type == subagent::PERMISSION_WITHDRAWN => {
+                self.withdraw(event, ctx);
+                Ok(())
+            }
             "answer" => self.answer(event, ctx),
             "control" => {
                 let pending = std::mem::take(&mut self.pending);

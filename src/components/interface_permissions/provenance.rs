@@ -1,12 +1,15 @@
 //! Resolve work provenance, never arbitrary conversational ancestry.
 //! Model material is history; `workInputs` names only inputs consumed by the
 //! active work. Authorization answers and cross-stream origins confer nothing.
+//! What an expert asks for is the work of the call that sent it, which is in
+//! this stream; what happened in the expert's own stream is never looked at.
 
 use std::collections::{BTreeSet, HashSet};
 use std::io;
 
 use serde::Serialize;
 
+use crate::components::subagent;
 use crate::{core_events as ce, EventEnvelope, LogReader};
 
 use super::current_snapshot;
@@ -115,6 +118,11 @@ fn origins(
                 }
                 ce::TOOL_EXEC_COMPLETED => {
                     parent.event_type == ce::TOOL_EXEC_STARTED
+                        && parent.payload["call"] == event.payload["call"]
+                }
+                subagent::PERMISSION_REQUESTED => {
+                    parent.event_type == ce::TOOL_EXEC_STARTED
+                        && subagent::sends_an_expert(&parent.payload["tool"])
                         && parent.payload["call"] == event.payload["call"]
                 }
                 ce::WAKE => matches!(parent.event_type.as_str(), ce::TOOL_EXEC_STARTED | ce::WAKE),
@@ -261,6 +269,59 @@ mod tests {
             event: "a".into(),
         });
         assert!(resolve(vec![], &child).is_empty());
+    }
+
+    #[test]
+    fn a_question_of_an_expert_follows_only_the_call_that_sent_it() {
+        let a = event("a", ce::USER_MESSAGE, "ui", &[], json!({"interface":"a"}));
+        let b = event("b", ce::USER_MESSAGE, "ui", &[], json!({"interface":"b"}));
+        let q = event(
+            "q",
+            ce::MODEL_CALL_STARTED,
+            "loop",
+            &["a"],
+            json!({"workInputs":["a"]}),
+        );
+        let r = event("r", ce::MODEL_CALL_COMPLETED, "model", &["q"], json!({}));
+        let started = |id: &str, tool: &str| {
+            event(
+                id,
+                ce::TOOL_EXEC_STARTED,
+                "loop",
+                &["r"],
+                json!({"call":id,"tool":tool}),
+            )
+        };
+        let asks = |causes: &[&str], call: &str| {
+            let mut asks = event(
+                "asks",
+                subagent::PERMISSION_REQUESTED,
+                "subagent",
+                causes,
+                json!({"call":call,"tool":"Run"}),
+            );
+            asks.origin = Some(crate::contracts::event::StreamRef {
+                stream: "flow-sub-1".into(),
+                event: "b".into(),
+            });
+            asks
+        };
+        let ledger = || {
+            vec![
+                a.clone(),
+                b.clone(),
+                q.clone(),
+                r.clone(),
+                started("sent", "ask"),
+                started("other", "Run"),
+            ]
+        };
+        let from = |causes: &[&str], call: &str| resolve(ledger(), &asks(causes, call));
+        assert_eq!(from(&["sent"], "sent"), BTreeSet::from(["a".into()]));
+        assert!(from(&["sent"], "another call").is_empty());
+        assert!(from(&["other"], "other").is_empty(), "no expert was sent");
+        assert!(from(&["b"], "sent").is_empty(), "a message sends nobody");
+        assert!(from(&[], "sent").is_empty(), "the origin is no source");
     }
 
     #[test]

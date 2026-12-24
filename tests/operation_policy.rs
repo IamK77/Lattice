@@ -298,6 +298,96 @@ fn duplicate_answers_and_answers_after_cancellation_do_not_execute_again() {
         .is_empty());
 }
 
+/// Three questions at once, and one answer that covers two of them.
+#[test]
+fn an_answer_for_the_conversation_also_answers_what_it_covers_in_the_queue() {
+    let ask = json!({"stance":"ask","rules":[
+        {"pattern":["git","push","origin","prod"],"decision":"prompt"}]});
+    let mut kernel = start(None, ask);
+    for (id, script) in [
+        ("other", "git push upstream main"),
+        ("ruled", "git push origin prod"),
+        ("late", "git push origin dev"),
+        ("asked", "git push origin main"),
+        ("last", "git push origin docs"),
+    ] {
+        call(&mut kernel, id, script);
+    }
+    let question = |kernel: &Kernel, id: &str| {
+        let all = events(kernel);
+        let held = all.iter().rfind(|e| {
+            e.event_type == ce::TOOL_EXEC_STARTED && e.source == "ui" && e.payload["call"] == id
+        });
+        let held = held.unwrap().id.clone();
+        all.into_iter()
+            .find(|e| e.event_type == op::AUTH_REQUESTED && e.payload["held"] == held)
+            .unwrap()
+    };
+    // Once is once.
+    let last = question(&kernel, "last");
+    answer(&mut kernel, &last, true, "once");
+    assert_eq!(executed(&kernel), ["last"]);
+    let asked = question(&kernel, "asked");
+    answer(&mut kernel, &asked, true, "flow");
+    assert_eq!(
+        executed(&kernel),
+        ["last", "asked", "late"],
+        "the other remote is not covered, and a rule that asks still asks"
+    );
+    // The question is over: a late answer to it does nothing.
+    let late = question(&kernel, "late");
+    answer(&mut kernel, &late, false, "once");
+    assert_eq!(executed(&kernel).len(), 3);
+    for id in ["ruled", "other"] {
+        let open = question(&kernel, id);
+        answer(&mut kernel, &open, true, "once");
+    }
+    assert_eq!(
+        executed(&kernel),
+        ["last", "asked", "late", "ruled", "other"]
+    );
+}
+
+/// Turning permission on does not answer a card that is there already, and
+/// neither does an answer to another one.
+#[test]
+fn live_permission_does_not_answer_what_is_in_the_queue() {
+    let mut kernel = start(None, json!({"stance":"ask"}));
+    let say = |kernel: &mut Kernel, payload: Value| {
+        kernel
+            .injector("ui")
+            .emit("answer", EventDraft::new(ce::EXTERNAL_INPUT, &[], payload));
+        settle(kernel);
+        latest(kernel, ce::EXTERNAL_INPUT).id
+    };
+    say(
+        &mut kernel,
+        json!({"channel":ip::CHANNEL,"interface":"terminal","action":"open"}),
+    );
+    let work = say(
+        &mut kernel,
+        json!({"channel":"work","interface":"terminal","workInput":true}),
+    );
+    for (id, script) in [("a", "make a"), ("b", "git push origin main")] {
+        kernel.injector("ui").emit(
+            "call",
+            EventDraft::new(
+                ce::TOOL_EXEC_STARTED,
+                &[&work],
+                json!({"call":id,"tool":"Run","arguments":{"command":script}}),
+            ),
+        );
+        settle(&mut kernel);
+    }
+    say(
+        &mut kernel,
+        json!({"channel":ip::CHANNEL,"interface":"terminal","action":"set","enabled":true}),
+    );
+    let question = latest(&kernel, op::AUTH_REQUESTED);
+    answer(&mut kernel, &question, true, "flow");
+    assert_eq!(executed(&kernel), ["b"]);
+}
+
 #[test]
 fn bare_shell_and_unqualified_push_grants_do_not_broaden_later_requests() {
     for (first, later) in [

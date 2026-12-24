@@ -31,11 +31,10 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use crate::kernel::host::StopHandle;
-
 use serde_json::{json, Value};
 
-use crate::components::subagent::{CANCEL_REQUESTED, STREAM_REQUESTED};
+use crate::components::subagent::{self, CANCEL_REQUESTED, STREAM_REQUESTED};
+use crate::components::{interruption, operation_policy};
 use crate::contracts::core_events as ce;
 use crate::contracts::event::{EventDraft, EventEnvelope};
 use crate::kernel::host::{Injector, Kernel};
@@ -48,11 +47,17 @@ pub const SUBAGENT_INSTANCE: &str = "subagent";
 /// Default instance name that speaks the first message into an expert's stream.
 pub const ENTRY_INSTANCE: &str = "ui";
 
+mod job;
+use job::{ExpertReport, Job, JobState, Jobs, Work};
+
 /// A request scan advances over unrelated events without copying their bodies.
 #[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct RequestBatch {
     pub through: u64,
     pub requests: Vec<EventEnvelope>,
+    /// Which of them the person interrupted before they were read here.
+    #[serde(default)]
+    pub stopped: Vec<String>,
 }
 
 fn request_batch(reader: &crate::LogReader, from_seq: u64) -> Result<RequestBatch, String> {
@@ -80,7 +85,7 @@ fn request_batch(reader: &crate::LogReader, from_seq: u64) -> Result<RequestBatc
         })
         .map_err(|e| e.to_string())?;
     ids.reverse();
-    let requests = ids
+    let requests: Vec<EventEnvelope> = ids
         .into_iter()
         .map(|id| {
             reader
@@ -89,7 +94,28 @@ fn request_batch(reader: &crate::LogReader, from_seq: u64) -> Result<RequestBatc
                 .ok_or_else(|| format!("subagent request {id} missing from history"))
         })
         .collect::<Result<_, _>>()?;
-    Ok(RequestBatch { through, requests })
+    let mut stopped = Vec::new();
+    for request in &requests {
+        // Only an expert that is waited for: one in the background is not
+        // stopped by an interruption, whether it has begun or not.
+        if request.event_type != STREAM_REQUESTED || request.payload["background"] != false {
+            continue;
+        }
+        let Some(sent) = request.causes.first() else {
+            continue;
+        };
+        let sent = reader.get(sent).map_err(|e| e.to_string())?;
+        if let Some(sent) = sent {
+            if interruption::covers(reader, &sent).map_err(|e| e.to_string())? {
+                stopped.push(request.id.clone());
+            }
+        }
+    }
+    Ok(RequestBatch {
+        through,
+        requests,
+        stopped,
+    })
 }
 
 /// What this half needs from whatever is holding the streams.
@@ -117,6 +143,16 @@ pub trait Streams {
     /// An injector bound to one instance in a stream, owned, so it can be moved
     /// onto the expert's thread and used when the work is done.
     fn injector_for(&self, stream: &str, instance: &str) -> Option<Injector>;
+    /// Have `follow` called with every event of that stream from now on, as it
+    /// is recorded. A host that cannot do this says no, and its experts are
+    /// refused every command they would have to ask for.
+    fn follow(&mut self, _stream: &str, _follow: Box<dyn FnMut(&EventEnvelope) + Send>) -> bool {
+        false
+    }
+    /// The operation gate that this output port of a stream leads to, if any.
+    fn gate_behind(&self, _stream: &str, _port: &str) -> Option<String> {
+        None
+    }
 }
 
 impl Streams for StreamHost {
@@ -154,16 +190,8 @@ impl Streams for StreamHost {
     }
 }
 
-#[derive(Default)]
-struct JobState {
-    finished: bool,
-    cancellation: Option<String>,
-}
-
 struct RunningJob {
-    started: String,
-    stop: StopHandle,
-    state: Arc<Mutex<JobState>>,
+    job: Arc<Job>,
     thread: std::thread::JoinHandle<()>,
 }
 
@@ -176,6 +204,9 @@ pub struct SubagentHost {
     /// cannot express "this one has been taken".
     read_to: HashMap<String, u64>,
     running: HashMap<(String, u64), RunningJob>,
+    /// The experts at work for each stream, for what follows its ledger. A
+    /// stream that cannot be followed is here, too, with `None`.
+    followed: HashMap<String, Option<Jobs>>,
 }
 
 impl Default for SubagentHost {
@@ -191,6 +222,7 @@ impl SubagentHost {
             entry_instance: ENTRY_INSTANCE.to_string(),
             read_to: HashMap::new(),
             running: HashMap::new(),
+            followed: HashMap::new(),
         }
     }
 
@@ -207,6 +239,7 @@ impl SubagentHost {
     pub fn poll(&mut self, host: &mut dyn Streams) -> Result<(), String> {
         self.running.retain(|_, job| !job.thread.is_finished());
         for parent in host.open_streams() {
+            self.follow(host, &parent);
             let from = self.read_to.get(&parent).copied().unwrap_or(1);
             let batch = host
                 .requests_from(&parent, from)
@@ -224,11 +257,27 @@ impl SubagentHost {
                 if event.event_type == CANCEL_REQUESTED {
                     self.cancel(host, &parent, event, &started);
                 } else {
-                    self.begin(host, &parent, &event.payload, &started);
+                    let stopped = batch.stopped.contains(&event.id);
+                    self.begin(host, &parent, &event.payload, &started, stopped);
                 }
             }
         }
         Ok(())
+    }
+
+    /// Answers and interruptions must not wait until the stream is quiet, which
+    /// it is not while it runs a command of its own. So they are taken from the
+    /// ledger at the moment they are recorded.
+    fn follow(&mut self, host: &mut dyn Streams, parent: &str) {
+        if self.followed.contains_key(parent) {
+            return;
+        }
+        let port = format!("{}.{}", self.subagent_instance, subagent::PERMISSION_PORT);
+        let jobs = Jobs::new(host.gate_behind(parent, &port));
+        let mut follower = jobs.follower(&self.subagent_instance);
+        let followed = host.follow(parent, Box::new(move |event| follower.observe(event)));
+        self.followed
+            .insert(parent.to_string(), followed.then_some(jobs));
     }
 
     fn cancel(&mut self, host: &dyn Streams, parent: &str, event: &EventEnvelope, started: &str) {
@@ -239,7 +288,7 @@ impl SubagentHost {
         let creation = self
             .running
             .get(&(parent.to_string(), job))
-            .map(|running| running.started.as_str());
+            .map(|running| running.job.work.started.as_str());
         // Host routing names need not equal ledger stream IDs (MainAndChildren
         // can name its main kernel independently). References belong to the ledger.
         if let Err(message) = crate::background_aliases::operations::validate(
@@ -264,22 +313,11 @@ impl SubagentHost {
             .running
             .get(&(parent.to_string(), job))
             .and_then(|running| {
-                let mut state = running.state.lock().unwrap_or_else(|e| e.into_inner());
-                if state.finished {
-                    return None;
-                }
-                if state.cancellation.is_some() {
-                    return Some("already_requested");
-                }
-                let origin = Some(crate::StreamRef {
+                let origin = crate::StreamRef {
                     stream: parent.to_string(),
                     event: event.id.clone(),
-                });
-                if !running.stop.request(reason.to_string(), origin) {
-                    return None;
-                }
-                state.cancellation = Some(reason.to_string());
-                Some("requested")
+                };
+                running.job.cancel(reason, Some(origin))
             });
         let mut payload = match status {
             Some(status) => json!({"status": "ok", "result": {"job": job, "cancellation": status}}),
@@ -296,7 +334,15 @@ impl SubagentHost {
     }
 
     /// Start one expert: open its stream, take its kernel, and give it a thread.
-    fn begin(&mut self, host: &mut dyn Streams, parent: &str, body: &Value, started: &str) {
+    /// `stopped`: the person interrupted after asking for it.
+    fn begin(
+        &mut self,
+        host: &mut dyn Streams,
+        parent: &str,
+        body: &Value,
+        started: &str,
+        stopped: bool,
+    ) {
         let (Some(job), Some(expert), Some(prompt)) = (
             body["job"].as_u64(),
             body["expert"].as_str(),
@@ -311,12 +357,18 @@ impl SubagentHost {
             started: started.to_string(),
             parent: parent.to_string(),
             child: format!("{parent}-sub-{job}"),
+            expert: expert.to_string(),
         };
         // The answer travels back through the requesting component's own port,
         // so no assembly has to know this file exists.
         let Some(back) = host.injector_for(parent, &self.subagent_instance) else {
             return;
         };
+        if stopped && !work.background {
+            let reason = "the user interrupted before the expert began";
+            work.report(&back, None, ExpertReport::cancelled(reason));
+            return;
+        }
         // Captured recipes are authoritative. Invalid snapshots fail rather
         // than silently falling back to today's same-named template. Neither
         // path hands the child a reader on its parent's conversation.
@@ -324,37 +376,35 @@ impl SubagentHost {
             Some(snapshot) => host.open_captured(&work.child, snapshot),
             None => host.open_detached(&work.child, expert),
         };
-        let kernel = match opened {
+        let mut kernel = match opened {
             Ok(kernel) => kernel,
             Err(problem) => {
                 // A call always ends. Failing to open is an ending like any
                 // other, and saying nothing would leave the round waiting on an
                 // expert that was never there.
-                back.emit_now(
-                    &work,
-                    None,
-                    ExpertReport::failure("ask.no_stream", &problem),
-                );
+                let report = ExpertReport::failure("ask.no_stream", &problem);
+                work.report(&back, None, report);
                 return;
             }
         };
         let entry = kernel.injector(&self.entry_instance);
         let ledger = host.ledger_of(&work.child);
         let prompt = prompt.to_string();
-        let stop = kernel.stop_handle();
-        let state = Arc::new(Mutex::new(JobState::default()));
-        let worker_state = state.clone();
-        let thread = std::thread::spawn(move || {
-            run_expert(kernel, entry, back, work, prompt, ledger, worker_state)
+        let jobs = self.followed.get(parent).cloned().flatten();
+        let job = Arc::new(Job::new(work, back, entry, ledger, kernel.stop_handle()));
+        if let Some(jobs) = &jobs {
+            jobs.add(&job);
+        }
+        let (asking, reader) = (job.clone(), kernel.log().reader());
+        kernel.subscribe_log(move |event| {
+            let can_ask = || jobs.as_ref().is_some_and(Jobs::have_a_gate);
+            asking.observe_expert(event, &reader, can_ask);
         });
+        let at_work = job.clone();
+        let thread = std::thread::spawn(move || run_expert(kernel, &at_work, prompt));
         self.running.insert(
-            (parent.to_string(), job),
-            RunningJob {
-                started: started.to_owned(),
-                stop,
-                state,
-                thread,
-            },
+            (parent.to_string(), job.work.job),
+            RunningJob { job, thread },
         );
     }
 }
@@ -363,12 +413,7 @@ impl SubagentHost {
     /// Signal all children before waiting for any one of them.
     pub fn request_shutdown(&self) {
         for running in self.running.values() {
-            let mut state = running.state.lock().unwrap_or_else(|e| e.into_inner());
-            if !state.finished && state.cancellation.is_none() {
-                let reason = "parent host is shutting down".to_string();
-                running.stop.request(reason.clone(), None);
-                state.cancellation = Some(reason);
-            }
+            running.job.cancel("parent host is shutting down", None);
         }
     }
 }
@@ -385,107 +430,36 @@ impl Drop for SubagentHost {
 #[cfg(test)]
 mod audit_tests;
 
-/// One errand, as the thread doing it needs to know it.
-struct Work {
-    job: u64,
-    background: bool,
-    /// The call id the model gave. An outcome without it cannot be matched to
-    /// the call it answers.
-    call: Value,
-    /// The `ask` call in the parent — the cause of whatever comes back.
-    started: String,
-    parent: String,
-    child: String,
-}
-
-/// Keep the child's disposition separate from the presence of reply text.
-/// These are local host states, not new event types or an error taxonomy.
-#[derive(Debug)]
-enum ExpertOutcome {
-    Success(Value),
-    Failure(Value),
-    Cancelled(String),
-}
-
-#[derive(Debug)]
-struct ExpertReport {
-    origin: Option<String>,
-    outcome: ExpertOutcome,
-}
-
-impl ExpertReport {
-    fn from_reply(event: &EventEnvelope) -> Self {
-        let payload = &event.payload;
-        let outcome = if payload["cancelled"] == true {
-            ExpertOutcome::Cancelled("expert reported cancellation".into())
-        } else if let Some(error) = payload.get("error").filter(|error| !error.is_null()) {
-            // Preserve the original judgment fields, including optional hints.
-            ExpertOutcome::Failure(error.clone())
-        } else {
-            ExpertOutcome::Success(payload["text"].clone())
-        };
-        Self {
-            origin: Some(event.id.clone()),
-            outcome,
-        }
-    }
-
-    fn failure(code: &str, message: &str) -> Self {
-        Self {
-            origin: None,
-            outcome: ExpertOutcome::Failure(json!({
-                "code": code, "message": message, "blame": "environment",
-                "retryable": false, "transient": false,
-            })),
-        }
-    }
-}
-
 /// Run an expert to its answer, report, and let its stream go.
-fn run_expert(
-    mut kernel: Kernel,
-    entry: Injector,
-    back: Injector,
-    work: Work,
-    prompt: String,
-    ledger: Option<String>,
-    state: Arc<Mutex<JobState>>,
-) {
+fn run_expert(mut kernel: Kernel, job: &Job, prompt: String) {
     // The first thing said in a stream is its root event, and origin is what
     // ties it back to the conversation that asked for it. The kernel
     // deliberately does not check this link, so where nobody writes it there
     // simply is none.
-    entry.emit(
+    job.entry.emit(
         "user",
         StreamHost::derived_root(
             ce::USER_MESSAGE,
-            &work.parent,
-            &work.started,
+            &job.work.parent,
+            &job.work.started,
             json!({"text": prompt}),
         ),
     );
 
     let wake_rx = kernel.take_wake_receiver();
-    let answer = run_expert_turn(&mut kernel, &state, |_| {
+    let answer = run_expert_turn(&mut kernel, &job.state, |_| {
         wake_rx.as_ref().is_some_and(|rx| rx.recv().is_ok())
     });
 
     // Seal the completion/cancellation race before closing the kernel. An
     // accepted cancellation is consumed even if the answer just won dispatch.
-    let cancellation = {
-        let mut state = state.lock().unwrap_or_else(|e| e.into_inner());
-        state.finished = true;
-        state.cancellation.clone()
-    };
+    let cancellation = job.finish();
     if cancellation.is_some() {
         let _ = kernel.run_until_quiescent();
     }
     let log = kernel.shutdown();
     let mut report = if let Some(reason) = cancellation {
-        ExpertReport {
-            origin: None,
-            outcome: ExpertOutcome::Cancelled(reason),
-        }
+        ExpertReport::cancelled(&reason)
     } else {
         answer.unwrap_or_else(|error| ExpertReport::failure("ask.execution_failed", &error))
     };
@@ -494,8 +468,9 @@ fn run_expert(
     if report.origin.is_none() {
         report.origin = log.reader().latest_id();
     }
-    back.emit_now(&work, ledger, report);
-    // The final report is sent after shutdown, not merely on accepting cancel.
+    // The report is sent after shutdown, not merely on accepting a cancellation,
+    // unless the person interrupted: then the parent has had its answer already.
+    job.report(report);
 }
 
 fn run_expert_turn(
@@ -506,16 +481,8 @@ fn run_expert_turn(
     loop {
         kernel.withhold(crate::models::withheld_from_components());
         let dispatched = kernel.run_until_quiescent();
-        if let Some(reason) = state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .cancellation
-            .clone()
-        {
-            return Ok(ExpertReport {
-                origin: None,
-                outcome: ExpertOutcome::Cancelled(reason),
-            });
+        if let Some(reason) = job::cancellation(state) {
+            return Ok(ExpertReport::cancelled(&reason));
         }
         dispatched.map_err(|e| e.to_string())?;
         if kernel
@@ -552,103 +519,6 @@ fn run_expert_turn(
                 "expert input closed before producing a reply",
             ));
         }
-    }
-}
-
-/// Put one answer on the parent's ledger — as the call's outcome if the call is
-/// still open, as a wake if it was answered with a job number long ago.
-trait Report {
-    fn emit_now(&self, work: &Work, ledger: Option<String>, report: ExpertReport);
-}
-
-impl Report for Injector {
-    fn emit_now(&self, work: &Work, ledger: Option<String>, report: ExpertReport) {
-        let job = work.job;
-        let ExpertReport {
-            origin: from,
-            outcome,
-        } = report;
-        let (text, error, cancellation) = match outcome {
-            ExpertOutcome::Success(text) => (text, None, None),
-            ExpertOutcome::Failure(error) => (Value::Null, Some(error), None),
-            ExpertOutcome::Cancelled(reason) => (Value::Null, None, Some(reason)),
-        };
-        let failed = error.as_ref().and_then(|e| e["message"].as_str());
-        // Keep the historical fields and add the full error. Foreground errors
-        // carry this context in details; adapters must still render the error.
-        let body = json!({
-            "job": job,
-            "stream": work.child,
-            "ledger": ledger,
-            "text": text,
-            "failed": failed,
-            "error": error,
-            "cancellation": cancellation.as_ref().map(|reason| json!({
-                "reason": reason,
-                "dispatchStopped": true,
-                "outcome": "unknown for in-flight side effects; uncooperative in-process work may still be running"
-            })),
-            "interrupted": cancellation.as_ref().map(|_| "cancelled"),
-        });
-        // Across streams the tie is `origin` and only `origin` — `causes` is
-        // checked against what the emitting stream witnessed, and an event in
-        // another stream was witnessed by nobody there.
-        let stamp = |draft: EventDraft| match &from {
-            Some(event) => draft.with_origin(&work.child, event),
-            None => draft,
-        };
-        if work.background {
-            let summary = match failed {
-                Some(problem) if error.as_ref().is_some_and(|e| e["code"] == "ask.no_stream") => {
-                    format!("job {job} could not start: {problem}")
-                }
-                Some(problem) => format!("job {job} failed: {problem}"),
-                None if cancellation.is_some() => {
-                    format!("job {job} cancelled; in-flight effects may be unknown")
-                }
-                None => format!("job {job} finished"),
-            };
-            self.emit(
-                "wake",
-                stamp(EventDraft::new(
-                    ce::WAKE,
-                    &[&work.started],
-                    json!({
-                        "source": format!("expert:{job}"),
-                        "summary": summary,
-                        "body": body,
-                    }),
-                )),
-            );
-            return;
-        }
-        let payload = match error {
-            Some(mut error) => {
-                // Existing adapters render only error.message. Include the
-                // judgment fields and audit pointer there without changing the
-                // shared formatter; details.error retains the original object.
-                error["message"] = json!(format!("Expert call failed: {body}"));
-                json!({
-                    "call": work.call,
-                    "status": "error",
-                    "error": error,
-                    "details": body,
-                })
-            }
-            None => json!({
-                "call": work.call,
-                "status": if body["interrupted"].as_str().is_some() { "cancelled" } else { "ok" },
-                "result": body,
-            }),
-        };
-        self.emit(
-            "outcome",
-            stamp(EventDraft::new(
-                ce::TOOL_EXEC_COMPLETED,
-                &[&work.started],
-                payload,
-            )),
-        );
     }
 }
 
@@ -704,5 +574,33 @@ impl Streams for MainAndChildren<'_> {
             return Some(self.main.injector(instance));
         }
         self.children.injector_for(stream, instance)
+    }
+
+    fn follow(&mut self, stream: &str, follow: Box<dyn FnMut(&EventEnvelope) + Send>) -> bool {
+        if stream == self.main_id {
+            self.main.subscribe_log(follow);
+            return true;
+        }
+        self.children.follow(stream, follow)
+    }
+
+    fn gate_behind(&self, stream: &str, port: &str) -> Option<String> {
+        if stream != self.main_id {
+            return self.children.gate_behind(stream, port);
+        }
+        let assembly = self.main.assembly();
+        let decides = |instance: &str| {
+            let component = &assembly.instances.get(instance)?.component;
+            let manifest = self.main.component_registry().get(component)?;
+            let mut events = manifest.outputs.iter().flat_map(|port| &port.events);
+            events
+                .any(|event| event == operation_policy::DECISION)
+                .then(|| instance.to_string())
+        };
+        // Something may listen there that does not decide.
+        let wires = assembly.wires.iter().filter(|wire| wire.from == port);
+        wires
+            .filter_map(|wire| wire.to.rsplit_once('.'))
+            .find_map(|(instance, _)| decides(instance))
     }
 }

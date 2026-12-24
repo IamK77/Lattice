@@ -165,17 +165,9 @@ fn current_snapshot(
                     })?;
                     return Ok(Some(Some((event.id.clone(), state))));
                 }
-                if event.source == "core"
-                    && match event.event_type.as_str() {
-                        ce::COMPONENT_CRASHED => event.payload["component"] == source,
-                        ce::COMPONENT_REMOVED => event.payload["instance"] == source,
-                        ce::ERROR => {
-                            event.payload["code"] == "core.component_failed"
-                                && event.payload["detail"]["component"] == source
-                        }
-                        ce::STREAM_OPENED | ce::STREAM_RESUMED => true,
-                        _ => false,
-                    }
+                let begins = [ce::STREAM_OPENED, ce::STREAM_RESUMED];
+                if retired(event, source)
+                    || event.source == "core" && begins.contains(&event.event_type.as_str())
                 {
                     return Ok(Some(None));
                 }
@@ -183,6 +175,23 @@ fn current_snapshot(
             },
         )?
         .flatten())
+}
+
+/// Whether this event says that an instance crashed, failed or was removed, so
+/// that nothing more comes from it.
+pub(crate) fn retired(event: &crate::EventEnvelope, instance: &str) -> bool {
+    use crate::core_events as ce;
+    let payload = &event.payload;
+    event.source == "core"
+        && match event.event_type.as_str() {
+            ce::COMPONENT_CRASHED => payload["component"] == instance,
+            ce::COMPONENT_REMOVED => payload["instance"] == instance,
+            ce::ERROR => {
+                payload["code"] == "core.component_failed"
+                    && payload["detail"]["component"] == instance
+            }
+            _ => false,
+        }
 }
 
 pub struct InterfacePermissions {

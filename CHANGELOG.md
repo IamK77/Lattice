@@ -17,6 +17,8 @@ release. Published artifacts and their publication dates are recorded in
 
 ### Changed
 
+- The expert `worker` can run commands. Before, every command of an expert was refused, also with `/permission on`. Now the conversation that sent it decides: `/permission on`, what you allowed for the conversation, and rules hold for experts as well, until you take them back. Any other command shows the usual card, with the name of the expert.
+- When you allow something for the whole conversation, the other questions that this covers are answered, too, instead of being shown one after the other.
 - In the Terminal that comes with macOS, Lattice calls you with a system notification as well as the bell, which nobody notices when its sound is off. macOS shows it under the name of Script Editor, whose notifications have to be allowed; see [Getting started](docs/guides/getting-started.md). Lattice starts `/usr/bin/osascript` for that, with nothing but the fixed text and the name of the project directory. In tmux, in screen, and over ssh, only the bell rings, as before.
 - In a terminal inside Neovim, Vim or Emacs, Lattice no longer takes it for the one around it, where it could stay silent. The bell rings; Neovim passes it on only after `set belloff=`. In the Terminal of macOS the notification appears there, too.
 - `InstallSkill`, which the model calls, no longer installs from an address that is all you got to see. It gives the model the `lattice skill add` command for you to run. The expert `worker` can no longer install skills. An assembly of your own keeps the tool as it was.
@@ -25,11 +27,13 @@ release. Published artifacts and their publication dates are recorded in
 
 ### Changed in the Rust API
 
+- The gate in the assembly of an expert asks instead of refusing, and `SubagentHost` takes the question to the gate of the stream that sent the expert, over the new wire `subagent.permission → operations.experts`. Without that wire, which an exported assembly of your own does not have yet, commands of experts are refused, as before. The same goes for an implementation of `Streams` without `follow` and `gate_behind`, such as `StreamHost` itself; there, an interruption does not stop an expert that runs, either. If you run the assembly of an expert without `SubagentHost`, nobody answers its questions. `RequestBatch` has a new field, `stopped`.
 - `core.input.wake` can carry `quiet: true`. It tells the model something with the next request and starts no turn. `AgentLoop` and `view::activity` follow it; a loop of your own has to do the same if you use the built-in timer, watch, shell or subagent component in a branch.
 - The component `fs-writer` has a new event, `file.change`, on a new output port, `state`. It says which file is about to change, what is in it, and what will be. No wire is needed. An assembly with a manifest of its own for `fs-writer` goes on working, but the kernel records an error for each change until the manifest has the port and the event of `fs_tools::writer_manifest()`. With the event but another schema for it, nothing is written. Run as a process of its own, with `lattice component fs-writer`, it does not know the ledger and keeps nothing.
 
 ### Fixed
 
+- `Esc` stops an expert that the conversation is waiting for. Before, nothing happened until the expert was done.
 - Saving a model or a preference is no longer refused with `is being edited` when nobody edits it. This happened when Lattice started a program at the same moment.
 - First-time setup refuses a paste of several lines. An address copied together with its key showed the key on the page and saved it as a part of the address. If that happened to you, look at `baseUrl` in `~/.lattice/models.json`. The line break at the end of a copied line does no harm. An address with a blank in it is refused, too.
 - Ctrl+U clears a field in the forms that add a model or an expert. Before, it typed the letter `u`, also into a key, where it cannot be seen.

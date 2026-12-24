@@ -1370,6 +1370,9 @@ fn standard_wires() -> Vec<Wire> {
         // A subagent's answer arrives the way a finished background command's
         // does; the host emits it through this instance's injector
         Wire::new("subagent.wake", "loop.input"),
+        // What an expert wants to run is judged where this conversation's own
+        // commands are. The host answers the expert from the decision.
+        Wire::new("subagent.permission", "operations.experts"),
         Wire::new("trust.forward", "watch.execute"),
         Wire::new("watch.outcome", "loop.tools"),
         // A watched path changes → wakes the loop as fresh input
@@ -1590,6 +1593,15 @@ pub fn expert_assembly(
     let mut config = gate.config.clone().unwrap_or_else(|| json!({}));
     config["system"] = json!(expert.prompt);
     gate.config = Some(config);
+    // It holds a command and asks. The host takes the question to the
+    // conversation that sent the expert, whose gate decides, or refuses it
+    // where nobody can be asked. The trust gate goes on refusing: an expert
+    // brings in no new code or instructions.
+    let gate = assembly
+        .instances
+        .get_mut("operations")
+        .ok_or_else(|| "the standard assembly has no gate for commands".to_string())?;
+    gate.config = Some(json!({"stance": "ask"}));
     Ok((registry, factories, assembly))
 }
 

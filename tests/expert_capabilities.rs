@@ -340,7 +340,7 @@ fn expert_catalogs_only_advertise_active_instances() {
                 );
             }
         }
-        for name in ["Write", "Edit"] {
+        for name in ["Write", "Edit", "Run"] {
             assert_eq!(available.contains(&name), expert.name == "worker");
         }
         assert!(!available.contains(&"InstallSkill"));

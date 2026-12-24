@@ -24,7 +24,7 @@ pub mod file_change;
 pub mod fs_tools;
 pub mod fs_watch;
 pub mod interface_permissions;
-mod interruption;
+pub(crate) mod interruption;
 pub mod mcp;
 pub mod mcp_server;
 pub mod net_tools;
