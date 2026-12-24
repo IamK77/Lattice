@@ -112,7 +112,7 @@ fn a_host_that_runs_no_experts_offers_none_and_still_reads_their_ledgers() {
     let mut cfg = config();
     cfg.scripted = Some(json!({"script":[
         {"status":"ok","toolCalls":[{"id":"t","tool":"AskExpert",
-            "arguments":{"expert":"explorer","prompt":"look around"}}]},
+            "arguments":{"expert":"explorer","prompt":"look around","background":true}}]},
         {"status":"ok","text":"sent"}]}));
     let say = |kernel: &mut Kernel| {
         let text = json!({"text":"go"});
@@ -185,7 +185,7 @@ fn a_name_that_is_in_the_list_works() {
         std::fs::remove_file("main.jsonl").unwrap();
         let call = |name: &String| {
             json!({"id":name,"tool":"AskExpert",
-                "arguments":{"expert":name,"prompt":"look around"}})
+                "arguments":{"expert":name,"prompt":"look around","background":true}})
         };
         let calls: Vec<_> = listed.iter().map(call).collect();
         let script = json!({"script":[

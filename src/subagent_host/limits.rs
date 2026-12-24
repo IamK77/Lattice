@@ -16,6 +16,10 @@ pub struct Limits {
     pub time: Duration,
     /// Time to answer after a limit, before it is ended
     pub grace: Duration,
+    /// How long an answer from the background waits for others that are due.
+    /// Too short for a person to notice, and long enough for experts that were
+    /// sent together and take about as long.
+    pub together: Duration,
 }
 
 impl Default for Limits {
@@ -25,6 +29,7 @@ impl Default for Limits {
             rounds: 50,
             time: Duration::from_secs(30 * 60),
             grace: Duration::from_secs(2 * 60),
+            together: Duration::from_secs(5),
         }
     }
 }

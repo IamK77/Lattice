@@ -1,4 +1,5 @@
 use super::*;
+use crate::contracts::event::EventDraft;
 
 #[test]
 fn resumed_history_is_not_work_but_requests_in_this_lifetime_are() {
@@ -153,7 +154,6 @@ fn empty_request_batches_still_advance_the_poll_cursor() {
             Ok(RequestBatch {
                 through: 100,
                 requests: Vec::new(),
-                stopped: Vec::new(),
             })
         }
         fn open_detached(&mut self, _: &str, _: &str) -> Result<Kernel, String> {
@@ -174,12 +174,22 @@ fn empty_request_batches_still_advance_the_poll_cursor() {
 }
 
 /// A job around a kernel that no parent waits for.
-fn idle(kernel: &Kernel) -> Job {
-    let body = json!({"job":1,"expert":"worker","prompt":"work"});
-    let work = Work::of("parent", &body, "started").unwrap();
-    let (back, entry) = (kernel.injector("subagent"), kernel.injector("ui"));
-    let limits = Limits::default();
-    Job::new(work, back, entry, None, kernel.stop_handle(), limits)
+fn idle(kernel: &Kernel) -> Arc<Job> {
+    let back = kernel.injector("subagent");
+    let desk = Desk::new("parent", back, None, None, None);
+    let request = serde_json::from_value(json!({
+        "v":1,"id":"request","seq":1,"stream":"parent","time":"","type":STREAM_REQUESTED,
+        "source":"subagent","causes":["started"],
+        "payload":{"job":1,"expert":"worker","prompt":"work","background":false,"call":"call"}}));
+    desk.follower("subagent").observe(&request.unwrap());
+    let job = desk.next().unwrap();
+    assert!(job.begin(Begun {
+        entry: kernel.injector("ui"),
+        stop: kernel.stop_handle(),
+        ledger: None,
+        limits: Limits::default(),
+    }));
+    job
 }
 
 #[test]

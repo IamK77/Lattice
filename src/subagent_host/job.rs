@@ -1,22 +1,26 @@
 //! One expert at work, as its own thread, the stream that sent it and a
 //! cancellation see it.
 //!
-//! Three threads meet here: the expert's, which also records its stream, the one
-//! that records the parent's, and the one that watches the time. What must happen once, the
-//! report above all, is therefore decided under the lock of [`JobState`], and
-//! everything said to either stream goes through its inbox.
+//! Four threads meet here: the expert's, which also records its stream, the one
+//! that records the parent's, the host's, and the one that watches the time.
+//! What must happen once, the report above all, is therefore decided under the
+//! lock of [`JobState`], and everything said to either stream goes through its
+//! inbox.
 
-use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
+use std::collections::HashSet;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::Instant;
 
 use serde_json::{json, Value};
 
+use super::desk::Post;
 use super::limits::{last_call, Limits, Reached, Spent};
+use super::Running;
 
-use crate::components::interface_permissions::retired;
-use crate::components::subagent::{PERMISSION_PORT, PERMISSION_REQUESTED, PERMISSION_WITHDRAWN};
-use crate::components::{interruption, operation_policy};
+use crate::components::operation_policy;
+use crate::components::subagent::{
+    PERMISSION_PORT, PERMISSION_REQUESTED, PERMISSION_WITHDRAWN, STREAM_BEGAN, STREAM_MOVED,
+};
 use crate::contracts::core_events as ce;
 use crate::contracts::event::{EventDraft, EventEnvelope};
 use crate::kernel::host::{Injector, StopHandle};
@@ -28,6 +32,9 @@ pub(super) struct JobState {
     finished: bool,
     /// The parent has been told how it ended.
     reported: bool,
+    /// Nobody waits for it: its report wakes the parent instead of answering
+    /// the call.
+    background: bool,
     cancellation: Option<String>,
     /// Questions in the expert's stream that the parent has yet to decide.
     questions: HashSet<String>,
@@ -51,43 +58,109 @@ pub(super) fn told(state: &Mutex<JobState>) -> bool {
 
 pub(super) struct Job {
     pub work: Work,
+    pub request: EventEnvelope,
+    /// The model of the conversation when it was sent
+    pub running: Option<Running>,
     /// Speaks in the parent's stream, as the component that sent the expert.
     back: Injector,
-    /// Speaks in the expert's stream, as the one who gave it the work.
-    pub entry: Injector,
-    ledger: Option<String>,
-    stop: StopHandle,
+    post: Arc<Post>,
     pub state: Mutex<JobState>,
-    limits: Limits,
+    begun: OnceLock<Begun>,
     /// Something happened that the clock has to know about.
     changed: Condvar,
+}
+
+/// What there is once its stream is open.
+pub(super) struct Begun {
+    /// Speaks in the expert's stream, as the one who gave it the work.
+    pub entry: Injector,
+    pub stop: StopHandle,
+    pub ledger: Option<String>,
+    pub limits: Limits,
 }
 
 impl Job {
     pub fn new(
         work: Work,
         back: Injector,
-        entry: Injector,
-        ledger: Option<String>,
-        stop: StopHandle,
-        limits: Limits,
+        post: Arc<Post>,
+        request: EventEnvelope,
+        running: Option<Running>,
     ) -> Self {
+        let background = work.background;
+        if background {
+            post.expect();
+        }
         Self {
             work,
+            request,
+            running,
             back,
-            entry,
-            ledger,
-            stop,
-            state: Mutex::default(),
-            limits,
+            post,
+            state: Mutex::new(JobState {
+                background,
+                ..JobState::default()
+            }),
+            begun: OnceLock::new(),
             changed: Condvar::new(),
         }
+    }
+
+    /// Its stream is open and it can go. `false` if nobody wants it any more.
+    pub fn begin(&self, begun: Begun) -> bool {
+        let mut state = lock(&self.state);
+        if state.reported || state.cancellation.is_some() {
+            return false;
+        }
+        state.spent = Spent::default(); // what it waited until now is not its time
+        let started = json!({
+            "job": self.work.job, "stream": self.work.child, "ledger": begun.ledger,
+        });
+        let _ = self.begun.set(begun);
+        let began = EventDraft::new(STREAM_BEGAN, &[&self.work.started], started);
+        self.back.emit("state", began);
+        true
+    }
+
+    pub fn has_begun(&self) -> bool {
+        self.begun.get().is_some()
+    }
+
+    fn limits(&self) -> Limits {
+        self.begun.get().map(|it| it.limits).unwrap_or_default()
+    }
+
+    /// Say something in the expert's stream, if it is open.
+    pub fn say(&self, port: &str, draft: EventDraft) {
+        if let Some(begun) = self.begun.get() {
+            begun.entry.emit(port, draft);
+        }
+    }
+
+    fn stop(&self, reason: &str, origin: Option<StreamRef>) -> bool {
+        match self.begun.get() {
+            Some(begun) => begun.stop.request(reason.to_string(), origin),
+            None => true,
+        }
+    }
+
+    /// Whether it is still to be started.
+    pub fn waits(&self) -> bool {
+        let state = lock(&self.state);
+        !state.reported && state.cancellation.is_none() && !self.has_begun()
+    }
+
+    /// Whether nothing more comes of it. One that nobody waits for any more can
+    /// still be on its way out.
+    pub fn over(&self) -> bool {
+        let state = lock(&self.state);
+        state.reported && (state.finished || !self.has_begun())
     }
 
     /// Whether it still takes one of the places for experts at work.
     pub fn at_work(&self) -> bool {
         let state = lock(&self.state);
-        !state.finished && !state.reported
+        self.has_begun() && !state.finished && !state.reported
     }
 
     /// Watches the time, on a thread of its own, until the expert is done.
@@ -95,14 +168,14 @@ impl Job {
         let mut state = lock(&self.state);
         while !state.finished && state.cancellation.is_none() {
             let wait = if let Some((_, since)) = state.spent.told {
-                match self.limits.grace.checked_sub(since.elapsed()) {
+                match self.limits().grace.checked_sub(since.elapsed()) {
                     Some(left) if !left.is_zero() => Some(left),
                     _ => return self.end_at_limit(&mut state),
                 }
             } else if !state.questions.is_empty() {
                 None // the person has all the time in the world
             } else {
-                match self.limits.time.checked_sub(state.spent.time()) {
+                match self.limits().time.checked_sub(state.spent.time()) {
                     Some(left) if !left.is_zero() => Some(left),
                     _ => {
                         self.call_in(&mut state, Reached::Time);
@@ -135,8 +208,7 @@ impl Job {
 
     fn say_last_call(&self, reached: Reached) {
         let text = json!({"text": last_call(reached)});
-        self.entry
-            .emit("user", EventDraft::new(ce::USER_MESSAGE, &[], text));
+        self.say("user", EventDraft::new(ce::USER_MESSAGE, &[], text));
     }
 
     /// How the expert's turn ended, once its stream is quiet: `None` if a limit
@@ -172,13 +244,12 @@ impl Job {
 
     fn stop_what_runs(&self) {
         let stop = json!({"by": "user"});
-        self.entry
-            .emit("interrupt", EventDraft::new(ce::INTERRUPTED, &[], stop));
+        self.say("interrupt", EventDraft::new(ce::INTERRUPTED, &[], stop));
     }
 
     fn end_at_limit(&self, state: &mut JobState) {
         let reason = "no answer in the time it had after its limit".to_string();
-        self.stop.request(reason.clone(), None);
+        self.stop(&reason, None);
         state.cancellation = Some(reason);
         state.ended_at_limit = true;
     }
@@ -190,7 +261,7 @@ impl Job {
             ce::MODEL_CALL_COMPLETED if calls.is_some_and(|calls| !calls.is_empty()) => {
                 let mut state = lock(&self.state);
                 state.spent.rounds += 1;
-                if state.spent.rounds > self.limits.rounds && state.spent.told.is_none() {
+                if state.spent.rounds > self.limits().rounds && state.spent.told.is_none() {
                     self.call_in(&mut state, Reached::Rounds);
                 }
             }
@@ -211,13 +282,13 @@ impl Job {
     /// Ask the expert to stop. Its report follows when it has.
     pub fn cancel(&self, reason: &str, origin: Option<StreamRef>) -> Option<&'static str> {
         let mut state = lock(&self.state);
-        if state.finished {
+        if state.finished || state.reported {
             return None;
         }
         if state.cancellation.is_some() {
             return Some("already_requested");
         }
-        if !self.stop.request(reason.to_string(), origin) {
+        if !self.stop(reason, origin) {
             return None;
         }
         state.cancellation = Some(reason.to_string());
@@ -226,29 +297,72 @@ impl Job {
         Some("requested")
     }
 
-    /// The person interrupted the call that waits for this expert. It ends
-    /// here and now, whatever the expert still does; its report comes too late.
-    fn interrupt(&self, stop: &EventEnvelope) {
-        let reason = "the user interrupted";
+    /// The person interrupted. If the conversation waits for this expert, its
+    /// call ends here and now, whatever the expert still does; its report comes
+    /// too late.
+    pub fn interrupt(&self, stop: &EventEnvelope) {
         let mut state = lock(&self.state);
-        if state.reported {
-            return;
-        }
-        state.reported = true;
-        if !state.finished && state.cancellation.is_none() {
-            state.cancellation = Some(reason.to_string());
+        if !state.background {
             let origin = StreamRef {
                 stream: stop.stream.clone(),
                 event: stop.id.clone(),
             };
-            self.stop.request(reason.to_string(), Some(origin));
+            let report = ExpertReport::cancelled("the user interrupted");
+            self.end_now(&mut state, report, Some(origin));
+        }
+    }
+
+    /// The host cannot do anything for it any more.
+    pub fn fail(&self, why: &str) {
+        let mut state = lock(&self.state);
+        let report = ExpertReport::failure("expert.host_failed", why);
+        self.end_now(&mut state, report, None);
+    }
+
+    fn end_now(&self, state: &mut JobState, mut report: ExpertReport, origin: Option<StreamRef>) {
+        if state.reported {
+            return;
+        }
+        if let ExpertOutcome::Cancelled {
+            reason,
+            stopped,
+            began,
+        } = &mut report.outcome
+        {
+            *began = self.has_begun();
+            // It has been told to, and no more is known yet.
+            *stopped = !*began;
+            if !*began {
+                reason.push_str(" before the expert began");
+            }
+        }
+        if !state.finished && state.cancellation.is_none() {
+            let reason = "nobody waits for this expert any more";
+            state.cancellation = Some(reason.to_string());
+            self.stop(reason, origin);
             self.changed.notify_all();
         }
-        let mut report = ExpertReport::cancelled(reason);
-        if let ExpertOutcome::Cancelled { stopped, .. } = &mut report.outcome {
-            *stopped = false; // it has been told to, and no more is known yet
+        self.withdraw(state);
+        self.deliver(state, report);
+    }
+
+    /// The person does not want to wait any longer. The call ends with a
+    /// receipt, as if the expert had been sent to the background.
+    pub fn move_to_background(&self, asked: &EventEnvelope) {
+        let mut state = lock(&self.state);
+        if state.background || state.reported || state.cancellation.is_some() {
+            return;
         }
-        self.work.report(&self.back, self.ledger.clone(), report);
+        state.background = true;
+        self.post.expect();
+        let job = self.work.job;
+        let started = [self.work.started.as_str()];
+        let moved = EventDraft::new(STREAM_MOVED, &started, json!({"job": job}));
+        self.back.emit("state", moved);
+        let receipt = json!({"call": self.work.call, "status": "ok",
+            "result": {"job": job, "background": true, "movedBy": asked.id}});
+        let receipt = EventDraft::new(ce::TOOL_EXEC_COMPLETED, &started, receipt);
+        self.back.emit("outcome", receipt);
     }
 
     /// The expert's last word is in, or it never came. Why it was cancelled, if
@@ -272,10 +386,19 @@ impl Job {
         if !matches!(report.outcome, ExpertOutcome::Cancelled { .. }) {
             let success = matches!(report.outcome, ExpertOutcome::Success(_));
             let answered = success && !state.ended_at_limit;
-            report.limit = state.spent.limit(&self.limits, answered);
+            report.limit = state.spent.limit(&self.limits(), answered);
         }
-        if !std::mem::replace(&mut state.reported, true) {
-            self.work.report(&self.back, self.ledger.clone(), report);
+        if !state.reported {
+            self.deliver(&mut state, report);
+        }
+    }
+
+    fn deliver(&self, state: &mut JobState, report: ExpertReport) {
+        state.reported = true;
+        let ledger = self.begun.get().and_then(|begun| begun.ledger.clone());
+        match state.background {
+            true => self.post.send(self.work.wake(ledger, report)),
+            false => self.back.emit("outcome", self.work.outcome(ledger, report)),
         }
     }
 
@@ -314,7 +437,7 @@ impl Job {
             json!({
                 "job": self.work.job,
                 "expert": self.work.expert,
-                "background": self.work.background,
+                "background": state.background,
                 "call": self.work.call,
                 "tool": call.payload["tool"],
                 "arguments": call.payload["arguments"],
@@ -325,7 +448,7 @@ impl Job {
     }
 
     /// What became of a question of this expert, in the stream that sent it.
-    fn decided(&self, question: &str, granted: bool, why: &str, by: Option<&EventEnvelope>) {
+    pub fn decided(&self, question: &str, granted: bool, why: &str, by: Option<&EventEnvelope>) {
         let mut state = lock(&self.state);
         if !state.questions.remove(question) {
             return;
@@ -353,7 +476,7 @@ impl Job {
         if let Some(from) = from {
             draft = draft.with_origin(&from.stream, &from.id);
         }
-        self.entry.emit("answer", draft);
+        self.say("answer", draft);
     }
 
     fn withdraw(&self, state: &mut JobState) {
@@ -369,124 +492,6 @@ impl Job {
                 json!({"job": self.work.job}),
             ),
         );
-    }
-}
-
-/// The experts at work for one stream, and the gate they can ask.
-#[derive(Clone)]
-pub(super) struct Jobs(Arc<Mutex<Known>>);
-
-struct Known {
-    gate: Option<String>,
-    /// The number of the last event with which the person stopped everything
-    stopped: u64,
-    // Weak: a job that is over is dropped, and with it its way into a stream
-    // that is closed.
-    at_work: HashMap<u64, Weak<Job>>,
-}
-
-impl Jobs {
-    pub fn new(gate: Option<String>) -> Self {
-        let at_work = HashMap::new();
-        Self(Arc::new(Mutex::new(Known {
-            gate,
-            stopped: 0,
-            at_work,
-        })))
-    }
-
-    fn known(&self) -> MutexGuard<'_, Known> {
-        self.0.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
-    /// Whether the person stopped everything after this event.
-    pub fn stopped_since(&self, seq: u64) -> bool {
-        self.known().stopped > seq
-    }
-
-    pub fn have_a_gate(&self) -> bool {
-        self.known().gate.is_some()
-    }
-
-    pub fn add(&self, job: &Arc<Job>) {
-        let at_work = &mut self.known().at_work;
-        at_work.retain(|_, job| job.strong_count() > 0);
-        at_work.insert(job.work.job, Arc::downgrade(job));
-    }
-
-    pub fn follower(&self, sender: &str) -> Follower {
-        Follower {
-            jobs: self.clone(),
-            sender: sender.to_string(),
-            asked: HashMap::new(),
-        }
-    }
-}
-
-/// Follows the ledger of the stream that sent the experts, on the thread that
-/// records it.
-pub(super) struct Follower {
-    jobs: Jobs,
-    /// The component that sends experts there
-    sender: String,
-    /// Questions as they are recorded there: whose they are, and which one of
-    /// the expert's
-    asked: HashMap<String, (Weak<Job>, String)>,
-}
-
-impl Follower {
-    /// One event of that stream, as it is recorded.
-    pub fn observe(&mut self, event: &EventEnvelope) {
-        let gate = self.jobs.known().gate.clone();
-        match event.event_type.as_str() {
-            PERMISSION_REQUESTED if event.source == self.sender => {
-                let job = event.payload["job"].as_u64();
-                let job = job.and_then(|job| self.jobs.known().at_work.get(&job).cloned());
-                let (Some(job), Some(origin)) = (job, &event.origin) else {
-                    return;
-                };
-                self.asked
-                    .insert(event.id.clone(), (job, origin.event.clone()));
-                if gate.is_none() {
-                    self.refuse_all(); // it was lost while this was on its way
-                }
-            }
-            operation_policy::DECISION if gate.as_deref() == Some(&event.source) => {
-                let held = event.payload["held"].as_str().unwrap_or_default();
-                if let Some((job, question)) = self.asked.remove(held) {
-                    if let Some(job) = job.upgrade() {
-                        let granted = event.payload["verdict"] == "granted";
-                        let why = event.reason.as_deref().unwrap_or_default();
-                        job.decided(&question, granted, why, Some(event));
-                    }
-                }
-            }
-            ce::INTERRUPTED if interruption::is_stop(event) => {
-                let jobs: Vec<_> = {
-                    let mut known = self.jobs.known();
-                    known.stopped = event.seq;
-                    known.at_work.values().filter_map(Weak::upgrade).collect()
-                };
-                for job in jobs.iter().filter(|job| !job.work.background) {
-                    job.interrupt(event);
-                }
-            }
-            // The kernel ends the calls that a lost component held. A question
-            // of an expert is no call, so that is for this side to do.
-            _ if gate.is_some_and(|gate| retired(event, &gate)) => {
-                self.jobs.known().gate = None;
-                self.refuse_all();
-            }
-            _ => {}
-        }
-    }
-
-    fn refuse_all(&mut self) {
-        for (_, (job, question)) in self.asked.drain() {
-            if let Some(job) = job.upgrade() {
-                job.decided(&question, false, operation_policy::NOBODY_TO_ASK, None);
-            }
-        }
     }
 }
 
@@ -609,8 +614,6 @@ impl ExpertReport {
     }
 }
 
-/// Put one answer on the parent's ledger — as the call's outcome if the call is
-/// still open, as a wake if it was answered with a job number long ago.
 impl Work {
     /// Read out of a request; `started` is the call that made it.
     pub fn of(parent: &str, body: &Value, started: &str) -> Option<Self> {
@@ -618,7 +621,7 @@ impl Work {
         let job = body["job"].as_u64()?;
         Some(Self {
             job,
-            background: body["background"].as_bool().unwrap_or(true),
+            background: body["background"] == true,
             call: body["call"].clone(),
             started: started.to_string(),
             parent: parent.to_string(),
@@ -627,9 +630,10 @@ impl Work {
         })
     }
 
-    pub fn report(&self, back: &Injector, ledger: Option<String>, report: ExpertReport) {
-        let work = self;
-        let job = work.job;
+    /// The report in both of its forms: what answers the call, and what wakes
+    /// the parent if the call was answered with a job number long ago.
+    fn told(&self, ledger: Option<String>, report: ExpertReport) -> Told {
+        let (work, job) = (self, self.job);
         let ExpertReport {
             origin: from,
             outcome,
@@ -669,43 +673,54 @@ impl Work {
         if let Some(limit) = limit {
             body["limit"] = limit;
         }
-        // Across streams the tie is `origin` and only `origin` — `causes` is
-        // checked against what the emitting stream witnessed, and an event in
-        // another stream was witnessed by nobody there.
-        let stamp = |draft: EventDraft| match &from {
-            Some(event) => draft.with_origin(&work.child, event),
-            None => draft,
+        let summary = match failed {
+            Some(problem) if error.as_ref().is_some_and(|e| e["code"] == "ask.no_stream") => {
+                format!("job {job} could not start: {problem}")
+            }
+            Some(problem) => format!("job {job} failed: {problem}"),
+            None if !began => format!("job {job} cancelled before it began"),
+            None if cancellation.is_some() => {
+                format!("job {job} cancelled; in-flight effects may be unknown")
+            }
+            None if answered == Some(true) => format!("job {job} answered at its limit"),
+            None if answered == Some(false) => {
+                format!("job {job} was ended at its limit without an answer")
+            }
+            None => format!("job {job} finished"),
         };
-        if work.background {
-            let summary = match failed {
-                Some(problem) if error.as_ref().is_some_and(|e| e["code"] == "ask.no_stream") => {
-                    format!("job {job} could not start: {problem}")
-                }
-                Some(problem) => format!("job {job} failed: {problem}"),
-                None if !began => format!("job {job} cancelled before it began"),
-                None if cancellation.is_some() => {
-                    format!("job {job} cancelled; in-flight effects may be unknown")
-                }
-                None if answered == Some(true) => format!("job {job} answered at its limit"),
-                None if answered == Some(false) => {
-                    format!("job {job} was ended at its limit without an answer")
-                }
-                None => format!("job {job} finished"),
-            };
-            back.emit(
-                "wake",
-                stamp(EventDraft::new(
-                    ce::WAKE,
-                    &[&work.started],
-                    json!({
-                        "source": format!("expert:{job}"),
-                        "summary": summary,
-                        "body": body,
-                    }),
-                )),
-            );
-            return;
+        Told {
+            from,
+            summary,
+            body,
+            error,
         }
+    }
+
+    /// Across streams the tie is `origin` and only `origin` — `causes` is
+    /// checked against what the emitting stream witnessed, and an event in
+    /// another stream was witnessed by nobody there.
+    fn stamp(&self, draft: EventDraft, from: Option<&String>) -> EventDraft {
+        match from {
+            Some(event) => draft.with_origin(&self.child, event),
+            None => draft,
+        }
+    }
+
+    fn wake(&self, ledger: Option<String>, report: ExpertReport) -> EventDraft {
+        let told = self.told(ledger, report);
+        let wake = json!({
+            "source": format!("expert:{}", self.job),
+            "summary": told.summary,
+            "body": told.body,
+        });
+        let wake = EventDraft::new(ce::WAKE, &[&self.started], wake);
+        self.stamp(wake, told.from.as_ref())
+    }
+
+    fn outcome(&self, ledger: Option<String>, report: ExpertReport) -> EventDraft {
+        let Told {
+            from, body, error, ..
+        } = self.told(ledger, report);
         let payload = match error {
             Some(mut error) => {
                 // Existing adapters render only error.message. Include the
@@ -713,25 +728,27 @@ impl Work {
                 // shared formatter; details.error retains the original object.
                 error["message"] = json!(format!("Expert call failed: {body}"));
                 json!({
-                    "call": work.call,
+                    "call": self.call,
                     "status": "error",
                     "error": error,
                     "details": body,
                 })
             }
             None => json!({
-                "call": work.call,
+                "call": self.call,
                 "status": if body["interrupted"].as_str().is_some() { "cancelled" } else { "ok" },
                 "result": body,
             }),
         };
-        back.emit(
-            "outcome",
-            stamp(EventDraft::new(
-                ce::TOOL_EXEC_COMPLETED,
-                &[&work.started],
-                payload,
-            )),
-        );
+        let outcome = EventDraft::new(ce::TOOL_EXEC_COMPLETED, &[&self.started], payload);
+        self.stamp(outcome, from.as_ref())
     }
+}
+
+/// One report, before it is put into an event.
+struct Told {
+    from: Option<String>,
+    summary: String,
+    body: Value,
+    error: Option<Value>,
 }

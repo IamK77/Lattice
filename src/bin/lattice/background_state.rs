@@ -270,7 +270,10 @@ pub(super) fn started(tool: &str, args: &Value, result: &Value) -> Option<Histor
         if lattice::components::subagent::sends_an_expert(tool) {
             // Foreground delegation returns its final outcome, not a start
             // receipt. It will not emit a later wake to retire a background row.
-            if args["background"] == false {
+            // Receipts in older ledgers have nothing but the job.
+            let receipt = result["background"] == true
+                || result.as_object().is_some_and(|result| result.len() == 1);
+            if !receipt {
                 return None;
             }
             (

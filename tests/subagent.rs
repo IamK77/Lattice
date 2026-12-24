@@ -155,7 +155,7 @@ fn parent_script() -> Value {
     json!([
         {"status": "ok", "toolCalls": [
             {"id": "t1", "tool":"AskExpert",
-             "arguments": {"expert": "explorer", "prompt": "count the files"}}]},
+             "arguments": {"expert": "explorer", "prompt": "count the files", "background": true}}]},
         {"status": "ok", "text": "the expert said 42"},
     ])
 }
@@ -371,7 +371,7 @@ fn a_subagent_cannot_start_another_subagent() {
         json!([
             {"status": "ok", "toolCalls": [
                 {"id": "n1", "tool":"AskExpert",
-                 "arguments": {"expert": "explorer", "prompt": "go deeper"}}]},
+                 "arguments": {"expert": "explorer", "prompt": "go deeper", "background": true}}]},
             {"status": "ok", "text": "fine, I did it myself"},
         ]),
     );

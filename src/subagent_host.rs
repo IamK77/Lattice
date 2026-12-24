@@ -28,7 +28,7 @@
 //! is what you do with a peer, not with something you sent. What it did stays
 //! readable — its ledger is a file, and the answer says where.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use serde_json::{json, Value};
@@ -36,7 +36,7 @@ use serde_json::{json, Value};
 use crate::components::subagent::{self, CANCEL_REQUESTED, STREAM_REQUESTED};
 use crate::components::{interruption, operation_policy};
 use crate::contracts::core_events as ce;
-use crate::contracts::event::{EventDraft, EventEnvelope};
+use crate::contracts::event::EventEnvelope;
 use crate::kernel::host::{Injector, Kernel};
 use crate::kernel::stream_host::{StreamHost, StreamTemplate};
 
@@ -47,24 +47,26 @@ pub const SUBAGENT_INSTANCE: &str = "subagent";
 /// Default instance name that speaks the first message into an expert's stream.
 pub const ENTRY_INSTANCE: &str = "ui";
 
+mod desk;
 mod job;
 mod limits;
-use job::{ExpertReport, Job, Jobs, Work};
+mod service;
+use desk::{Desk, Follower};
+use job::{Begun, ExpertReport, Job};
 pub use limits::Limits;
+pub use service::Service;
 
 /// A request scan advances over unrelated events without copying their bodies.
 #[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct RequestBatch {
     pub through: u64,
     pub requests: Vec<EventEnvelope>,
-    /// Which of them the person interrupted before they were read here.
-    #[serde(default)]
-    pub stopped: Vec<String>,
 }
 
 fn request_batch(reader: &crate::LogReader, from_seq: u64) -> Result<RequestBatch, String> {
     let through = reader.snapshot_end();
     let mut ids = Vec::new();
+    let mut interrupted = Vec::new();
     reader
         .scan_back_headers(|header, _| {
             if header.seq > through {
@@ -77,17 +79,27 @@ fn request_batch(reader: &crate::LogReader, from_seq: u64) -> Result<RequestBatc
             {
                 return Ok(Some(()));
             }
-            if matches!(
-                header.event_type.as_str(),
-                STREAM_REQUESTED | CANCEL_REQUESTED
-            ) {
-                ids.push(header.id.clone());
+            match header.event_type.as_str() {
+                STREAM_REQUESTED | CANCEL_REQUESTED => ids.push(header.id.clone()),
+                ce::INTERRUPTED => interrupted.push((ids.len(), header.id.clone())),
+                _ => {}
             }
             Ok(None)
         })
         .map_err(|e| e.to_string())?;
+    // Where the person interrupted, in between: only what was asked for before
+    // is concerned, so the ones before the first request do not matter.
+    let requested = ids.len();
+    for (later, id) in interrupted.into_iter().rev() {
+        if later < requested {
+            let event = reader.get(&id).map_err(|e| e.to_string())?;
+            if event.is_some_and(|event| interruption::is_stop(&event)) {
+                ids.insert(later, id);
+            }
+        }
+    }
     ids.reverse();
-    let requests: Vec<EventEnvelope> = ids
+    let requests = ids
         .into_iter()
         .map(|id| {
             reader
@@ -96,28 +108,7 @@ fn request_batch(reader: &crate::LogReader, from_seq: u64) -> Result<RequestBatc
                 .ok_or_else(|| format!("subagent request {id} missing from history"))
         })
         .collect::<Result<_, _>>()?;
-    let mut stopped = Vec::new();
-    for request in &requests {
-        // Only an expert that is waited for: one in the background is not
-        // stopped by an interruption, whether it has begun or not.
-        if request.event_type != STREAM_REQUESTED || request.payload["background"] != false {
-            continue;
-        }
-        let Some(sent) = request.causes.first() else {
-            continue;
-        };
-        let sent = reader.get(sent).map_err(|e| e.to_string())?;
-        if let Some(sent) = sent {
-            if interruption::covers(reader, &sent).map_err(|e| e.to_string())? {
-                stopped.push(request.id.clone());
-            }
-        }
-    }
-    Ok(RequestBatch {
-        through,
-        requests,
-        stopped,
-    })
+    Ok(RequestBatch { through, requests })
 }
 
 /// What this half needs from whatever is holding the streams.
@@ -129,7 +120,8 @@ fn request_batch(reader: &crate::LogReader, from_seq: u64) -> Result<RequestBatc
 pub trait Streams {
     /// Streams whose ledgers should be watched for requests.
     fn open_streams(&self) -> Vec<String>;
-    /// Only subagent requests in the current lifetime, from `from_seq` onward.
+    /// Only subagent requests in the current lifetime, from `from_seq` onward,
+    /// and where the person interrupted after one.
     /// The cursor covers unrelated events too; a closed stream returns an empty batch.
     fn requests_from(&self, stream: &str, from_seq: u64) -> Result<RequestBatch, String>;
     /// Open a stream and hand its kernel straight over. Detached, because an
@@ -151,9 +143,13 @@ pub trait Streams {
     fn follow(&mut self, _stream: &str, _follow: Box<dyn FnMut(&EventEnvelope) + Send>) -> bool {
         false
     }
-    /// The model that a stream runs with now, and its thinking setting. Without
-    /// an answer an expert gets the model of its template.
+    /// The model that a stream runs with now, and the thinking setting it began
+    /// with. Without an answer an expert gets the model of its template.
     fn running_model(&self, _stream: &str) -> Option<Running> {
+        None
+    }
+    /// The ledger of a stream, for what the person has set since.
+    fn reader_of(&self, _stream: &str) -> Option<crate::LogReader> {
         None
     }
     /// Open a stream from a template that was made for it.
@@ -230,13 +226,10 @@ pub type Running = (crate::models::Entry, Option<Value>);
 /// defined come with theirs.
 pub type Recipe = Box<dyn Fn(&str, &Running) -> Result<StreamTemplate, String> + Send>;
 
-/// A request that waits until another expert is done.
-struct Queued {
-    parent: String,
-    request: EventEnvelope,
-    stopped: bool,
-    /// The model of the conversation when the request was made
-    running: Option<Running>,
+/// What makes the host look after its experts.
+pub(crate) enum Ring {
+    Look,
+    Close,
 }
 
 struct RunningJob {
@@ -252,11 +245,12 @@ pub struct SubagentHost {
     /// second time — a request stays on the record forever, and the record
     /// cannot express "this one has been taken".
     read_to: HashMap<String, u64>,
-    running: HashMap<(String, u64), RunningJob>,
-    /// The experts at work for each stream, for what follows its ledger. A
-    /// stream that cannot be followed is here, too, with `None`.
-    followed: HashMap<String, Option<Jobs>>,
-    queue: VecDeque<Queued>,
+    running: Vec<RunningJob>,
+    /// The experts of each stream
+    desks: HashMap<String, Desk>,
+    /// For streams that cannot be followed: what is read from them goes through
+    /// here, and that is only what `requests_from` gives.
+    reading: HashMap<String, Follower>,
     limits: Limits,
     recipe: Option<Recipe>,
 }
@@ -273,9 +267,9 @@ impl SubagentHost {
             subagent_instance: SUBAGENT_INSTANCE.to_string(),
             entry_instance: ENTRY_INSTANCE.to_string(),
             read_to: HashMap::new(),
-            running: HashMap::new(),
-            followed: HashMap::new(),
-            queue: VecDeque::new(),
+            running: Vec::new(),
+            desks: HashMap::new(),
+            reading: HashMap::new(),
             limits: Limits::default(),
             recipe: None,
         }
@@ -303,169 +297,84 @@ impl SubagentHost {
     /// Returns without waiting for anything: each expert is now running on its
     /// own thread and will report by injecting into the stream that sent it.
     pub fn poll(&mut self, host: &mut dyn Streams) -> Result<(), String> {
-        self.running.retain(|_, job| !job.thread.is_finished());
         for parent in host.open_streams() {
-            self.follow(host, &parent);
+            if !self.desks.contains_key(&parent) {
+                self.open_desk(host, &parent);
+            }
+            if let Some(desk) = self.desks.get(&parent) {
+                desk.runs_with(host.running_model(&parent));
+                if !self.reading.contains_key(&parent) {
+                    continue; // it hears of everything by itself
+                }
+            }
             let from = self.read_to.get(&parent).copied().unwrap_or(1);
             let batch = host
                 .requests_from(&parent, from)
                 .map_err(|e| format!("reading subagent requests in {parent}: {e}"))?;
             self.read_to
                 .insert(parent.clone(), batch.through.saturating_add(1));
-
-            for event in batch
-                .requests
-                .iter()
-                .filter(|e| e.source == self.subagent_instance)
-                .collect::<Vec<_>>()
-            {
-                let started = event.causes.first().cloned().unwrap_or_default();
-                if event.event_type == CANCEL_REQUESTED {
-                    self.cancel(host, &parent, event, &started);
-                } else {
-                    self.queue.push_back(Queued {
-                        parent: parent.clone(),
-                        stopped: batch.stopped.contains(&event.id),
-                        request: event.clone(),
-                        running: host.running_model(&parent),
-                    });
-                }
+            let Some(mut follower) = self.reading.remove(&parent) else {
+                continue;
+            };
+            for event in &batch.requests {
+                follower.observe(event);
             }
+            // From here on by itself, if the host can do that.
+            if from == 1 {
+                let slot = Arc::new(std::sync::Mutex::new(Some(follower)));
+                let taken = slot.clone();
+                let follow = Box::new(move |event: &EventEnvelope| {
+                    let mut taken = taken.lock().unwrap_or_else(|e| e.into_inner());
+                    if let Some(follower) = taken.as_mut() {
+                        follower.observe(event);
+                    }
+                });
+                if host.follow(&parent, follow) {
+                    continue;
+                }
+                let kept = slot.lock().unwrap_or_else(|e| e.into_inner()).take();
+                follower = kept.expect("nobody else took it");
+            }
+            self.reading.insert(parent, follower);
         }
-        self.start_queued(host);
+        self.start(host);
         Ok(())
     }
 
-    /// Start what there is room for, in the order it was asked for. What the
-    /// person stopped in the meantime needs no room: it only gets its ending.
-    fn start_queued(&mut self, host: &mut dyn Streams) {
-        let mut waiting: VecDeque<Queued> = VecDeque::new();
-        while let Some(queued) = self.queue.pop_front() {
-            let jobs = self.followed.get(&queued.parent);
-            let stopped = queued.stopped
-                || queued.request.payload["background"] == false
-                    && jobs
-                        .and_then(Option::as_ref)
-                        .is_some_and(|jobs| jobs.stopped_since(queued.request.seq));
-            let at_work = || self.running.values().filter(|it| it.job.at_work()).count();
-            if stopped || waiting.is_empty() && at_work() < self.limits.at_once {
-                self.begin(host, &queued, stopped);
-            } else {
-                waiting.push_back(queued);
-            }
-        }
-        self.queue = waiting;
-    }
-
-    /// Answers and interruptions must not wait until the stream is quiet, which
-    /// it is not while it runs a command of its own. So they are taken from the
-    /// ledger at the moment they are recorded.
-    fn follow(&mut self, host: &mut dyn Streams, parent: &str) {
-        if self.followed.contains_key(parent) {
-            return;
-        }
-        let port = format!("{}.{}", self.subagent_instance, subagent::PERMISSION_PORT);
-        let jobs = Jobs::new(host.gate_behind(parent, &port));
-        let mut follower = jobs.follower(&self.subagent_instance);
-        let followed = host.follow(parent, Box::new(move |event| follower.observe(event)));
-        self.followed
-            .insert(parent.to_string(), followed.then_some(jobs));
-    }
-
-    fn cancel(&mut self, host: &dyn Streams, parent: &str, event: &EventEnvelope, started: &str) {
+    fn open_desk(&mut self, host: &mut dyn Streams, parent: &str) {
         let Some(back) = host.injector_for(parent, &self.subagent_instance) else {
             return;
         };
-        let job = event.payload["job"].as_u64().unwrap_or(0);
-        let queued = self
-            .queue
-            .iter()
-            .position(|queued| queued.parent == parent && queued.request.payload["job"] == job);
-        let creation = match queued {
-            Some(at) => self.queue[at].request.causes.first().map(String::as_str),
-            None => self
-                .running
-                .get(&(parent.to_string(), job))
-                .map(|running| running.job.work.started.as_str()),
-        };
-        // Host routing names need not equal ledger stream IDs (MainAndChildren
-        // can name its main kernel independently). References belong to the ledger.
-        if let Err(message) = crate::background_aliases::operations::validate(
-            &event.payload,
-            &event.stream,
-            crate::background_aliases::Kind::Expert,
-            Some(job),
-            creation,
-        ) {
-            let mut payload = crate::background_aliases::operations::failure(message);
-            payload["call"] = event.payload["call"].clone();
-            back.emit(
-                "outcome",
-                EventDraft::new(ce::TOOL_EXEC_COMPLETED, &[started], payload),
-            );
-            return;
-        }
-        let reason = event.payload["reason"]
-            .as_str()
-            .unwrap_or("expert cancelled");
-        // It has not begun, so its report can come at once, after the receipt.
-        let withdrawn = queued.and_then(|at| self.queue.remove(at));
-        let status = self
-            .running
-            .get(&(parent.to_string(), job))
-            .and_then(|running| {
-                let origin = crate::StreamRef {
-                    stream: parent.to_string(),
-                    event: event.id.clone(),
+        let port = format!("{}.{}", self.subagent_instance, subagent::PERMISSION_PORT);
+        let gate = host.gate_behind(parent, &port);
+        let desk = Desk::new(parent, back, host.reader_of(parent), gate, None);
+        let follower = desk.follower(&self.subagent_instance);
+        self.reading.insert(parent.to_string(), follower);
+        self.desks.insert(parent.to_string(), desk);
+    }
+
+    /// Start what there is room for, in the order it was asked for.
+    fn start(&mut self, host: &mut dyn Streams) {
+        self.running.retain(|it| !it.thread.is_finished());
+        for desk in self.desks.values().cloned().collect::<Vec<_>>() {
+            while self.running.iter().filter(|it| it.job.at_work()).count() < self.limits.at_once {
+                let Some(job) = desk.next() else {
+                    break;
                 };
-                running.job.cancel(reason, Some(origin))
-            })
-            .or(withdrawn.is_some().then_some("requested"));
-        let mut payload = match status {
-            Some(status) => json!({"status": "ok", "result": {"job": job, "cancellation": status}}),
-            None => json!({"status": "error", "error": {
-                "code": "expert.not_running", "message": "no running expert job with this number belongs to this stream",
-                "blame": "request", "retryable": false, "transient": false
-            }}),
-        };
-        payload["call"] = event.payload["call"].clone();
-        back.emit(
-            "outcome",
-            EventDraft::new(ce::TOOL_EXEC_COMPLETED, &[started], payload),
-        );
-        if let Some(queued) = withdrawn {
-            let started = queued.request.causes.first().cloned().unwrap_or_default();
-            if let Some(work) = Work::of(parent, &queued.request.payload, &started) {
-                work.report(&back, None, ExpertReport::not_begun(reason));
+                self.begin(host, &desk, job);
             }
         }
     }
 
     /// Start one expert: open its stream, take its kernel, and give it a thread.
-    /// `stopped`: the person interrupted after asking for it.
-    fn begin(&mut self, host: &mut dyn Streams, queued: &Queued, stopped: bool) {
-        let (parent, body) = (queued.parent.as_str(), &queued.request.payload);
-        let started = queued.request.causes.first().map_or("", String::as_str);
-        let Some(work) = Work::of(parent, body, started) else {
-            return;
-        };
-        let prompt = body["prompt"].as_str().unwrap_or_default();
-        // The answer travels back through the requesting component's own port,
-        // so no assembly has to know this file exists.
-        let Some(back) = host.injector_for(parent, &self.subagent_instance) else {
-            return;
-        };
-        if stopped && !work.background {
-            let reason = "the user interrupted before the expert began";
-            work.report(&back, None, ExpertReport::not_begun(reason));
-            return;
-        }
+    fn begin(&mut self, host: &mut dyn Streams, desk: &Desk, job: Arc<Job>) {
+        let body = &job.request.payload;
         // Captured recipes are authoritative. Invalid snapshots fail rather
         // than silently falling back to today's same-named template. Neither
         // path hands the child a reader on its parent's conversation.
         let opened = match body.get("execution") {
-            Some(snapshot) => host.open_captured(&work.child, snapshot),
-            None => self.open_builtin(host, &work, queued),
+            Some(snapshot) => host.open_captured(&job.work.child, snapshot),
+            None => self.open_builtin(host, &job),
         };
         let mut kernel = match opened {
             Ok(kernel) => kernel,
@@ -473,52 +382,42 @@ impl SubagentHost {
                 // A call always ends. Failing to open is an ending like any
                 // other, and saying nothing would leave the round waiting on an
                 // expert that was never there.
-                let report = ExpertReport::failure("ask.no_stream", &problem);
-                work.report(&back, None, report);
+                job.report(ExpertReport::failure("ask.no_stream", &problem));
                 return;
             }
         };
-        let entry = kernel.injector(&self.entry_instance);
-        let ledger = host.ledger_of(&work.child);
-        let prompt = prompt.to_string();
-        let jobs = self.followed.get(parent).cloned().flatten();
-        let job = Arc::new(Job::new(
-            work,
-            back,
-            entry,
-            ledger,
-            kernel.stop_handle(),
-            self.limits,
-        ));
-        if let Some(jobs) = &jobs {
-            jobs.add(&job);
+        let begun = Begun {
+            entry: kernel.injector(&self.entry_instance),
+            stop: kernel.stop_handle(),
+            ledger: host.ledger_of(&job.work.child),
+            limits: self.limits,
+        };
+        if !job.begin(begun) {
+            kernel.shutdown(); // stopped while its stream was being opened
+            return;
         }
-        let (asking, reader) = (job.clone(), kernel.log().reader());
+        let (asking, asked, reader) = (job.clone(), desk.clone(), kernel.log().reader());
         kernel.subscribe_log(move |event| {
-            let can_ask = || jobs.as_ref().is_some_and(Jobs::have_a_gate);
-            asking.observe_expert(event, &reader, can_ask);
+            asking.observe_expert(event, &reader, || asked.has_a_gate());
         });
         let timed = job.clone();
         std::thread::spawn(move || timed.watch());
-        let at_work = job.clone();
-        let thread = std::thread::spawn(move || run_expert(kernel, &at_work, prompt));
-        self.running.insert(
-            (parent.to_string(), job.work.job),
-            RunningJob { job, thread },
-        );
+        let (at_work, desk) = (job.clone(), desk.clone());
+        let prompt = body["prompt"].as_str().unwrap_or_default().to_string();
+        let thread = std::thread::spawn(move || {
+            let _ending = Ending(&at_work, &desk);
+            run_expert(kernel, &at_work, prompt);
+        });
+        self.running.push(RunningJob { job, thread });
     }
 }
 
 impl SubagentHost {
     /// With the model that the conversation has now, or the one it asked for.
-    fn open_builtin(
-        &self,
-        host: &mut dyn Streams,
-        work: &Work,
-        queued: &Queued,
-    ) -> Result<Kernel, String> {
-        let model = queued.request.payload["model"].as_str();
-        let running = queued.running.clone();
+    fn open_builtin(&self, host: &mut dyn Streams, job: &Job) -> Result<Kernel, String> {
+        let work = &job.work;
+        let model = job.request.payload["model"].as_str();
+        let running = job.running.clone();
         let (recipe, chosen) = match (&self.recipe, model, running) {
             (Some(recipe), None, Some(running)) => (recipe, running),
             (_, None, _) => return host.open_detached(&work.child, &work.expert),
@@ -553,16 +452,36 @@ impl SubagentHost {
 
     /// Signal all children before waiting for any one of them.
     pub fn request_shutdown(&self) {
-        for running in self.running.values() {
-            running.job.cancel("parent host is shutting down", None);
+        for desk in self.desks.values() {
+            desk.shut_down();
         }
     }
 }
 
+/// Whatever happens to the thread of an expert, somebody hears of it, and there
+/// is room for another.
+struct Ending<'a>(&'a Job, &'a Desk);
+impl Drop for Ending<'_> {
+    fn drop(&mut self) {
+        self.0.fail("the thread that ran this expert has failed");
+        self.0.finish();
+        self.1.ring();
+    }
+}
+
+/// Said about every expert that the host leaves behind.
+const HOST_FAILED: &str = "the part of Lattice that runs experts has failed, so this expert was \
+     stopped, or never began, and no other can be sent until Lattice is started again";
+
 impl Drop for SubagentHost {
     fn drop(&mut self) {
+        if std::thread::panicking() {
+            for desk in self.desks.values() {
+                desk.close(HOST_FAILED);
+            }
+        }
         self.request_shutdown();
-        for (_, running) in self.running.drain() {
+        for running in self.running.drain(..) {
             let _ = running.thread.join();
         }
     }
@@ -577,7 +496,7 @@ fn run_expert(mut kernel: Kernel, job: &Job, prompt: String) {
     // ties it back to the conversation that asked for it. The kernel
     // deliberately does not check this link, so where nobody writes it there
     // simply is none.
-    job.entry.emit(
+    job.say(
         "user",
         StreamHost::derived_root(
             ce::USER_MESSAGE,
@@ -723,6 +642,13 @@ impl Streams for MainAndChildren<'_> {
         }
     }
 
+    fn reader_of(&self, stream: &str) -> Option<crate::LogReader> {
+        match stream == self.main_id {
+            true => Some(self.main.log().reader()),
+            false => self.children.reader_of(stream),
+        }
+    }
+
     fn open_made(&mut self, stream: &str, template: StreamTemplate) -> Result<Kernel, String> {
         if stream == self.main_id {
             return Err(format!("{stream} is the conversation itself"));
@@ -734,19 +660,24 @@ impl Streams for MainAndChildren<'_> {
         if stream != self.main_id {
             return self.children.gate_behind(stream, port);
         }
-        let assembly = self.main.assembly();
-        let decides = |instance: &str| {
-            let component = &assembly.instances.get(instance)?.component;
-            let manifest = self.main.component_registry().get(component)?;
-            let mut events = manifest.outputs.iter().flat_map(|port| &port.events);
-            events
-                .any(|event| event == operation_policy::DECISION)
-                .then(|| instance.to_string())
-        };
-        // Something may listen there that does not decide.
-        let wires = assembly.wires.iter().filter(|wire| wire.from == port);
-        wires
-            .filter_map(|wire| wire.to.rsplit_once('.'))
-            .find_map(|(instance, _)| decides(instance))
+        gate_of(self.main, port)
     }
+}
+
+/// The operation gate that an output port leads to.
+fn gate_of(kernel: &Kernel, port: &str) -> Option<String> {
+    let assembly = kernel.assembly();
+    let decides = |instance: &str| {
+        let component = &assembly.instances.get(instance)?.component;
+        let manifest = kernel.component_registry().get(component)?;
+        let mut events = manifest.outputs.iter().flat_map(|port| &port.events);
+        events
+            .any(|event| event == operation_policy::DECISION)
+            .then(|| instance.to_string())
+    };
+    // Something may listen there that does not decide.
+    let wires = assembly.wires.iter().filter(|wire| wire.from == port);
+    wires
+        .filter_map(|wire| wire.to.rsplit_once('.'))
+        .find_map(|(instance, _)| decides(instance))
 }

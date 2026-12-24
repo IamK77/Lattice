@@ -17,7 +17,8 @@
 //! an expert that reads has no writing component in it at all.
 //!
 //! Handing work over is shaped exactly like `Run`: foreground waits for the
-//! answer, background comes back with a number and wakes you later. The two
+//! answer, unless the person moves it to the background meanwhile; background
+//! comes back with a number and wakes you later. The two
 //! differ in who writes the call's outcome, because the work does not happen
 //! here:
 //!
@@ -27,14 +28,13 @@
 //!   outcome when the answer arrives. Until then the call is simply open, the
 //!   ordinary state of any tool that takes a while.
 //!
-//! That difference decides what `restore` may touch. A background job's call
-//! was answered long ago, so a reopen has to say separately that the job died —
-//! nobody else will. A foreground call is still open on the ledger, and the
-//! kernel already has a rule for open calls at reopen: it writes `interrupted`.
-//! Writing a second notice here would tell the model the same job died twice.
-//! Whether a call is finished is a question this codebase has answered in
-//! several places already, and the wrong answers were wrong in opposite
-//! directions — so this component answers it for background jobs only.
+//! That difference decides what `restore` has to say. The call of a background
+//! job was answered long ago, so a reopen has to say separately that the job
+//! died: nobody else will. A foreground call is still open on the ledger, and
+//! the kernel already has a rule for open calls at reopen: it writes
+//! `interrupted`. That is the ending. It cannot say what an expert may have done
+//! by then, or where that is written down, so this component adds a note, which
+//! ends nothing and starts no turn.
 
 use serde_json::{json, Value};
 
@@ -56,6 +56,13 @@ pub const ASK: &str = "AskExpert";
 const FORMERLY: &str = "ask";
 pub const CANCEL: &str = "CancelExpert";
 pub const CANCEL_REQUESTED: &str = "subagent.stream.cancel_requested";
+
+/// An expert has begun, in the stream and with the ledger named in it. Until
+/// then it waits for others to be done. Written by the host.
+pub const STREAM_BEGAN: &str = "subagent.stream.began";
+/// The person moved a call that waited for an expert to the background. The
+/// receipt that ends the call is an event of its own. Written by the host.
+pub const STREAM_MOVED: &str = "subagent.stream.moved";
 
 /// An expert wants to run a command, and the gate of this stream has to say
 /// whether it may. Written by the host, for the expert named in it. The call
@@ -117,9 +124,10 @@ pub fn tool_decls(roster: &[Value], models: &[String]) -> Vec<Value> {
             "name": ASK,
             "description": format!("Hand work to an expert: a second agent with its own fresh \
                 context and its own tools. It CANNOT see this conversation, so `prompt` must stand \
-                on its own: what to do, where to look, what to report back. By default the work \
-                runs in the background and its answer reaches you later as a wake; pass \
-                background=false to wait for it instead. Four work at once, and more wait for their \
+                on its own: what to do, where to look, what to report back. You wait for the \
+                answer, and several experts that you send in one go work at the same time. With \
+                background=true you go on with something else, and the answer reaches you later \
+                as a wake. Four work at once, and more wait for their \
                 turn. After 30 minutes, or 50 rounds of tool calls, an expert has to answer with \
                 what it has, so do not make one errand of too much. Hand over work whose PROCESS you do not \
                 need to see — a wide search, reading many files to settle one question. Do not \
@@ -129,7 +137,7 @@ pub fn tool_decls(roster: &[Value], models: &[String]) -> Vec<Value> {
                 "properties": {
                     "expert": {"type": "string", "description": "Its name, from the list"},
                     "prompt": {"type": "string"},
-                    "background": {"type": "boolean", "description": "Default true"},
+                    "background": {"type": "boolean", "description": "Default false"},
                 },
                 "required": ["expert", "prompt"],
             },
@@ -187,6 +195,8 @@ pub fn manifest() -> ComponentManifest {
             PortDecl::new("outcome", &[ce::TOOL_EXEC_COMPLETED]),
             // Read by whoever owns the StreamHost — no wire carries it
             PortDecl::new("request", &[STREAM_REQUESTED, CANCEL_REQUESTED]),
+            // Written by the host, for whoever reads the ledger
+            PortDecl::new("state", &[STREAM_BEGAN, STREAM_MOVED]),
             // Written by the host, for the gate that judges this stream's own
             // commands
             PortDecl::new(
@@ -228,6 +238,22 @@ pub fn manifest() -> ComponentManifest {
                     "reason": {"type": "string", "minLength": 1}
                 }
             })),
+            EventTypeDecl::new(STREAM_BEGAN, "An expert has begun").with_schema(json!({
+                "type": "object",
+                "required": ["job", "stream", "ledger"],
+                "properties": {
+                    "job": {"type": "integer", "minimum": 1},
+                    "stream": {"type": "string"},
+                    "ledger": {"type": ["string", "null"]}
+                }
+            })),
+            EventTypeDecl::new(STREAM_MOVED, "Nobody waits for this expert any more").with_schema(
+                json!({
+                    "type": "object",
+                    "required": ["job"],
+                    "properties": {"job": {"type": "integer", "minimum": 1}}
+                }),
+            ),
             EventTypeDecl::new(
                 PERMISSION_REQUESTED,
                 "An expert asks whether it may run a command",
@@ -490,9 +516,8 @@ impl Subagent {
                 return (Some(refusal("ask.unknown_model", &message)), None);
             }
         }
-        // Background unless the call says otherwise: an expert takes as long
-        // as it takes, and waiting is the exception.
-        let background = args["background"].as_bool().unwrap_or(true);
+        // The person can still move it to the background while it is waited for.
+        let background = args["background"] == true;
         let job = self.next_job;
         self.next_job += 1;
         let mut wanted = json!({
@@ -508,9 +533,32 @@ impl Subagent {
         if let Some(model) = model {
             wanted["model"] = json!(model);
         }
-        let outcome = background.then(|| json!({"status": "ok", "result": {"job": job}}));
+        let outcome =
+            background.then(|| json!({"status": "ok", "result": {"job": job, "background": true}}));
         (outcome, Some(wanted))
     }
+}
+
+/// The request that this one is a copy of, as the loop made it. Gates pass it on
+/// as copies, each with the one before as its cause.
+fn first_copy(log: &crate::LogReader, started: &str) -> std::io::Result<String> {
+    let mut first = started.to_string();
+    while let Some(copy) = log.get(&first)? {
+        let mut before = None;
+        for cause in &copy.causes {
+            let cause = log.get(cause)?;
+            let same = cause.filter(|cause| {
+                cause.event_type == ce::TOOL_EXEC_STARTED
+                    && cause.payload["call"] == copy.payload["call"]
+            });
+            before = before.or(same.map(|cause| cause.id));
+        }
+        match before {
+            Some(before) => first = before,
+            None => break,
+        }
+    }
+    Ok(first)
 }
 
 fn refusal(code: &str, message: &str) -> Value {
@@ -524,11 +572,9 @@ fn refusal(code: &str, message: &str) -> Value {
 }
 
 impl Component for Subagent {
-    /// Settle BACKGROUND jobs that never reported back, and only those.
-    ///
-    /// A foreground call is still open on the ledger, and the kernel settles
-    /// open calls on reopen. Saying it again here would be the second notice
-    /// of the same death.
+    /// Settle BACKGROUND jobs that never reported back. For one that was waited
+    /// for, the kernel has ended the call by now, and only the note about its
+    /// record is left to add.
     ///
     /// `ctx.emit`, not the injector: this costs no model call and rides out
     /// with the next turn, the same bargain background commands strike.
@@ -536,24 +582,54 @@ impl Component for Subagent {
         let mut last_job = 0u64;
         let mut requests = Vec::new();
         let mut ended = std::collections::HashSet::new();
+        let mut moved = std::collections::HashSet::new();
+        let mut began = std::collections::HashMap::new();
+        // The calls that the kernel has just ended because of the restart, and
+        // how many times the stream was opened after what is being read
+        let mut cut_off = std::collections::HashSet::new();
+        let mut opened = 0;
         // Keep identities, never the full text of every historical reply.
-        if let Err(error) = ctx
-            .log()
-            .scan_back_types(&[STREAM_REQUESTED, ce::WAKE], |event, _| {
+        if let Err(error) = ctx.log().scan_back_types(
+            &[
+                STREAM_REQUESTED,
+                STREAM_BEGAN,
+                ce::INTERRUPTED,
+                ce::STREAM_RESUMED,
+                STREAM_MOVED,
+                ce::WAKE,
+            ],
+            |event, _| {
                 if event.event_type == STREAM_REQUESTED {
                     if let Some(job) = event.payload["job"].as_u64() {
                         last_job = last_job.max(job);
-                        if event.payload["background"] == true {
-                            let started = event.causes.first().cloned().unwrap_or_default();
-                            requests.push((job, started, event.seq));
+                        let started = event.causes.first().cloned().unwrap_or_default();
+                        let background =
+                            event.payload["background"] == true || moved.contains(&job);
+                        // One that was waited for matters only if this restart cut
+                        // it off. Which it did is seen to below.
+                        if background || opened == 1 && !cut_off.is_empty() {
+                            requests.push((job, started, event.seq, background));
                         }
                     }
+                } else if event.event_type == STREAM_BEGAN {
+                    if let Some(job) = event.payload["job"].as_u64() {
+                        began.insert(job, event.payload["ledger"].clone());
+                    }
+                } else if event.event_type == ce::INTERRUPTED {
+                    let restart = event.source == "core" && event.payload["by"] == "restart";
+                    if restart && opened == 0 {
+                        cut_off.extend(event.causes.iter().cloned());
+                    }
+                } else if event.event_type == ce::STREAM_RESUMED {
+                    opened += 1;
+                } else if event.event_type == STREAM_MOVED {
+                    moved.extend(event.payload["job"].as_u64());
                 } else if let Some(job) = event.payload["body"]["job"].as_u64() {
                     ended.insert(job);
                 }
                 Ok(None::<()>)
-            })
-        {
+            },
+        ) {
             ctx.fail("restore expert jobs", error.to_string(), &[]);
             return;
         }
@@ -570,9 +646,18 @@ impl Component for Subagent {
         };
         self.next_job = next_job;
         // A wake ends a job even when it reports an interruption.
-        for (job, started, seq) in requests.into_iter().rev() {
+        for (job, started, seq, background) in requests.into_iter().rev() {
             if ended.contains(&job) {
                 continue;
+            }
+            let ledger = began.get(&job);
+            if !background {
+                // The ending of the call says all there is to say of one that
+                // had not begun. It names the first copy of the request.
+                let ended = first_copy(ctx.log(), &started).is_ok_and(|it| cut_off.contains(&it));
+                if ledger.is_none() || !ended {
+                    continue;
+                }
             }
             if branch.left(seq) {
                 let body = json!({"job": job});
@@ -582,22 +667,29 @@ impl Component for Subagent {
                 }
                 continue;
             }
-            ctx.emit(
-                "wake",
-                EventDraft::new(
-                    ce::WAKE,
-                    &[&started],
-                    json!({
-                        "source": format!("expert:{job}"),
-                        "summary": format!("job {job} was cut off by a restart"),
-                        "body": {
-                            "job": job,
-                            "interrupted": "restart",
-                            "text": Value::Null,
-                        },
-                    }),
-                ),
-            );
+            // Its answer can be lost although it was done: it goes into this
+            // ledger last of all.
+            let note = match ledger {
+                Some(_) => {
+                    "It may have done some or all of its work. Its own ledger has what it did."
+                }
+                None => "It may not have begun: there is no record of that.",
+            };
+            let mut wake = json!({
+                "source": format!("expert:{job}"),
+                "summary": format!("job {job} was cut off by a restart"),
+                "body": {
+                    "job": job,
+                    "interrupted": "restart",
+                    "text": Value::Null,
+                    "ledger": ledger,
+                    "note": note,
+                },
+            });
+            if !background {
+                wake["quiet"] = json!(true);
+            }
+            ctx.emit("wake", EventDraft::new(ce::WAKE, &[&started], wake));
         }
     }
 
