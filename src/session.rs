@@ -213,7 +213,7 @@ fn swap_model(kernel: &mut Kernel, id: &str) -> Result<Swapped, String> {
         return Err(problem);
     }
 
-    let supplement = entry.system_prompt_supplement()?;
+    let dial = model_dial(&entry, entry.context_window())?;
     let component = crate::preset::brain_name(&entry.adapter);
     kernel.withhold(crate::models::withheld_from_components());
     let reason = format!(
@@ -252,33 +252,92 @@ fn swap_model(kernel: &mut Kernel, id: &str) -> Result<Swapped, String> {
         }
     }
 
-    // What the gate needs to know about the new model: what to call it in the
-    // prompt, and what to budget with. Sent as an event rather than by
-    // rebuilding the gate, because rebuilding it would discard the effort a
-    // person turned five minutes ago, which lives only in its memory.
+    if entry.context_window().is_none() {
+        // The gate keeps the window it had, and the note says so, because
+        // a budget quietly belonging to the previous model is exactly the kind
+        // of thing that is discovered from a bill.
+        note.push_str(
+            " — no profile ships for it, so the context budget is still the \
+             previous model's",
+        );
+    }
+    Ok(Swapped { note, dial })
+}
+
+/// What the gate needs to know about a model: what to call it in the prompt, and
+/// what to budget with. Sent as an event rather than by rebuilding the gate,
+/// because rebuilding it would discard the effort a person turned five minutes
+/// ago, which lives only in its memory. Without a window it keeps the one it has.
+fn model_dial(entry: &crate::models::Entry, window: Option<u64>) -> Result<EventDraft, String> {
     let mut dialed = json!({
         "channel": crate::components::context_gate::MODEL_CHANNEL,
         "model": entry.model,
-        "systemPromptSupplement": supplement,
+        "systemPromptSupplement": entry.system_prompt_supplement()?,
         "usageFields": entry.usage_fields(),
         "nativeCompaction": crate::components::model_compat::native_compaction(&entry.adapter, &entry.base_url),
         "nativeTarget": {"model": entry.model, "baseUrl": entry.base_url},
     });
-    match entry.context_window() {
-        Some(window) => dialed["contextWindow"] = json!(window),
-        // No profile: say nothing about the window rather than a number nobody
-        // measured. The gate keeps what it had, and the note says so, because
-        // a budget quietly belonging to the previous model is exactly the kind
-        // of thing that is discovered from a bill.
-        None => note.push_str(
-            " — no profile ships for it, so the context budget is still the \
-             previous model's",
-        ),
+    if let Some(window) = window {
+        dialed["contextWindow"] = json!(window);
     }
-    Ok(Swapped {
-        note,
-        dial: EventDraft::new(ce::EXTERNAL_INPUT, &[], dialed),
-    })
+    Ok(EventDraft::new(ce::EXTERNAL_INPUT, &[], dialed))
+}
+
+/// Record the model and the effort that this process runs with, where the ledger
+/// has others. A gate goes by the last ones recorded, and in a branch, or in a
+/// conversation the person comes back to, those are not the ones chosen last.
+///
+/// What is the same is not recorded again: a change of the model makes the next
+/// request start without the provider's cache.
+#[doc(hidden)]
+pub fn settle_dials(kernel: &Kernel, cfg: &crate::preset::PresetConfig) -> Result<(), String> {
+    use crate::components::context_gate::{EFFORT_CHANNEL, MODEL_CHANNEL};
+    let mut model = serde_json::Map::new();
+    let mut effort = None;
+    let mut read = |event: &EventEnvelope| {
+        let Some(payload) = event.payload.as_object() else {
+            return;
+        };
+        if event.payload["channel"] == MODEL_CHANNEL {
+            // One that says nothing about a field leaves it as it was.
+            for (field, value) in payload {
+                model.entry(field.clone()).or_insert_with(|| value.clone());
+            }
+        } else if event.payload["channel"] == EFFORT_CHANNEL && effort.is_none() {
+            effort = Some(event.payload["value"].clone());
+        }
+    };
+    let reader = kernel.log().reader();
+    let all = reader.scan_back_types(&[ce::EXTERNAL_INPUT], |event, _| {
+        read(event);
+        Ok(None::<()>)
+    });
+    all.map_err(|error| error.to_string())?;
+
+    let ui = kernel.injector("ui");
+    let entry = crate::preset::running_entry(cfg);
+    let window = entry.context_window().unwrap_or(cfg.context_window);
+    let dial = model_dial(&entry, Some(window))?;
+    // Nothing is recorded about the one it started with, except what it was asked.
+    let asked = reader.scan_back_types(&[ce::MODEL_CALL_STARTED], |event, _| {
+        let main = event.payload.get("purpose").is_none();
+        Ok(main.then(|| event.payload["model"].clone()))
+    });
+    let asked = asked.map_err(|error| error.to_string())?;
+    let another = asked.is_some_and(|asked| asked != dial.payload["model"]);
+    if another
+        || model
+            .iter()
+            .any(|(field, value)| dial.payload[field] != *value)
+    {
+        ui.emit("answer", dial);
+    }
+    let now = json!(cfg.thinking);
+    if effort.is_some_and(|recorded| recorded != now) {
+        let dial = json!({"channel": EFFORT_CHANNEL, "value": now});
+        ui.emit("answer", EventDraft::new(ce::EXTERNAL_INPUT, &[], dial));
+    }
+    Ok(())
 }
 
 fn assembled(kernel: &Kernel) -> Result<Vec<crate::Assembled>, String> {

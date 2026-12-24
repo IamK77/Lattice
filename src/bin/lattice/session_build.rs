@@ -85,6 +85,7 @@ pub(super) fn build_selected(
         selected.path().to_owned(),
         Default::default(),
         !selected.reopened(),
+        false,
     )
 }
 
@@ -94,7 +95,17 @@ pub(super) fn observing(
     ledger_path: PathBuf,
     foreign: lattice::kernel::host::ForeignReaders,
 ) -> Result<Kernel, KernelError> {
-    observing_storage(render_tx, cfg, ledger_path, foreign, false)
+    observing_storage(render_tx, cfg, ledger_path, foreign, false, false)
+}
+
+/// Open a conversation in place of another one, with the model and the effort of
+/// that one, whatever this one had.
+pub(super) fn taking_over(
+    render_tx: Sender<RenderEvent>,
+    cfg: &PresetConfig,
+    ledger_path: PathBuf,
+) -> Result<Kernel, KernelError> {
+    observing_storage(render_tx, cfg, ledger_path, Default::default(), false, true)
 }
 
 fn observing_storage(
@@ -103,6 +114,7 @@ fn observing_storage(
     ledger_path: PathBuf,
     foreign: lattice::kernel::host::ForeignReaders,
     create_new: bool,
+    takes_over: bool,
 ) -> Result<Kernel, KernelError> {
     let (registry, mut factories, assembly) = preset::standard(cfg).map_err(|problem| {
         KernelError::Inspection(vec![lattice::InspectionIssue {
@@ -139,6 +151,16 @@ fn observing_storage(
     } else {
         Kernel::start_with_foreign(&assembly, &registry, &mut factories, options, foreign)
     }?;
+    // What a branch shares was chosen in another conversation.
+    let settled = match kernel.log().reader().shared() {
+        Ok(0) if !takes_over => Ok(()),
+        Ok(_) => lattice::session::settle_dials(&kernel, cfg),
+        Err(error) => Err(error.to_string()),
+    };
+    if let Err(problem) = settled {
+        kernel.shutdown();
+        return Err(KernelError::Io(std::io::Error::other(problem)));
+    }
     // This host owns the factories, allowing later model replacement in place.
     kernel.adopt_factories(factories);
     let for_log = render_tx.clone();

@@ -850,3 +850,59 @@ fn warm_state_matches_full_replay_and_never_saves_live_mutations() {
     changed.replay_prefix(&log.reader(), event.seq).unwrap();
     assert_eq!(changed.recovery.as_ref().unwrap().replayed, event.seq);
 }
+
+#[test]
+fn a_branch_takes_over_the_history_and_not_the_model_of_the_other_stream() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = dir.path().join("first.ledger");
+    let types: Vec<_> = ce::core_event_decls()
+        .into_iter()
+        .map(|declaration| lattice::EventTypeDecl {
+            schema: None,
+            ..declaration
+        })
+        .collect();
+    let mut log = EventLog::open(types.clone(), "first", Some(first.clone())).unwrap();
+    let config = json!({"model": "past-model", "profile": {"contextWindow": 1000}});
+    let swap = json!({"instance": "model", "to": "scripted-model", "config": config});
+    let swap = EventDraft::new(ce::COMPONENT_REPLACED, &[], swap).with_reason("fixture");
+    let shared = log.append(swap, "fixture").unwrap();
+    append(&mut log, ce::USER_MESSAGE, &[], json!({"text": "one"}));
+    let place = dir.path().join("second.ledger");
+    EventLog::fork(&first, 2, &place, "second").unwrap();
+    let mut branch = EventLog::open(types, "second", Some(place)).unwrap();
+    let screen = |reader: &LogReader| {
+        let mut ui = Ui::replayed(&[]);
+        ui.domain.title = "model-of-now · here".into();
+        ui.domain.model.fixture_running().model = "model-of-now".into();
+        ui.domain.stream_id = "second".into();
+        ui.replay_prefix(reader, reader.snapshot_end()).unwrap();
+        ui
+    };
+    // Up to the branch point it is the history of the other one.
+    let ui = screen(&branch.reader());
+    assert_eq!(ui.domain.title, "past-model · here");
+    append(&mut branch, ce::STREAM_RESUMED, &[], json!({}));
+    let mut ui = screen(&branch.reader());
+    assert_eq!(ui.domain.title, "model-of-now · here");
+    assert_eq!(ui.domain.model.running().model, "model-of-now");
+    assert!(ui.has_user_card());
+
+    let recovery = ui.recovery.as_mut().unwrap();
+    for stream in ["second", "third"] {
+        recovery.reset("fixture".into()).unwrap();
+        let foreign = EventEnvelope {
+            stream: stream.into(),
+            ..shared.clone()
+        };
+        let inputs = EventInputs::default();
+        let refused = recovery.fold(&foreign, inputs, None).unwrap_err();
+        assert!(
+            refused.to_string().contains("committed prefix"),
+            "{refused}"
+        );
+    }
+    recovery
+        .fold(&shared, EventInputs::default(), None)
+        .unwrap();
+}

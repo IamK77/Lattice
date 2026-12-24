@@ -300,7 +300,10 @@ pub fn attached_images(
 /// Shared so both dialects present a wake identically.
 pub fn wake_text(payload: &Value) -> String {
     let source = payload["source"].as_str().unwrap_or("wake");
-    let mut out = format!("[woken by {source}]");
+    let mut out = match payload["quiet"] == true {
+        true => format!("[note from {source}]"),
+        false => format!("[woken by {source}]"),
+    };
     if let Some(summary) = payload["summary"].as_str() {
         if !summary.is_empty() {
             out.push(' ');

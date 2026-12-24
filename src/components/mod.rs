@@ -8,6 +8,7 @@ pub use lattice_core::unstable::components::{
     responses_media, responses_model, responses_wire, scripted_model,
 };
 
+mod branch;
 pub mod browser_driver;
 pub mod browser_tools;
 mod child_env;

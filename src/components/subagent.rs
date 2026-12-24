@@ -39,6 +39,7 @@
 
 use serde_json::{json, Value};
 
+use super::branch::Branch;
 use crate::contracts::component::{ComponentManifest, EffectSurface, PortDecl, RuntimeKind};
 use crate::contracts::core_events as ce;
 use crate::contracts::event::{EventDraft, EventEnvelope, EventTypeDecl};
@@ -390,7 +391,8 @@ impl Component for Subagent {
                     if let Some(job) = event.payload["job"].as_u64() {
                         last_job = last_job.max(job);
                         if event.payload["background"] == true {
-                            requests.push((job, event.causes.first().cloned().unwrap_or_default()));
+                            let started = event.causes.first().cloned().unwrap_or_default();
+                            requests.push((job, started, event.seq));
                         }
                     }
                 } else if let Some(job) = event.payload["body"]["job"].as_u64() {
@@ -406,10 +408,25 @@ impl Component for Subagent {
             ctx.fail("restore expert jobs", "job identifier space exhausted", &[]);
             return;
         };
+        let branch = match Branch::of(ctx.log()) {
+            Ok(branch) => branch,
+            Err(error) => {
+                ctx.fail("restore expert jobs", error.to_string(), &[]);
+                return;
+            }
+        };
         self.next_job = next_job;
         // A wake ends a job even when it reports an interruption.
-        for (job, started) in requests.into_iter().rev() {
+        for (job, started, seq) in requests.into_iter().rev() {
             if ended.contains(&job) {
+                continue;
+            }
+            if branch.left(seq) {
+                let body = json!({"job": job});
+                let (source, what) = (format!("expert:{job}"), format!("Expert job {job}"));
+                if let Some(note) = branch.note(&source, &what, body, &started) {
+                    ctx.emit("wake", note);
+                }
                 continue;
             }
             ctx.emit(

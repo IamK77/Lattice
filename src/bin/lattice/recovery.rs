@@ -31,7 +31,9 @@ mod tests;
 // not when an unrelated part of the executable is released.
 // v12 remembers that the current model call ran out of time.
 // v13 tells a turn whose model call failed from one that is done.
-const VERSION: u32 = 13;
+// v14 ends a turn with the process that ran it, and starts a branch without
+// what runs in the other stream.
+const VERSION: u32 = 14;
 const EVERY: u64 = 256;
 
 #[derive(Clone, Serialize)]
@@ -90,6 +92,8 @@ pub(super) struct Recovery {
     initial: Initial,
     key: String,
     context: [u8; 32],
+    /// How many events are shared with the stream that this one branches from
+    shared: u64,
     through: u64,
     saved_through: u64,
     pure: Box<Historical>,
@@ -118,6 +122,7 @@ impl Recovery {
             pure: Box::new(initial.projection(&reader)?),
             compaction: Default::default(),
             summary: Default::default(),
+            shared: reader.shared()?,
             reader,
             initial,
             key,
@@ -215,12 +220,15 @@ impl Recovery {
         trace: Option<&mut lattice::memory::Breakdown>,
     ) -> io::Result<()> {
         if event.seq != self.through + 1
-            || event.stream != self.reader.stream()
             || event.seq > self.reader.snapshot_end()
+            || !self.reader.holds(&event.stream, event.seq)?
         {
             return Err(invalid(
                 "UI projection event is outside its next committed prefix",
             ));
+        }
+        if event.seq == self.shared + 1 && self.shared > 0 {
+            self.begin_branch();
         }
         self.pure.event_inputs = inputs;
         if let Some(usage) = self.pure.completed_usage(event) {
@@ -236,6 +244,30 @@ impl Recovery {
             self.save()?;
         }
         Ok(())
+    }
+
+    /// The next event is the first of a branch. What the other stream has at
+    /// work is not at work here, nobody waits here for an answer that it asked
+    /// for, and the model it had chosen by then is not the
+    /// one that runs.
+    fn begin_branch(&mut self) {
+        let Initial {
+            title,
+            models,
+            running,
+            effort,
+            effective_window,
+            ..
+        } = self.initial.clone();
+        self.pure.title = title;
+        self.pure.model = crate::terminal_host::model_state::ModelState::new(
+            models,
+            running,
+            effort,
+            effective_window,
+        );
+        self.pure.background = Default::default();
+        self.pure.authorizations.restore(Vec::new());
     }
 
     pub fn advance(
