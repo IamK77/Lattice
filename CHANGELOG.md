@@ -7,6 +7,8 @@ release. Published artifacts and their publication dates are recorded in
 
 ## [Unreleased]
 
+## [0.4.0]
+
 ### Added
 
 - The terminal interface calls you when a turn has ended, or when Lattice asks for permission, and its window is not the one in use. iTerm2, Ghostty, WezTerm and kitty show a system notification with the name of the project directory, and nothing of the conversation; other terminals, and tmux, ring the bell. Where a terminal does not report which window is in use, half a minute without a key or the mouse counts. A turn that you stop yourself does not call. `/notify off` turns it off, and the choice is kept.
