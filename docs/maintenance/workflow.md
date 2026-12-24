@@ -48,7 +48,16 @@ The `workflow` check validates branch routing, pull request merge-message defaul
 
 ## Protected branch
 
-`main` requires a pull request, resolved review conversations, an up-to-date branch, and successful required checks (`workflow`, `check`, `frontend`, `platform`, `msrv`, `security`). Administrators are included; force pushes and branch deletion are disabled. With one maintainer, no second-person approval is required: this is an explicit limitation, not independent review. The maintainer must still inspect the diff and evidence before merging. Do not bypass protections when a check fails; investigate it.
+`main` requires a pull request, resolved review conversations, an up-to-date branch, and successful required checks (`workflow`, `check`, `frontend`, `msrv`, `security`). Administrators are included; force pushes and branch deletion are disabled. With one maintainer, no second-person approval is required: this is an explicit limitation, not independent review. The maintainer must still inspect the diff and evidence before merging. Do not bypass protections when a check fails; investigate it.
+
+`platform`, the macOS check, is normally required too. Since 2026-12-24 it is not, because GitHub is short of hosted macOS runners and many jobs are dropped before they start. This is temporary: it becomes a required check again once runners are available. Until then it still runs on every pull request and on `main`:
+
+- A `platform` that ran and failed is a real failure. Fix it before merging.
+- A `platform` that never got a runner does not hold up an ordinary pull request.
+- After a merge, `main` must still pass all six checks.
+- All six must pass before a release pull request is merged. GitHub does not enforce this for `platform`, so check it yourself.
+
+A job that waits about 15 minutes for a runner is cancelled, and its run fails. The [rerun workflow](../../.github/workflows/rerun.yml) then asks for it again, up to 12 times, for **CI** and **Release**. It acts only when a missing runner is the sole reason for the failure and the run is still current. It leaves real failures, superseded runs, and outdated commits alone.
 
 GitHub branch protection and merge settings live on GitHub, not in a clone. A fork or a new repository must configure them separately. CI files and this document alone do not activate protection.
 
@@ -59,7 +68,7 @@ The maintainer decides when to release and approves it by merging the release PR
 1. Raise the minimum Rust version if it has fallen behind (see [versioning](versioning.md)), through an ordinary PR.
 2. Run **Prepare release** on `main`. It computes the next version from the commits since the last release and opens or refreshes the `release/next` PR, which changes the version and Changelog.
 3. If `main` advances before you merge, run **Prepare release** again to refresh the candidate.
-4. After all checks pass and the release scope is approved, merge the release PR. The **Release** workflow builds, signs, tags, and publishes that exact merge commit.
+4. After all six checks pass, including `platform`, and the release scope is approved, merge the release PR. The **Release** workflow builds, signs, tags, and publishes that exact merge commit.
 
 An urgent fix takes the same path: a `fix/` PR into `main`, then a release. There is no second line to synchronize. See [release preparation](release-preparation.md) and [publication and recovery](release-publication.md).
 
