@@ -166,6 +166,8 @@ Rust 侧最简单的对应写法是 `src/session.rs` 的 `render_line`。
 
 ## 专家管理
 
+后台服务能管理专家的定义，但不运行专家，所以不向模型提供派专家的工具。
+
 `manage_experts` 的 `request` 由客户端自定，1 到 128 字节。结果是一条 `experts.ui.result` 事件，带同一个 `request`。`status` 是 `ok` 时内容在 `result`；其他情况是没有全部做成，原因在 `error.message`，重试前先 `inspect` 看看改到了哪一步。
 
 | `operation` | `arguments` |

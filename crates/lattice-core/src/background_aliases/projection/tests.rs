@@ -62,6 +62,7 @@ fn receipts_and_wakes_share_identity_across_all_kinds() {
     let mut pairs = Vec::new();
     for (tool, result, body) in [
         ("ask", json!({"job":1}), json!({"job":1})),
+        ("AskExpert", json!({"job":2}), json!({"job":2})),
         (
             "Run",
             json!({"job":"call","background":true,"continuation":"wait"}),
@@ -77,8 +78,8 @@ fn receipts_and_wakes_share_identity_across_all_kinds() {
     }
     let reader = log.reader();
     let view = Projection::recover(&reader, reader.snapshot_end()).unwrap();
-    assert_eq!(view.identities().len(), 4);
-    assert_eq!(view.bodies_read, 8);
+    assert_eq!(view.identities().len(), 5);
+    assert_eq!(view.bodies_read, 10);
     for (request, result, finished) in pairs {
         let identity = identity_for_event(&reader, &result).unwrap().unwrap();
         assert_eq!(identity.created_by, request.id);

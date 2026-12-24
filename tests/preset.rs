@@ -129,7 +129,7 @@ fn complete_assembly_can_insert_a_required_gate_without_the_old_bypass() {
     let dir = tempfile::tempdir().unwrap();
     let mut cfg = scripted_config();
     cfg.scripted = Some(json!({"script": [
-        {"status":"ok", "toolCalls":[{"id":"list", "tool":"ask", "arguments":{"prompt":"list experts"}}]},
+        {"status":"ok", "toolCalls":[{"id":"list", "tool":"AskExpert", "arguments":{"expert":"explorer","prompt":"look around"}}]},
         {"status":"ok", "text":"done"}
     ]}));
     let mut document = preset::assembly_document(&cfg).unwrap();

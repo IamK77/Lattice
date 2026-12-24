@@ -280,7 +280,7 @@ fn ledger(path: &Path) -> Vec<EventEnvelope> {
 }
 
 fn send(id: &str, commands: &[&str], background: bool) -> Value {
-    json!({"id":id,"tool":"ask","arguments":{
+    json!({"id":id,"tool":"AskExpert","arguments":{
         "expert":"worker","prompt":commands.join("\n"),"background":background}})
 }
 

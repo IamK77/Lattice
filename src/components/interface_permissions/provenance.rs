@@ -122,7 +122,9 @@ fn origins(
                 }
                 subagent::PERMISSION_REQUESTED => {
                     parent.event_type == ce::TOOL_EXEC_STARTED
-                        && subagent::sends_an_expert(&parent.payload["tool"])
+                        && parent.payload["tool"]
+                            .as_str()
+                            .is_some_and(subagent::sends_an_expert)
                         && parent.payload["call"] == event.payload["call"]
                 }
                 ce::WAKE => matches!(parent.event_type.as_str(), ce::TOOL_EXEC_STARTED | ce::WAKE),
@@ -313,10 +315,12 @@ mod tests {
                 q.clone(),
                 r.clone(),
                 started("sent", "ask"),
+                started("now", subagent::ASK),
                 started("other", "Run"),
             ]
         };
         let from = |causes: &[&str], call: &str| resolve(ledger(), &asks(causes, call));
+        assert_eq!(from(&["now"], "now"), BTreeSet::from(["a".into()]));
         assert_eq!(from(&["sent"], "sent"), BTreeSet::from(["a".into()]));
         assert!(from(&["sent"], "another call").is_empty());
         assert!(from(&["other"], "other").is_empty(), "no expert was sent");

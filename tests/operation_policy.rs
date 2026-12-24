@@ -177,6 +177,15 @@ fn executed(kernel: &Kernel) -> Vec<String> {
         .map(|e| e.payload["call"].as_str().unwrap().into())
         .collect()
 }
+/// The calls that the gate let go, in that order. The tools run several at once,
+/// so which of them is done first is open.
+fn allowed(kernel: &Kernel) -> Vec<String> {
+    events(kernel)
+        .iter()
+        .filter(|e| e.event_type == ce::TOOL_EXEC_STARTED && e.source == "operations")
+        .map(|e| e.payload["call"].as_str().unwrap().into())
+        .collect()
+}
 fn grant_push(kernel: &mut Kernel) {
     call(kernel, "first", "git push origin main");
     assert!(executed(kernel).is_empty());
@@ -330,10 +339,11 @@ fn an_answer_for_the_conversation_also_answers_what_it_covers_in_the_queue() {
     let asked = question(&kernel, "asked");
     answer(&mut kernel, &asked, true, "flow");
     assert_eq!(
-        executed(&kernel),
+        allowed(&kernel),
         ["last", "asked", "late"],
         "the other remote is not covered, and a rule that asks still asks"
     );
+    assert_eq!(executed(&kernel).len(), 3);
     // The question is over: a late answer to it does nothing.
     let late = question(&kernel, "late");
     answer(&mut kernel, &late, false, "once");
@@ -343,9 +353,10 @@ fn an_answer_for_the_conversation_also_answers_what_it_covers_in_the_queue() {
         answer(&mut kernel, &open, true, "once");
     }
     assert_eq!(
-        executed(&kernel),
+        allowed(&kernel),
         ["last", "asked", "late", "ruled", "other"]
     );
+    assert_eq!(executed(&kernel).len(), 5);
 }
 
 /// Turning permission on does not answer a card that is there already, and

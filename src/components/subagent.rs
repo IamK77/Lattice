@@ -8,10 +8,9 @@
 //! the standing promise that layer will be held to — it connected without
 //! changing one line of the four contracts or the envelope.
 //!
-//! One tool, `ask`, does two things. Name no expert and it answers at once with
-//! the list of who is available; name one and it hands the work over. The same
-//! sentence describes the work both times, so finding someone and sending them
-//! costs one wording, not two.
+//! One tool, `AskExpert`, hands the work over. Its description lists who there
+//! is, so the first call can name somebody. It was called `ask` before, and
+//! ledgers from that time have to be read as well as new ones.
 //!
 //! An expert is nothing exotic: a set of tools and a prompt. Which tools it has
 //! is not a promise it makes, it is the assembly of the stream it runs in —
@@ -52,7 +51,9 @@ pub const NAME: &str = "subagent";
 /// learned "session".
 pub const STREAM_REQUESTED: &str = "subagent.stream.requested";
 
-const ASK: &str = "ask";
+pub const ASK: &str = "AskExpert";
+/// What the tool was called before, in ledgers. Nothing answers to it any more.
+const FORMERLY: &str = "ask";
 pub const CANCEL: &str = "CancelExpert";
 pub const CANCEL_REQUESTED: &str = "subagent.stream.cancel_requested";
 
@@ -67,33 +68,60 @@ pub const PERMISSION_WITHDRAWN: &str = "subagent.permission_withdrawn";
 /// answer, and its experts are refused every command they would have to ask for.
 pub const PERMISSION_PORT: &str = "permission";
 
-/// Whether a call to this tool sends an expert.
-pub fn sends_an_expert(tool: &Value) -> bool {
-    tool == ASK
+/// Whether a call to this tool sends an expert, or did when it was recorded.
+pub fn sends_an_expert(tool: &str) -> bool {
+    [ASK, FORMERLY].contains(&tool)
 }
 
-pub fn tool_decls() -> Vec<Value> {
+/// One line for each expert, as the model is shown them.
+fn listed(roster: &[Value]) -> String {
+    let line = |expert: &Value| {
+        // The text of somebody's definition is not to look like another entry.
+        let field = |key: &str| {
+            let words: Vec<_> = expert[key].as_str()?.split_whitespace().collect();
+            let mut text = words.join(" ");
+            if let Some((cut, _)) = text.char_indices().nth(LONGEST) {
+                text.truncate(cut);
+                text.push('…');
+            }
+            (!text.is_empty()).then_some(text)
+        };
+        let name = field("name").unwrap_or_default();
+        match field("description") {
+            Some(description) => format!("\n- {name}: {description}"),
+            None => format!("\n- {name}"),
+        }
+    };
+    roster.iter().map(line).collect()
+}
+
+/// The most that the list says about one expert.
+const LONGEST: usize = 400;
+
+/// `roster` is who can be named: an object with `name` and `description` each.
+pub fn tool_decls(roster: &[Value]) -> Vec<Value> {
+    let who = match roster {
+        [] => String::new(),
+        _ => format!("\n\nThe experts:{}", listed(roster)),
+    };
     vec![
         json!({
             "name": ASK,
-            "description": "Find an expert, or hand work to one. Call it with only `prompt` and \
-                it answers immediately with the experts available and what each is for; call it \
-                again naming one and that expert does the work. An expert is a second agent with \
-                its own fresh context and its own tools — it CANNOT see this conversation, so \
-                `prompt` must stand on its own: what to do, where to look, what to report back. \
-                By default the work runs in the background and its answer reaches you later as a \
-                wake; pass background=false to wait for it instead. Hand over work whose PROCESS \
-                you do not need to see — a wide search, reading many files to settle one \
-                question. Do not hand over work where watching each step is the point, such as \
-                editing code.",
+            "description": format!("Hand work to an expert: a second agent with its own fresh \
+                context and its own tools. It CANNOT see this conversation, so `prompt` must stand \
+                on its own: what to do, where to look, what to report back. By default the work \
+                runs in the background and its answer reaches you later as a wake; pass \
+                background=false to wait for it instead. Hand over work whose PROCESS you do not \
+                need to see — a wide search, reading many files to settle one question. Do not \
+                hand over work where watching each step is the point, such as editing code.{who}"),
             "parameters": {
                 "type": "object",
                 "properties": {
+                    "expert": {"type": "string", "description": "Its name, from the list"},
                     "prompt": {"type": "string"},
-                    "expert": {"type": "string", "description": "Omit to list the experts"},
                     "background": {"type": "boolean", "description": "Default true"},
                 },
-                "required": ["prompt"],
+                "required": ["expert", "prompt"],
             },
             // An expert reaches wherever its own assembly reaches, and this
             // declaration is shared by all of them. Declaring anything narrower
@@ -133,8 +161,8 @@ pub fn manifest() -> ComponentManifest {
         entry: format!("builtin:{NAME}"),
         inputs: vec![PortDecl::new("execute", &[ce::TOOL_EXEC_STARTED])],
         outputs: vec![
-            // Written here for a listing, for a refusal, and for a background
-            // hand-off; written by the HOST for a foreground one.
+            // Written here for a refusal and for a background hand-off;
+            // written by the HOST for a foreground one.
             PortDecl::new("outcome", &[ce::TOOL_EXEC_COMPLETED]),
             // Read by whoever owns the StreamHost — no wire carries it
             PortDecl::new("request", &[STREAM_REQUESTED, CANCEL_REQUESTED]),
@@ -213,12 +241,11 @@ pub fn manifest() -> ComponentManifest {
             ..Default::default()
         }),
         implements: vec!["tool-provider".to_string()],
-        tools: tool_decls(),
+        tools: tool_decls(&[]),
         prompt: Some(
             "An expert starts with a blank context and cannot read this conversation, so \
-             everything it needs has to be in the prompt you hand it. Ask with no expert \
-             named first if you do not know who to send. An expert cannot ask for another \
-             expert."
+             everything it needs has to be in the prompt you hand it. An expert cannot ask \
+             for another expert."
                 .to_string(),
         ),
         handle_timeout_ms: None,
@@ -226,16 +253,56 @@ pub fn manifest() -> ComponentManifest {
     }
 }
 
-/// What the model is shown when it asks who is available. Comes from the
-/// instance config, because who exists is the assembler's knowledge: the host
-/// is what registers a stream template per expert, so the host is what knows
-/// which names will actually open.
+/// The experts that come with the assembly. From the instance config, because
+/// who exists is the assembler's knowledge: the host is what registers a stream
+/// template per expert, so the host is what knows which names will open.
 fn experts(config: Option<&Value>) -> Vec<Value> {
     config
         .and_then(|c| c.get("experts"))
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default()
+}
+
+/// Everybody whom an instance with this config can send now: those of the
+/// assembly, and those that the user has defined and activated. What is wrong
+/// with the latter is said when one of them is asked for.
+pub fn roster(config: Option<&Value>) -> Vec<Value> {
+    let catalog = catalog(config).and_then(Result::ok);
+    everybody(&experts(config), catalog.as_ref())
+}
+
+fn everybody(own: &[Value], catalog: Option<&Catalog>) -> Vec<Value> {
+    let mut roster = own.to_vec();
+    let Some(catalog) = catalog else {
+        return roster;
+    };
+    // A short name that the user has given as well, activated or not, is
+    // refused as ambiguous, and every name in the list has to work.
+    // So is every short name while the user's own cannot all be read.
+    let theirs = catalog.names();
+    let shared = |name: &str| match &theirs {
+        Ok(theirs) => theirs.iter().any(|it| it.split(':').nth(1) == Some(name)),
+        Err(_) => true,
+    };
+    for expert in &mut roster {
+        if let Some(name) = expert["name"].as_str().filter(|name| shared(name)) {
+            expert["name"] = json!(format!("builtin:{name}"));
+        }
+    }
+    roster.extend(catalog.activated());
+    roster
+}
+
+type Catalog = crate::experts::catalog::Catalog;
+
+fn catalog(config: Option<&Value>) -> Option<Result<Catalog, String>> {
+    let definitions = config?
+        .get("definitions")
+        .filter(|value| !value.is_null())?;
+    let parsed = serde_json::from_value(definitions.clone());
+    let parsed = parsed.map_err(|error: serde_json::Error| error.to_string());
+    Some(parsed.and_then(Catalog::new))
 }
 
 pub struct Subagent {
@@ -246,7 +313,7 @@ pub struct Subagent {
     /// stops things is ready to catch one.
     depth: u64,
     roster: Vec<Value>,
-    catalog: Option<Result<crate::experts::catalog::Catalog, String>>,
+    catalog: Option<Result<Catalog, String>>,
     exclusive: bool,
 }
 
@@ -259,14 +326,7 @@ impl Subagent {
                 .and_then(Value::as_u64)
                 .unwrap_or(0),
             roster: experts(config),
-            catalog: config
-                .and_then(|c| c.get("definitions"))
-                .filter(|value| !value.is_null())
-                .map(|value| {
-                    serde_json::from_value::<crate::experts::catalog::Config>(value.clone())
-                        .map_err(|error| error.to_string())
-                        .and_then(crate::experts::catalog::Catalog::new)
-                }),
+            catalog: catalog(config),
             exclusive: config
                 .and_then(|c| c.get("exclusive"))
                 .and_then(Value::as_bool)
@@ -276,6 +336,19 @@ impl Subagent {
 
     fn knows(&self, name: &str) -> bool {
         self.roster.iter().any(|e| e["name"].as_str() == Some(name))
+    }
+
+    /// The answer to a name that nobody has. The one place where the list comes
+    /// back from a call, for a model that has it wrong or an old one.
+    fn nobody(&self, name: &str) -> Value {
+        let catalog = self.catalog.as_ref().and_then(|it| it.as_ref().ok());
+        let roster = everybody(&self.roster, catalog);
+        let problem = match name {
+            "" => "`expert` has to name the expert to send.".to_string(),
+            _ => format!("There is no expert named {name}."),
+        };
+        let message = format!("{problem} These can be sent:{}", listed(&roster));
+        refusal("ask.unknown_expert", &message)
     }
 
     /// Decide what this call produces. Emits nothing, so the caller controls
@@ -291,6 +364,7 @@ impl Subagent {
     ) -> (Option<Value>, Option<Value>) {
         if self.catalog.is_none()
             || self.depth > 0
+            || args["expert"].as_str().is_none_or(str::is_empty)
             || args["prompt"]
                 .as_str()
                 .is_none_or(|prompt| prompt.trim().is_empty())
@@ -307,37 +381,26 @@ impl Subagent {
             Ok(catalog) => catalog,
             Err(error) => return (Some(refusal("expert.unavailable", error)), None),
         };
-        if requested.is_empty() {
-            let mut roster = self.roster.clone();
-            for entry in &mut roster {
-                if let Some(name) = entry["name"].as_str() {
-                    entry["name"] = json!(format!("builtin:{name}"));
-                }
-            }
-            let mut result = json!({"experts":roster});
-            match catalog.listing(Some(reader)) {
-                Ok(entries) => result["experts"].as_array_mut().unwrap().extend(entries),
-                Err(error) => result["customExpertError"] = json!(error),
-            }
-            return (Some(json!({"status":"ok","result":result})), None);
-        }
-        let prepared = (|| -> Result<(Value, Option<Value>), String> {
-            let name = catalog.qualify(&requested, self.knows(&requested))?;
+        let prepared = (|| -> Result<Option<(Value, Option<Value>)>, String> {
+            let builtin = self.knows(&requested);
+            let Some(name) = catalog.qualify(&requested, builtin)? else {
+                return Ok(None);
+            };
             let mut args = args.clone();
             if let Some(builtin) = name.strip_prefix("builtin:") {
                 args["expert"] = json!(builtin);
-                Ok((args, None))
+                Ok(Some((args, None)))
             } else {
                 let execution = catalog.resolve(&name, Some(reader))?;
                 args["expert"] = json!(name);
-                Ok((
-                    args,
-                    Some(serde_json::to_value(execution).map_err(|error| error.to_string())?),
-                ))
+                let execution = serde_json::to_value(execution);
+                let execution = execution.map_err(|error| error.to_string())?;
+                Ok(Some((args, Some(execution))))
             }
         })();
         match prepared {
-            Ok((args, execution)) => self.decide_prepared(&args, call, execution),
+            Ok(Some((args, execution))) => self.decide_prepared(&args, call, execution),
+            Ok(None) => (Some(self.nobody(&requested)), None),
             Err(error) => (Some(refusal("expert.unavailable", &error)), None),
         }
     }
@@ -362,14 +425,6 @@ impl Subagent {
                 None,
             );
         }
-        let Some(expert) = args["expert"].as_str().filter(|n| !n.is_empty()) else {
-            // No name: this is the question "who is there", and it is answered
-            // here and now. Nothing is handed over.
-            return (
-                Some(json!({"status": "ok", "result": {"experts": self.roster}})),
-                None,
-            );
-        };
         if self.depth > 0 {
             return (
                 Some(refusal(
@@ -379,14 +434,9 @@ impl Subagent {
                 None,
             );
         }
+        let expert = args["expert"].as_str().unwrap_or("");
         if execution.is_none() && !self.knows(expert) {
-            return (
-                Some(refusal(
-                    "ask.unknown_expert",
-                    &format!("no expert named {expert}; ask with no expert to see the list"),
-                )),
-                None,
-            );
+            return (Some(self.nobody(expert)), None);
         }
         // Background unless the call says otherwise: an expert takes as long
         // as it takes, and waiting is the exception.

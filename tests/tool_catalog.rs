@@ -94,6 +94,10 @@ fn the_model_is_offered_the_common_tools_and_one_door_to_the_rest() {
     assert_eq!(
         names,
         vec![
+            // Handing work to an expert is resident on purpose. Deferring it
+            // would mean the model has to go looking before it learns experts
+            // exist, and a door nobody knows about is a door nobody opens.
+            "AskExpert",
             "Code",
             "Edit",
             "Find",
@@ -105,10 +109,6 @@ fn the_model_is_offered_the_common_tools_and_one_door_to_the_rest() {
             "Run",
             "UseDeferredTool",
             "Write",
-            // Handing work to an expert is resident on purpose. Deferring it
-            // would mean the model has to go looking before it learns experts
-            // exist, and a door nobody knows about is a door nobody opens.
-            "ask",
         ],
         "what a coding agent reaches for in almost every turn, plus a way to \
          look up everything else and a way to call it"

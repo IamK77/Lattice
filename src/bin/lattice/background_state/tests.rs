@@ -126,10 +126,11 @@ fn synchronous_expert_outcomes_never_become_background_work() {
         assert!(started("ask", &json!({"background":false}), &result).is_none());
     }
     for args in [json!({}), json!({"background":true})] {
-        assert_eq!(
-            started("ask", &args, &json!({"job":22})).unwrap().key,
-            "expert:22"
-        );
+        // The tool had another name in older ledgers.
+        for tool in ["ask", "AskExpert"] {
+            let row = started(tool, &args, &json!({"job":22})).unwrap();
+            assert_eq!(row.key, "expert:22");
+        }
     }
 }
 

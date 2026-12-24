@@ -82,7 +82,7 @@ impl Fixture {
         let mut template = template(
             json!([
                 {"status":"ok","toolCalls":[{"id":"activate","tool":ACTIVATE,"arguments":activation}]},
-                {"status":"ok","toolCalls":[{"id":"delegate","tool":"ask","arguments":{"expert":"project:reviewer","prompt":"ONE_OFF_TASK","background":background}}]},
+                {"status":"ok","toolCalls":[{"id":"delegate","tool":"AskExpert","arguments":{"expert":"project:reviewer","prompt":"ONE_OFF_TASK","background":background}}]},
                 {"status":"ok","text":"parent continued"},
                 {"status":"ok","text":"parent received result"}
             ]),

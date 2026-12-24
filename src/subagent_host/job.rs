@@ -324,7 +324,7 @@ pub(super) struct Work {
     /// The call id the model gave. An outcome without it cannot be matched to
     /// the call it answers.
     pub call: Value,
-    /// The `ask` call in the parent — the cause of whatever comes back.
+    /// The call in the parent that sent it — the cause of whatever comes back.
     pub started: String,
     pub parent: String,
     pub child: String,
