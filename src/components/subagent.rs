@@ -56,6 +56,22 @@ const ASK: &str = "ask";
 pub const CANCEL: &str = "CancelExpert";
 pub const CANCEL_REQUESTED: &str = "subagent.stream.cancel_requested";
 
+/// An expert wants to run a command, and the gate of this stream has to say
+/// whether it may. Written by the host, for the expert named in it. The call
+/// that sent the expert is the cause, and the origin is the question in the
+/// expert's own stream.
+pub const PERMISSION_REQUESTED: &str = "subagent.permission_requested";
+/// The expert is over, and so are its questions that have no answer yet.
+pub const PERMISSION_WITHDRAWN: &str = "subagent.permission_withdrawn";
+/// The output port of both. An assembly that leads it to no gate lets nobody
+/// answer, and its experts are refused every command they would have to ask for.
+pub const PERMISSION_PORT: &str = "permission";
+
+/// Whether a call to this tool sends an expert.
+pub fn sends_an_expert(tool: &Value) -> bool {
+    tool == ASK
+}
+
 pub fn tool_decls() -> Vec<Value> {
     vec![
         json!({
@@ -122,6 +138,12 @@ pub fn manifest() -> ComponentManifest {
             PortDecl::new("outcome", &[ce::TOOL_EXEC_COMPLETED]),
             // Read by whoever owns the StreamHost — no wire carries it
             PortDecl::new("request", &[STREAM_REQUESTED, CANCEL_REQUESTED]),
+            // Written by the host, for the gate that judges this stream's own
+            // commands
+            PortDecl::new(
+                PERMISSION_PORT,
+                &[PERMISSION_REQUESTED, PERMISSION_WITHDRAWN],
+            ),
             // A background answer arrives the way a finished command's does
             PortDecl::new("wake", &[ce::WAKE]),
         ],
@@ -154,6 +176,32 @@ pub fn manifest() -> ComponentManifest {
                     "call": {},
                     "reason": {"type": "string", "minLength": 1}
                 }
+            })),
+            EventTypeDecl::new(
+                PERMISSION_REQUESTED,
+                "An expert asks whether it may run a command",
+            )
+            .with_schema(json!({
+                "type": "object",
+                "required": ["job", "expert", "background", "call", "tool", "arguments"],
+                "properties": {
+                    "job": {"type": "integer", "minimum": 1},
+                    "expert": {"type": "string"},
+                    "background": {"type": "boolean"},
+                    // The call that sent the expert, not the one it wants to make
+                    "call": {},
+                    "tool": {"type": "string"},
+                    "arguments": {}
+                }
+            })),
+            EventTypeDecl::new(
+                PERMISSION_WITHDRAWN,
+                "The questions of an expert that is over need no answer",
+            )
+            .with_schema(json!({
+                "type": "object",
+                "required": ["job"],
+                "properties": {"job": {"type": "integer", "minimum": 1}}
             })),
         ],
         default_wiring: Vec::new(),

@@ -28,7 +28,7 @@ pub(super) fn not_run(by: &str, request: &EventEnvelope) -> serde_json::Value {
 
 /// Whether this `core.control.interrupted` is the person stopping everything,
 /// and not the outcome of one call.
-pub(super) fn is_stop(event: &EventEnvelope) -> bool {
+pub(crate) fn is_stop(event: &EventEnvelope) -> bool {
     event.payload["by"] == "user" && event.payload.get("call").is_none()
 }
 
@@ -37,7 +37,7 @@ pub(super) fn is_stop(event: &EventEnvelope) -> bool {
 /// Gates can forward an old request after the stop has been delivered, so the
 /// moment that counts is the one of the earliest copy. Only copies of this very
 /// call are followed, not unrelated historical work.
-pub(super) fn covers(log: &LogReader, request: &EventEnvelope) -> io::Result<bool> {
+pub(crate) fn covers(log: &LogReader, request: &EventEnvelope) -> io::Result<bool> {
     let mut since = request.seq;
     let mut pending = request.causes.clone();
     let mut seen = HashSet::new();
