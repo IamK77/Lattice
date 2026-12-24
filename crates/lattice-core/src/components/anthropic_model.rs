@@ -18,6 +18,9 @@ use crate::components::model_common::{
 };
 pub use crate::components::model_common::{verify_fingerprint, SseParser};
 
+use crate::components::model_compat::{heeds_none, Format};
+use crate::components::model_http::send_chat;
+use crate::components::tool_choice::ToolChoice;
 use crate::contracts::component::{ComponentManifest, PortDecl, RuntimeKind};
 use crate::contracts::core_events as ce;
 use crate::contracts::event::{EventDraft, EventEnvelope};
@@ -73,6 +76,7 @@ pub struct AnthropicModel {
     reported_downshift: Option<String>,
     /// What the endpoint does not take, learned from its refusals.
     refused: Refused,
+    tool_choice: ToolChoice,
     system: Option<String>,
     base_url: String,
     api_key: Option<String>,
@@ -106,6 +110,7 @@ impl AnthropicModel {
                 .unwrap_or_default(),
             reported_downshift: None,
             refused: Refused::default(),
+            tool_choice: ToolChoice::default(),
             system: get("system").and_then(Value::as_str).map(str::to_string),
             base_url: get("baseUrl")
                 .and_then(Value::as_str)
@@ -221,7 +226,10 @@ impl Component for AnthropicModel {
                 return;
             }
         };
-        let system = carried.0.as_str().or(self.system.as_deref());
+        let (system, mut tools) = carried;
+        let heeds = heeds_none(Format::Messages, &self.base_url, &self.model);
+        let kept = self.tool_choice.apply(event, &mut tools, heeds);
+        let system = system.as_str().or(self.system.as_deref());
         let mut body = build_request(
             &self.model,
             self.max_tokens,
@@ -229,8 +237,11 @@ impl Component for AnthropicModel {
             &self.rungs,
             system,
             messages,
-            carried.1.as_array(),
+            tools.as_array(),
         );
+        if kept.by_word() {
+            body["tool_choice"] = json!({"type": "none"});
+        }
         if let Some(note) = super::model_compat::messages_request(
             &self.base_url,
             &mut body,
@@ -265,7 +276,9 @@ impl Component for AnthropicModel {
             let tell = |words| ctx.notify(retry_notice(event, words));
             let response = loop {
                 let (body, beta) = refused.request(&body);
-                match send_with_retries(&client, &url, &api_key, &body, beta, &token, &tell).await {
+                let request = request(&client, &url, &api_key, &body, beta);
+                let doubt = kept.in_doubt();
+                match send_chat(&client, request, doubt, &url, &token, &tell).await {
                     Ok(response) => {
                         refused = refused.settled(&body);
                         break response;
@@ -323,6 +336,9 @@ impl Component for AnthropicModel {
         });
         self.refused = accepted;
         let mut payload = payload;
+        if self.tool_choice.ask_again(kept, &mut payload, event, ctx) {
+            return self.handle(port, event, ctx);
+        }
         if let Some(purpose) = completed_purpose {
             payload["purpose"] = purpose;
         }
@@ -330,21 +346,18 @@ impl Component for AnthropicModel {
     }
 }
 
-/// Retry only while sending; response-body failures are handled by the caller.
-async fn send_with_retries(
+fn request(
     client: &reqwest::Client,
     url: &str,
     api_key: &str,
     body: &Value,
     beta: Option<&str>,
-    token: &tokio_util::sync::CancellationToken,
-    tell: &dyn Fn(String),
-) -> Result<reqwest::Response, Value> {
-    let mut request = super::model_compat::messages_auth(client.post(url), url, api_key).json(body);
-    if let Some(beta) = beta {
-        request = request.header("anthropic-beta", beta);
+) -> reqwest::RequestBuilder {
+    let request = super::model_compat::messages_auth(client.post(url), url, api_key).json(body);
+    match beta {
+        Some(beta) => request.header("anthropic-beta", beta),
+        None => request,
     }
-    super::model_http::send_chat(client, request, url, token, tell).await
 }
 
 /// This wire's own default rungs, for a model with no profile.

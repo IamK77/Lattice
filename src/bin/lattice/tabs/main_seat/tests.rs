@@ -993,6 +993,21 @@ fn the_message_goes_along_only_if_somebody_changed_it() {
     });
 }
 
+#[test]
+fn typing_goes_on_in_the_input_also_under_a_permission_request() {
+    isolated(|| {
+        let mut place = Place::at_work();
+        place.goes_back(1, UndoWay::Conversation);
+        assert!(place.ui.panel.is_visible());
+        let question = vec![("question".to_string(), "call".to_string())];
+        place.ui.domain.authorizations.restore(question);
+        place.types(" but so");
+        assert!(!place.ui.panel.is_visible());
+        assert_eq!(place.ui.draft.editor().text(), "do two but so");
+        place.close();
+    });
+}
+
 /// One begins to type at once, also while it still opens.
 #[test]
 fn no_key_is_lost_when_the_other_conversation_opens() {
