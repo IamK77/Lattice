@@ -31,6 +31,7 @@ use crate::contracts::core_events as ce;
 use crate::contracts::event::{EventDraft, EventEnvelope};
 use crate::kernel::host::{Component, Ctx};
 
+use super::file_change::{self, Failed, Found};
 use super::{place, settings, tool_artifacts};
 
 pub const READER: &str = "fs-reader";
@@ -161,7 +162,7 @@ pub fn reader_manifest() -> ComponentManifest {
 }
 
 pub fn writer_manifest() -> ComponentManifest {
-    file_manifest(
+    let mut manifest = file_manifest(
         WRITER,
         write_decls(None),
         EffectSurface {
@@ -171,7 +172,13 @@ pub fn writer_manifest() -> ComponentManifest {
         },
         "Read a file before you edit it — `Edit` matches the text that is there \
          now, not the text you remember writing.",
-    )
+    );
+    // For whoever puts files back, who reads it off the ledger; no wire needed
+    manifest
+        .outputs
+        .push(PortDecl::new("state", &[file_change::FILE_CHANGE]));
+    manifest.events.push(file_change::declaration());
+    manifest
 }
 
 fn file_manifest(
@@ -361,11 +368,15 @@ impl FileAccess {
         }
     }
 
-    fn write(&self, tool: &str, args: &Value) -> Value {
+    fn write(&self, tool: &str, args: &Value, record: &dyn file_change::Record) -> Value {
         let path = match args["path"].as_str() {
             Some(path) => path,
             None => return err("tool.bad_arguments", "missing 'path' argument"),
         };
+        // The name of a folder. What follows looks at places, and would lose that.
+        if path.ends_with('/') {
+            return io_err(&std::io::ErrorKind::IsADirectory.into());
+        }
         let asked = match &self.settings.root {
             Some(root) => root.join(path),
             None => PathBuf::from(path),
@@ -402,19 +413,15 @@ impl FileAccess {
                         ),
                     );
                 }
-                // What this call DESTROYED belongs on the record as much as what
-                // it wrote — "overwrote 900 bytes" and "created" are different
-                // events, and afterwards nothing can tell them apart.
-                let replaced = std::fs::metadata(&resolved).map(|m| m.len()).ok();
-                if let Some(parent) = resolved.parent() {
-                    if let Err(e) = std::fs::create_dir_all(parent) {
-                        return io_err(&e);
-                    }
-                }
-                match std::fs::write(&resolved, content) {
-                    Ok(()) => json!({"status": "ok", "modelText": json!({
-                        "path": path, "bytes": content.len(), "created": replaced.is_none(),
-                        "replacedBytes": replaced,
+                let make = |_: &Found| Ok(content.to_string());
+                match file_change::change(&resolved, false, record, &make) {
+                    // What this call DESTROYED belongs on the record as much as
+                    // what it wrote — "overwrote 900 bytes" and "created" are
+                    // different events, and afterwards nothing can tell them
+                    // apart.
+                    Ok((found, _)) => json!({"status": "ok", "modelText": json!({
+                        "path": path, "bytes": content.len(), "created": found.is_nothing(),
+                        "replacedBytes": found.bytes,
                     }).to_string(), "result": {
                         "path": path,
                         // What this call CHANGED, said by the only party that
@@ -424,18 +431,18 @@ impl FileAccess {
                         // the answer from a tool's name or its arguments.
                         "changed": path,
                         "bytes": content.len(),
-                        "created": replaced.is_none(),
-                        "replacedBytes": replaced,
+                        "created": found.is_nothing(),
+                        "replacedBytes": found.bytes,
                         // What went in, in brief. A write reported only as a
                         // byte count is unreadable afterwards — neither the
                         // human watching nor the agent re-reading its own
                         // trace can tell what the file now says.
                         "preview": head(content, PREVIEW_LINES),
                     }}),
-                    Err(e) => io_err(&e),
+                    Err(failed) => not_written(failed),
                 }
             }
-            "Edit" => self.edit(path, &resolved, args),
+            "Edit" => self.edit(path, &resolved, args, record),
             _ => err("tool.unknown", &format!("unknown tool: {tool}")),
         }
     }
@@ -591,65 +598,86 @@ impl FileAccess {
     /// Replace an exact piece of text. Ambiguity is refused rather than
     /// guessed: a pattern matching twice means the caller does not yet know
     /// which one it meant, and editing the wrong one is silent damage.
-    fn edit(&self, path: &str, resolved: &Path, args: &Value) -> Value {
+    fn edit(
+        &self,
+        path: &str,
+        resolved: &Path,
+        args: &Value,
+        record: &dyn file_change::Record,
+    ) -> Value {
         let (Some(old), Some(new)) = (args["old"].as_str(), args["new"].as_str()) else {
             return err("tool.bad_arguments", "edit needs 'old' and 'new'");
         };
         if old.is_empty() {
             return err("tool.bad_arguments", "'old' may not be empty");
         }
-        let text = match std::fs::read_to_string(resolved) {
-            Ok(text) => text,
-            Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
-                return err("tool.not_text", "file is not valid UTF-8 text")
-            }
-            Err(e) => return io_err(&e),
-        };
-        let hits = text.matches(old).count();
         let all = args["all"].as_bool().unwrap_or(false);
-        match hits {
-            0 => return err("tool.no_match", "that text does not appear in the file"),
-            n if n > 1 && !all => {
-                return err(
-                    "tool.ambiguous",
-                    &format!(
-                        "that text appears {n} times; include more surrounding text, \
-                         or pass all=true to replace every one"
-                    ),
-                )
+        let make = |found: &Found| {
+            let text = found.content.as_deref().map_err(io_err)?;
+            let text = std::str::from_utf8(text)
+                .map_err(|_| err("tool.not_text", "file is not valid UTF-8 text"))?;
+            let hits = text.matches(old).count();
+            match hits {
+                0 => {
+                    return Err(err(
+                        "tool.no_match",
+                        "that text does not appear in the file",
+                    ))
+                }
+                n if n > 1 && !all => {
+                    return Err(err(
+                        "tool.ambiguous",
+                        &format!(
+                            "that text appears {n} times; include more surrounding text, \
+                             or pass all=true to replace every one"
+                        ),
+                    ))
+                }
+                _ => {}
             }
-            _ => {}
-        }
-        let edited = if all {
-            text.replace(old, new)
-        } else {
-            text.replacen(old, new, 1)
+            let edited = if all {
+                text.replace(old, new)
+            } else {
+                text.replacen(old, new, 1)
+            };
+            if edited.len() > self.settings.max_bytes {
+                return Err(err(
+                    "tool.too_large",
+                    &format!(
+                        "the edited file would be {} bytes; limit is {}",
+                        edited.len(),
+                        self.settings.max_bytes
+                    ),
+                ));
+            }
+            Ok(edited)
         };
-        if edited.len() > self.settings.max_bytes {
-            return err(
-                "tool.too_large",
-                &format!(
-                    "the edited file would be {} bytes; limit is {}",
-                    edited.len(),
-                    self.settings.max_bytes
-                ),
-            );
-        }
-        match std::fs::write(resolved, &edited) {
-            Ok(()) => json!({"status": "ok", "modelText": json!({
-                "path": path, "replaced": if all { hits } else { 1 }, "bytes": edited.len(),
-            }).to_string(), "result": {
-                "path": path,
-                "changed": path,
-                "replaced": if all { hits } else { 1 },
-                "bytes": edited.len(),
-                // The edit IS its own diff: what left and what arrived. No
-                // diff algorithm needed — the caller named both sides.
-                "preview": diff(old, new),
-                "editDiff": crate::edit_diff::EditDiff::between(&text, &edited),
-            }}),
-            Err(e) => io_err(&e),
-        }
+        let (found, edited) = match file_change::change(resolved, true, record, &make) {
+            Ok(changed) => changed,
+            Err(failed) => return not_written(failed),
+        };
+        let text = String::from_utf8(found.content.unwrap_or_default()).unwrap_or_default();
+        let replaced = if all { text.matches(old).count() } else { 1 };
+        json!({"status": "ok", "modelText": json!({
+            "path": path, "replaced": replaced, "bytes": edited.len(),
+        }).to_string(), "result": {
+            "path": path,
+            "changed": path,
+            "replaced": replaced,
+            "bytes": edited.len(),
+            // The edit IS its own diff: what left and what arrived. No
+            // diff algorithm needed — the caller named both sides.
+            "preview": diff(old, new),
+            "editDiff": crate::edit_diff::EditDiff::between(&text, &edited),
+        }})
+    }
+}
+
+fn not_written(failed: Failed) -> Value {
+    match failed {
+        Failed::Cancelled => json!({"status": "cancelled", "result": "Nothing was written."}),
+        Failed::Refused(answer) => answer,
+        Failed::Io(error) => io_err(&error),
     }
 }
 
@@ -742,7 +770,10 @@ impl Component for FsWriter {
         let payload = match tool {
             "Write" | "Edit" => match &self.0.problem {
                 Some(problem) => settings::refusal(WRITER, problem),
-                None => self.0.write(tool, &event.payload["arguments"]),
+                None => {
+                    let ledger = file_change::Ledger { event, ctx };
+                    self.0.write(tool, &event.payload["arguments"], &ledger)
+                }
             },
             _ if self.0.settings.exclusive => {
                 err("tool.unknown", &format!("unknown write tool: {tool}"))

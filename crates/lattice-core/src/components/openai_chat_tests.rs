@@ -172,6 +172,17 @@ fn known_services_do_not_receive_deepseek_controls_or_fake_disable_claims() {
         assert!(body.get("thinking").is_none());
         assert!(body.get("reasoning_effort").is_none());
     }
+    // DeepSeek has a switch of its own, Anthropic takes nothing here, OpenAI
+    // nothing but `none`, and an unknown gateway could be any of them.
+    for (base, by_effort) in [
+        ("https://api.moonshot.ai/v1", true),
+        ("https://api.openai.com/v1", false),
+        ("https://api.deepseek.com", false),
+        ("https://api.anthropic.com/v1", false),
+        ("https://gateway.example/v1", false),
+    ] {
+        assert_eq!(extensions::off_is_an_effort(base), by_effort, "{base}");
+    }
     let rungs = vec!["low".into(), "high".into()];
     let setting = Thinking::Raw("high".into());
     for (base, nested) in [

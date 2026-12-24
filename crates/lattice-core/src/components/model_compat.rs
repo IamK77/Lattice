@@ -38,6 +38,15 @@ pub fn compatible_messages(base: &str) -> bool {
         )
 }
 
+/// SiliconFlow takes no effort in this format.
+pub(super) fn off_is_an_effort(base: &str) -> bool {
+    compatible_messages(base)
+        && !matches!(
+            host(base).as_deref(),
+            Some("api.siliconflow.cn" | "api.siliconflow.com")
+        )
+}
+
 pub fn messages_url(base: &str) -> String {
     let base = base.trim_end_matches('/');
     format!("{base}/v1/messages")
@@ -143,6 +152,24 @@ pub fn compatible_responses(base: &str) -> bool {
 /// from a substring in an unknown gateway's URL.
 pub fn native_compaction(adapter: &str, base: &str) -> bool {
     adapter == "responses" && !compatible_responses(base)
+}
+
+/// Whether the system prompt goes into the input, as a `developer` message, and
+/// not into `instructions`, which newer models of OpenAI never cache.
+///
+/// Elsewhere that gains nothing and can lose the prompt: some servers drop the
+/// message without an error (<https://github.com/ollama/ollama/issues/18305>), and
+/// DeepSeek documents that `deepseek-v4-pro` takes it for the user's. So at other
+/// addresses it is for models with OpenAI's names, but not for its open ones,
+/// which anybody can serve. The caller goes back when it is refused.
+pub(super) fn system_in_input(base: &str, model: &str) -> bool {
+    let name = model.rsplit('/').next().unwrap_or(model);
+    is_openai(base) || (name.starts_with("gpt-") && !name.starts_with("gpt-oss"))
+}
+
+/// OpenAI itself, which documents the message for this.
+pub(super) fn is_openai(base: &str) -> bool {
+    host(base).as_deref() == Some("api.openai.com")
 }
 
 /// Remove unsupported optional OpenAI fields, never history or tool results.
@@ -321,6 +348,19 @@ mod tests {
     }
 
     #[test]
+    fn off_is_an_effort_only_where_the_endpoint_takes_one() {
+        for (base, by_effort) in [
+            ("https://api.minimax.io/anthropic", true),
+            ("https://openrouter.ai/api", true),
+            ("https://api.siliconflow.com", false),
+            ("https://api.anthropic.com", false),
+            ("https://api.deepseek.com/anthropic", false),
+        ] {
+            assert_eq!(off_is_an_effort(base), by_effort, "{base}");
+        }
+    }
+
+    #[test]
     fn only_gemini_behind_openrouter_keeps_its_conversation_unmarked() {
         for (base, model, marked) in [
             ("https://api.anthropic.com", "claude-sonnet-5", true),
@@ -370,6 +410,28 @@ mod tests {
             let mut body = original.clone();
             assert!(responses_request(base, &mut body, &[], false).is_none());
             assert_eq!(body, original);
+        }
+    }
+
+    #[test]
+    fn the_system_prompt_goes_into_the_input_for_openai_s_models_only() {
+        for (base, model, in_input) in [
+            ("https://api.openai.com/v1", "gpt-6.3-astra", true),
+            ("https://api.openai.com/v1", "o4-mini", true),
+            ("https://gateway.invalid/v1", "gpt-6.2-sol", true),
+            ("https://openrouter.ai/api/v1", "openai/gpt-6.2-sol", true),
+            ("https://gateway.invalid/v1", "claude-opus-5-6", false),
+            ("http://localhost:11434/v1", "qwen3:8b", false),
+            ("http://localhost:11434/v1", "gpt-oss:20b", false),
+            (
+                "https://api.groq.com/openai/v1",
+                "openai/gpt-oss-120b",
+                false,
+            ),
+            ("https://api.deepseek.com", "deepseek-v4-pro", false),
+            ("https://api.x.ai/v1", "grok-4.7", false),
+        ] {
+            assert_eq!(system_in_input(base, model), in_input, "{base} {model}");
         }
     }
 

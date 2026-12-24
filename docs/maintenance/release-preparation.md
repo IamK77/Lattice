@@ -16,7 +16,8 @@ before publication is enabled. Do not merge that candidate until rollout is comp
    candidate from that immutable source commit and opens or refreshes
    `release/next` targeting `main`.
 3. Review the proposed version, change notes, compatibility/migration guidance,
-   and CI. GitHub may require approval before repository-bot PR checks run.
+   and CI. GitHub may require approval before repository-bot PR checks run. All six
+   checks must pass, including `platform`, which GitHub does not enforce for now.
 4. Merge the release PR only when ready to publish. Never enable automatic merge
    on this PR. The publication pipeline, rather than this preparer, owns the
    approved merge commit's tag and artifacts.

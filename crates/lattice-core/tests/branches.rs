@@ -390,3 +390,72 @@ fn a_component_in_its_own_process_reads_the_history_of_its_branch() {
         deeper.0.shutdown();
     }
 }
+
+#[test]
+fn the_index_names_a_branch_after_the_whole_conversation() {
+    use lattice_core::unstable::ledgers;
+    let place = Place(tempfile::tempdir().unwrap());
+    let main = place.drive("main");
+    turn(&main, "one");
+    let first = main.reader().snapshot_end();
+    turn(&main, "two");
+    EventLog::fork(&place.at("main"), first, &place.at("again"), "again").unwrap();
+    let again = place.drive("again");
+    turn(&again, "other");
+    let second = again.reader().snapshot_end();
+    turn(&again, "more");
+    EventLog::fork(&place.at("again"), second, &place.at("third"), "third").unwrap();
+    let third = place.drive("third");
+    for (driver, stream, turns) in [
+        (&main, "main", 2),
+        (&again, "again", 3),
+        (&third, "third", 2),
+    ] {
+        let path = place.at(stream);
+        let entry = ledgers::summarize(&path).unwrap();
+        assert_eq!(entry["stream"], stream);
+        assert_eq!(entry["title"], "one");
+        assert_eq!(entry["turns"], turns);
+        assert_eq!(entry["events"], driver.reader().snapshot_end());
+        // And the model is told where the shared events are.
+        let note = ledgers::reading_note(&path);
+        let holds = |from: u64, through: u64, stream: &str| {
+            let there = place.at(stream).canonicalize().unwrap();
+            note.contains(&format!(
+                "seq {from} to {through} are in {}",
+                there.display()
+            ))
+        };
+        assert_eq!(note.contains("branches from another one"), stream != "main");
+        assert_eq!(holds(1, first, "main"), stream != "main", "{note}");
+        assert_eq!(
+            holds(first + 1, second, "again"),
+            stream == "third",
+            "{note}"
+        );
+        // At the end of a session it is read in another way.
+        for _ in 0..2 {
+            let read = ledgers::summarize_reader(&path, &driver.reader()).unwrap();
+            assert_eq!(read.as_ref(), Some(&entry));
+        }
+    }
+}
+
+#[test]
+fn a_branch_is_found_in_the_project_of_the_other_conversation_before_it_is_opened() {
+    use lattice_core::unstable::ledgers;
+    let home = tempfile::tempdir().unwrap();
+    let directory = ledgers::dir(home.path());
+    std::fs::create_dir_all(&directory).unwrap();
+    let (first, second) = (directory.join("1.ledger"), directory.join("2.ledger"));
+    let types = ce::core_event_decls();
+    let mut log = EventLog::open(types, "first", Some(first.clone())).unwrap();
+    let opened = json!({"lattice": "0", "started": "now", "instances": {}, "cwd": "/project"});
+    let opened = EventDraft::new(ce::STREAM_OPENED, &[], opened);
+    log.append(opened, "core").unwrap();
+    EventLog::fork(&first, 1, &second, "second").unwrap();
+    assert_eq!(ledgers::all(home.path()), [second.clone(), first]);
+    let latest = |place: &str| ledgers::latest_here(home.path(), place.as_ref());
+    assert_eq!(latest("/project"), Some(second));
+    assert_eq!(latest("/elsewhere"), None);
+}

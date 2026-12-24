@@ -23,6 +23,8 @@
 - [项目约定](guides/getting-started.zh-CN.md#5-加入项目约定)：用项目规则指导 agent。
 - [可选工具](guides/getting-started.zh-CN.md#可选工具)：浏览器和代码导航的使用前提。
 - [桌面配置](guides/desktop.zh-CN.md)：可选的 macOS 驱动和权限。
+- [MCP 服务](guides/mcp-servers.zh-CN.md)：使用本机或 HTTP 服务的工具。
+- [脚本和 CI](guides/scripts-and-ci.zh-CN.md)：不开终端界面，做一件事。
 
 想编写自己的工具或改变 Lattice 的运行方式，请看下面的“开发与维护”。
 

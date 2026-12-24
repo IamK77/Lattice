@@ -10,6 +10,10 @@
     "summary": {
       "type": "string"
     },
-    "body": {}
+    "body": {},
+    "quiet": {
+      "description": "Starts no turn. The model reads it with the next request.",
+      "type": "boolean"
+    }
   }
 }

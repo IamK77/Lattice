@@ -62,10 +62,7 @@ impl InteractionsModel {
         Self {
             config,
             key,
-            client: reqwest::Client::builder()
-                .connect_timeout(std::time::Duration::from_secs(30))
-                .build()
-                .expect("HTTP client builds"),
+            client: super::model_http::client(),
             runtime: tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
@@ -99,7 +96,7 @@ impl InteractionsModel {
             .flatten()
             .filter_map(|value| value.as_str().map(str::to_owned))
             .collect::<Vec<_>>();
-        if let Some(level) = thinking_level(thinking.as_ref(), &rungs, ctx) {
+        if let Some(level) = thinking_level(thinking.as_ref(), &rungs, event, ctx) {
             body["generation_config"]["thinking_level"] = json!(level);
         }
         Ok(body)
@@ -112,6 +109,7 @@ impl InteractionsModel {
 fn thinking_level(
     thinking: Option<&model_common::Thinking>,
     rungs: &[String],
+    event: &EventEnvelope,
     ctx: &Ctx,
 ) -> Option<String> {
     let documented: Vec<String> = interactions_wire::THINKING_LEVELS
@@ -121,10 +119,10 @@ fn thinking_level(
     match thinking? {
         model_common::Thinking::Off => {
             let lowest = model_common::place(model_common::Effort::Minimal, rungs);
-            ctx.notify(json!({"note": match lowest {
+            ctx.notify(model_common::stream_notice(event, json!({"note": match lowest {
                 Some(level) => format!("Interactions cannot disable thinking; using this model's lowest level ({level})"),
                 None => "Interactions cannot disable thinking; using the service default (thinking may remain enabled)".to_string(),
-            }}));
+            }})));
             lowest.map(str::to_owned)
         }
         // Declared words this ruler cannot place fall back to the documented
@@ -163,6 +161,7 @@ impl Component for InteractionsModel {
             (Ok(body), Some(key), Some(base)) => {
                 let token = ctx.cancellation();
                 self.runtime.block_on(async {
+                    let tell = |words| ctx.notify(model_common::retry_notice(event, words));
                     let work = async {
                         let request = self
                             .client
@@ -181,7 +180,9 @@ impl Component for InteractionsModel {
                             }
                         };
                         let response =
-                            match super::model_http::send(&self.client, request, &token).await {
+                            match super::model_http::send(&self.client, request, &token, &tell)
+                                .await
+                            {
                                 Ok(response) => response,
                                 Err(super::model_http::SendError::Cancelled) => {
                                     return json!({"status":"cancelled"})

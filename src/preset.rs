@@ -528,13 +528,14 @@ pub fn main_model_config(entry: &crate::models::Entry, thinking: Option<&Value>)
 pub fn condenser_config(entry: &crate::models::Entry) -> Value {
     let native =
         crate::components::model_compat::native_compaction(&entry.adapter, &entry.base_url);
-    // Thinking counts against the output limit. Interactions cannot turn it
-    // off, and behind Messages are many models that think unless told not to,
-    // or in any case. 1024 tokens could end in thought before any summary.
+    // Thinking counts against the output limit, and many models think unless
+    // told not to, or in any case. 1024 tokens could end in thought before any
+    // summary.
     let max_tokens = match entry.adapter.as_str() {
         "interactions" => 8192,
+        _ if native => 1024,
         // No more than a reply asks for, and than is free when a summary is due
-        "anthropic" => 8192
+        _ => 8192
             .min(entry.max_output().unwrap_or(4096))
             .min(
                 entry
@@ -542,9 +543,8 @@ pub fn condenser_config(entry: &crate::models::Entry) -> Value {
                     .map_or(u64::MAX, |all| all * 15 / 100),
             )
             .max(1024),
-        _ => 1024,
     };
-    json!({
+    let mut config = json!({
         "model": entry.model,
         "baseUrl": entry.base_url,
         "apiKeyEnv": entry.key_env,
@@ -555,7 +555,14 @@ pub fn condenser_config(entry: &crate::models::Entry) -> Value {
         // and every fragment lands in the MAIN model's system. Null suppresses
         // it, or the interruption passage arrives twice.
         "prompt": null,
-    })
+    });
+    // Without them, an adapter cannot say "do not think" to a model that takes
+    // a word for it, nor "think as little as you can" to one that does not.
+    let rungs = entry.effort_rungs();
+    if !rungs.is_empty() {
+        config["effort"] = json!(rungs);
+    }
+    config
 }
 
 /// Which adapter short name a model component goes by — the inverse of
@@ -1640,13 +1647,12 @@ mod tests {
         assert_eq!(config["system"], CONDENSER_SYSTEM);
     }
 
-    /// Many models behind Messages think although nobody asked them to, and
-    /// what they think comes out of the limit for the summary.
+    /// Many models think although nobody asked them to, and what they think
+    /// comes out of the limit for the summary.
     #[test]
-    fn a_summary_over_messages_has_room_for_thinking() {
+    fn a_summary_has_room_for_thinking() {
         let mut model = entry("fixture", "UNUSED");
-        model.adapter = "anthropic".into();
-        for (profile, most) in [
+        let limits = [
             (Value::Null, 4096),
             (json!({"maxOutputTokens": 128_000}), 8192),
             (
@@ -1655,12 +1661,25 @@ mod tests {
             ),
             (json!({"contextWindow": 4096}), 1024),
             (json!({"maxOutputTokens": 2048}), 2048),
-        ] {
-            model.profile = Some(profile.clone());
-            assert_eq!(condenser_config(&model)["maxTokens"], most, "{profile}");
+        ];
+        model.base_url = "https://api.moonshot.ai/v1".into();
+        for adapter in ["anthropic", "openai", "responses"] {
+            model.adapter = adapter.into();
+            for (profile, most) in &limits {
+                model.profile = Some(profile.clone());
+                let config = condenser_config(&model);
+                assert_eq!(config["maxTokens"], *most, "{adapter} {profile}");
+            }
         }
-        model.adapter = "openai".into();
-        assert_eq!(condenser_config(&model)["maxTokens"], 1024);
+    }
+
+    /// Without them, "do not think" is taken out of the request.
+    #[test]
+    fn a_summary_knows_the_efforts_of_the_model() {
+        let mut model = entry("fixture", "UNUSED");
+        assert!(condenser_config(&model).get("effort").is_none());
+        model.profile = Some(json!({"effort": ["none", "high"]}));
+        assert_eq!(condenser_config(&model)["effort"], json!(["none", "high"]));
     }
 
     fn entry(id: &str, key_env: &str) -> crate::models::Entry {

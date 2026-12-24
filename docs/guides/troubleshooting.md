@@ -34,6 +34,15 @@ LATTICE_THINKING= "$LATTICE_BIN"
 
 The empty value omits the thinking parameter. The other forms work differently: leaving the variable unset uses the saved preference, or `high` when there is none; setting it to `off` explicitly requests disabled thinking.
 
+### The service cannot be reached, or is busy
+
+While Lattice tries again, it says why: beside the input in the terminal interface, on standard error with `-p`. It does not do so for the requests of an expert. `Esc` stops it.
+
+- `cannot reach …` means that there was no connection: the name is unknown, nothing listens, or the connection was not made within 10 seconds. Lattice gives up after a minute at most. Check the service address, the network and a proxy, whose settings Lattice takes from the environment or from macOS. If a proxy is set, it can be the proxy that is not reached.
+- `… answered 429` or a number from 500 on comes from the service: too many requests, or a fault of its own. Lattice tries up to 10 more times, for about two minutes. The error in the end has the words of the service.
+
+A service that takes the request and stays silent is waited for without such a notice, for up to 10 minutes, because a model may need minutes for its answer.
+
 ### Replies look scripted instead of coming from a provider
 
 Check for and remove `LATTICE_SCRIPTED`. Its presence enables test mode, including when set to `0`. Test mode still loads configured runtime extensions, and tools can still operate on local files.

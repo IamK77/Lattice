@@ -6,10 +6,11 @@ use std::io;
 
 use serde::{Deserialize, Serialize};
 
+use crate::components::branch::Branch;
 use crate::components::subscription_history::{Restored, Subscription};
 use crate::{core_events as ce, EventEnvelope, LogReader};
 
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 
 #[derive(Clone, Copy)]
 pub(in crate::components) enum Kind {
@@ -32,7 +33,9 @@ impl Kind {
         }
     }
 
-    fn eligible(self, args: &serde_json::Value) -> bool {
+    /// Whether a new process goes on with it. A timer that fires once does not
+    /// come back.
+    fn returns(self, args: &serde_json::Value) -> bool {
         match self {
             Self::Timer => args["interval_ms"].as_u64().is_some(),
             Self::Watch => true,
@@ -93,6 +96,7 @@ impl Reads {
 
 pub(in crate::components) struct Recovery {
     pub state: Restored,
+    pub branch: Branch,
     pub cold_reason: Option<String>,
     #[cfg(test)]
     headers: usize,
@@ -138,9 +142,10 @@ fn fold(
                                     Kind::Timer => BackgroundKind::Timer,
                                     Kind::Watch => BackgroundKind::Watch,
                                 };
+                                // A branch also holds those of its parent.
                                 if operations::validate(
                                     &event.payload,
-                                    reader.stream(),
+                                    &event.stream,
                                     target_kind,
                                     Some(id),
                                     Some(&reference.identity.created_by),
@@ -217,14 +222,13 @@ fn fold(
         state.next_id = state.next_id.max(next);
         let event = reads.get(reader, &cause)?;
         let args = &event.payload["arguments"];
-        if kind.eligible(args) {
-            state.live.push(Live {
-                id,
-                fired: 0,
-                limit: args["max_fires"].as_u64().unwrap_or(100).max(1),
-                cause,
-            });
-        }
+        let limit = args["max_fires"].as_u64().unwrap_or(100).max(1);
+        state.live.push(Live {
+            id,
+            fired: 0,
+            limit: if kind.returns(args) { limit } else { 1 },
+            cause,
+        });
     }
     for timer in &mut state.live {
         timer.fired = timer
@@ -261,17 +265,34 @@ pub(in crate::components) fn recover(reader: &LogReader, kind: Kind) -> io::Resu
         state = State::default();
         fold(reader, 0, through, &mut state, &mut reads, kind)?;
     }
+    let branch = Branch::of(reader)?;
     let mut live = Vec::new();
+    let mut left = Vec::new();
+    let mut over = BTreeSet::new();
     // Read all required original requests before saving or rearming anything.
     for timer in &state.live {
         let event = reads.get(reader, &timer.cause)?;
-        live.push(Subscription {
+        let returns = kind.returns(&event.payload["arguments"]);
+        let whose = if branch.left(event.seq) {
+            if !returns && !branch.same_process(event.seq) {
+                continue;
+            }
+            &mut left
+        } else if returns {
+            &mut live
+        } else {
+            // It ended with the process that was to fire it.
+            over.insert(timer.cause.clone());
+            continue;
+        };
+        whose.push(Subscription {
             id: timer.id,
             fired: timer.fired,
             arguments: event.payload["arguments"].clone(),
             cause: timer.cause.clone(),
         });
     }
+    state.live.retain(|timer| !over.contains(&timer.cause));
     if let Err(error) = reader.save_checkpoint(consumer, VERSION, through, &state) {
         eprintln!("cannot save {consumer} recovery state: {error}");
     }
@@ -279,7 +300,9 @@ pub(in crate::components) fn recover(reader: &LogReader, kind: Kind) -> io::Resu
         state: Restored {
             next_id: state.next_id,
             live,
+            left,
         },
+        branch,
         cold_reason,
         #[cfg(test)]
         headers: reads.headers,

@@ -62,8 +62,9 @@ fn request(model: &str, adapter: &str, thinking: Value) -> Value {
         }
         let mut body = vec![0; length];
         reader.read_exact(&mut body).unwrap();
+        // Not 400: that can be about the form, and an adapter may try another.
         let refusal =
-            "HTTP/1.1 400 Bad Request\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}";
+            "HTTP/1.1 401 Unauthorized\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}";
         reader.into_inner().write_all(refusal.as_bytes()).unwrap();
         serde_json::from_slice::<Value>(&body).unwrap()
     });

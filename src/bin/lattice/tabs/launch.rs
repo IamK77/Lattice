@@ -17,7 +17,8 @@ pub(super) struct Prepared {
 pub(super) struct Ready {
     pub session: Option<Session>,
     pub ui: Ui,
-    pub parent: usize,
+    /// None for a main conversation
+    pub parent: Option<usize>,
 }
 
 impl Drop for Ready {
@@ -34,7 +35,7 @@ impl Ready {
     fn initialize(
         session: Session,
         ui: Ui,
-        parent: usize,
+        parent: Option<usize>,
         initialize: impl FnOnce(&Session, &mut Ui) -> Result<(), String>,
     ) -> Result<Self, String> {
         let mut ready = Self {
@@ -64,7 +65,7 @@ impl Ready {
         Seat {
             session: SeatSession::Owned(self.session.take().map(Box::new)),
             ui: Some(std::mem::replace(&mut self.ui, Ui::replayed(&[]))),
-            parent: Some(self.parent),
+            parent: self.parent,
         }
     }
 }
@@ -145,6 +146,53 @@ impl Prepared {
             return Err("A side conversation cannot reopen another active tab's ledger".into());
         }
         let settings_note = Settings::restore(record.settings.as_ref(), &path, &mut cfg)?;
+        let foreign = std::sync::Arc::new([(reader.stream().to_string(), reader)].into());
+        let start = Start {
+            cfg,
+            path,
+            experts: Some(directory.join("experts")),
+            foreign: Some(foreign),
+            workspace,
+            files,
+            bar,
+            host_services,
+        };
+        start.run(Some(record.parent), |ui| {
+            ui.flash = settings_note;
+            if !ui.has_user_card() {
+                ui.initial_origin = Some(record.origin);
+            }
+        })
+    }
+}
+
+/// A conversation to open, beside the main one or in its place.
+pub(super) struct Start {
+    pub cfg: PresetConfig,
+    pub path: PathBuf,
+    /// Where the ledgers of its experts are
+    pub experts: Option<PathBuf>,
+    /// What it may read of others, for one beside the main conversation
+    pub foreign: Option<lattice::kernel::host::ForeignReaders>,
+    pub workspace: String,
+    pub files: Option<lattice::view::UserFiles>,
+    pub bar: Vec<String>,
+    pub host_services: bool,
+}
+
+impl Start {
+    /// `finish` completes the screen once the history is on it.
+    pub fn run(self, parent: Option<usize>, finish: impl FnOnce(&mut Ui)) -> Result<Ready, String> {
+        let Self {
+            cfg,
+            path,
+            experts,
+            foreign,
+            workspace,
+            files,
+            bar,
+            host_services,
+        } = self;
         let running = preset::running_entry(&cfg);
         let effective_window = running.context_window().unwrap_or(cfg.context_window);
         let models = crate::terminal_host::model_catalog::from_config(&cfg);
@@ -161,12 +209,15 @@ impl Prepared {
         ui.files = files;
         ui.bar = bar;
         ui.documents = Some(lattice::contracts::document::documents_dir(&path));
-        ui.domain.expert_dir = Some(directory.join("experts"));
-        let foreign = std::sync::Arc::new([(reader.stream().to_string(), reader)].into());
+        ui.domain.expert_dir = experts.clone();
         let expert_cfg = cfg.clone();
-        let expert_path = directory.join("experts");
-        let build =
-            move |tx| crate::terminal_host::session_build::observing(tx, &cfg, path, foreign);
+        let build = move |tx| {
+            use crate::terminal_host::session_build::{observing, taking_over};
+            match foreign {
+                Some(foreign) => observing(tx, &cfg, path, foreign),
+                None => taking_over(tx, &cfg, path),
+            }
+        };
         let session = if host_services {
             Session::spawn_with_subagents(
                 "ui",
@@ -175,8 +226,9 @@ impl Prepared {
                     String::new(),
                     Box::new(move || {
                         preset::expert_host(&expert_cfg).with_ledger_path(move |stream| {
-                            std::fs::create_dir_all(&expert_path).ok()?;
-                            Some(lattice::ledgers::named_path(&expert_path, stream))
+                            let directory = experts.as_ref()?;
+                            std::fs::create_dir_all(directory).ok()?;
+                            Some(lattice::ledgers::named_path(directory, stream))
                         })
                     }),
                 )),
@@ -185,14 +237,13 @@ impl Prepared {
         } else {
             Session::spawn("ui", build)
         }?;
-        Ready::initialize(session, ui, record.parent, |session, ui| {
+        Ready::initialize(session, ui, parent, |session, ui| {
             ui.parts = session.initial_parts().to_vec();
             let reader = session.log_reader();
             ui.domain.stream_id = reader.stream().to_string();
             let through = reader.snapshot_end();
             ui.replay_prefix(&reader, through)
                 .map_err(|e| e.to_string())?;
-            let has_user_message = ui.has_user_card();
             // Only the configuration used to start the actual session owns the
             // current controls, not historical UI changes encountered in replay.
             ui.domain.model = crate::terminal_host::ModelState::new(
@@ -201,10 +252,7 @@ impl Prepared {
                 effort,
                 Some(effective_window),
             );
-            ui.flash = settings_note;
-            if !has_user_message {
-                ui.initial_origin = Some(record.origin.clone());
-            }
+            finish(ui);
             Ok(())
         })
     }
@@ -227,8 +275,11 @@ pub(super) struct Pending {
 
 #[derive(Default)]
 pub(crate) struct Shutdown {
+    /// The main conversation, if the tabs own it, and its ledger
+    pub(super) main: Option<(Session, PathBuf)>,
     pub(super) sessions: Vec<Session>,
     pub(super) pending: Option<Pending>,
+    pub(super) switching: Option<main_seat::Switching>,
     pub(super) workers: Vec<std::thread::JoinHandle<()>>,
 }
 
@@ -420,13 +471,28 @@ fn join_launches(
 }
 
 impl Shutdown {
+    /// When there is nothing but a main conversation
+    pub fn of_main(session: Session, ledger: PathBuf) -> Self {
+        Self {
+            main: Some((session, ledger)),
+            ..Self::default()
+        }
+    }
+
+    /// The caller ends the main conversation itself, after the others.
+    pub fn take_main(&mut self) -> Option<(Session, PathBuf)> {
+        self.main.take()
+    }
+
     /// Called only after the terminal is restored. Closing the receiver also
     /// makes a not-yet-finished startup close its unused session on its worker.
     pub fn finish(self) -> super::super::shutdown::Children {
         let mut timer = lattice::startup::PhaseTimer::start();
         let mut result = super::super::shutdown::Children::default();
         drop(self.pending);
-        for session in self.sessions {
+        drop(self.switching);
+        let main = self.main.map(|(session, _)| session);
+        for session in self.sessions.into_iter().chain(main) {
             match session.finish_shutdown() {
                 Ok(closed) => result.sessions.push(serde_json::json!({
                     "stream": closed.log.stream(), "session": closed.timings, "kernel": closed.kernel,
