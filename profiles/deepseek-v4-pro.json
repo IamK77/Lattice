@@ -1,0 +1,19 @@
+{
+  "model": "deepseek-v4-pro",
+  "contextWindow": 1048576,
+  "maxOutputTokens": 393216,
+  "acceptsImages": false,
+  "effort": [
+    "none",
+    "low",
+    "high",
+    "max"
+  ],
+  "source": {
+    "urls": [
+      "https://api-docs.deepseek.com/api/list-models",
+      "https://api-docs.deepseek.com/api/create-chat-completion"
+    ],
+    "read": "2026-12-23"
+  }
+}

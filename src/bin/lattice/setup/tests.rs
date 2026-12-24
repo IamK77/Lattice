@@ -538,15 +538,3 @@ fn confirmed_capabilities_reach_runtime_configuration_not_only_the_catalog() {
     assert_eq!(model["nativeImageGeneration"], true);
     assert_eq!(launch.workspace, cfg().workspace);
 }
-
-#[test]
-fn guided_template_is_complete_but_does_not_seed_a_catalog() {
-    let template: Value = serde_json::from_str(include_str!("deepseek.json")).unwrap();
-    let entry = &template["entry"];
-    validate_target(entry).unwrap();
-    assert_eq!(entry["profile"]["contextWindow"], 1048576);
-    assert_eq!(entry["profile"]["maxOutputTokens"], 393216);
-    assert!(entry.get("apiKey").is_none());
-    assert!(entry.get("apiKeyEnv").is_none());
-    assert!(!template["sources"].as_array().unwrap().is_empty());
-}

@@ -35,12 +35,7 @@ impl Capabilities {
         input_limit: Option<u64>,
         base_url: &str,
     ) -> Self {
-        let template: Value =
-            serde_json::from_str(include_str!("deepseek.json")).expect("tested template");
         let mut value = lattice::profile::lookup(model).unwrap_or_else(|| json!({}));
-        if template["entry"]["model"] == model {
-            value = template["entry"]["profile"].clone();
-        }
         value
             .as_object_mut()
             .expect("profile object")

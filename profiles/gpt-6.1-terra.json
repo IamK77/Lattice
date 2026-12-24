@@ -1,0 +1,20 @@
+{
+  "model": "gpt-6.1-terra",
+  "contextWindow": 1050000,
+  "maxOutputTokens": 128000,
+  "acceptsImages": true,
+  "effort": [
+    "none",
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+    "max"
+  ],
+  "source": {
+    "urls": [
+      "https://developers.openai.com/api/docs/models/gpt-6.1-terra"
+    ],
+    "read": "2026-12-23"
+  }
+}

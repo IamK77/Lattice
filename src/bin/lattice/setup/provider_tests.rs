@@ -328,6 +328,76 @@ fn every_service_can_be_saved_in_both_languages_without_a_network_request() {
     }
 }
 
+/// What a person had to look up before: nothing is asked, in any format.
+#[test]
+fn a_known_model_needs_nothing_but_its_name() {
+    use Answer::*;
+    for (provider, model) in [
+        ("OpenAI", "gpt-6.3-astra"),
+        ("Anthropic", "claude-haiku-5-5"),
+        ("DeepSeek", "deepseek-v4-pro"),
+        ("Gemini", "gemini-3.8-flash"),
+        ("Qwen", "qwen4-max"),
+        ("Kimi", "kimi-k3.1-pro"),
+        ("GLM", "glm-5.4"),
+        ("MiniMax", "MiniMax-M4"),
+        ("xAI", "grok-4.7"),
+    ] {
+        let index = PROVIDERS
+            .iter()
+            .position(|known| known.en.contains(provider))
+            .unwrap_or_else(|| panic!("{provider}"));
+        let service = &PROVIDERS[index].services[0];
+        for (format, route) in service.routes.iter().enumerate() {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("models.json");
+            let mut answers = vec![Select(0), Select(index)];
+            if PROVIDERS[index].services.len() > 1 {
+                answers.push(Select(0));
+            }
+            if format > 0 {
+                answers.extend([Select(2), Select(format), Text(route.base)]);
+            }
+            answers.extend([
+                Select(0),
+                Secret,
+                Select(usize::from(route.models.is_some())),
+                Text(model),
+                Select(0),
+                Select(0),
+                Select(0),
+            ]);
+            let mut ui = Script::new(answers);
+            let mut network = Probe {
+                calls: 0,
+                fail: false,
+            };
+            let set_up = guide(cfg(), &path, None, &mut ui, &mut network).unwrap();
+            assert!(ui.answers.is_empty(), "{model} {}", route.adapter);
+            let saved = Snapshot::read(&path).unwrap();
+            let entry = saved.entry(&set_up.entry_id.unwrap()).unwrap();
+            assert_eq!(entry["model"], model);
+            let shipped = lattice::profile::lookup(model).unwrap();
+            for field in [
+                "contextWindow",
+                "maxOutputTokens",
+                "acceptsImages",
+                "effort",
+            ] {
+                assert_eq!(entry["profile"][field], shipped[field], "{model} {field}");
+            }
+            assert!(entry["profile"]["source"].is_null());
+            let input = entry["profile"]["usageFields"]["input"].as_str().unwrap();
+            let expected = match route.adapter {
+                "openai" => "prompt_tokens",
+                "interactions" => "total_input_tokens",
+                _ => "input_tokens",
+            };
+            assert_eq!(input, expected, "{model} {}", route.adapter);
+        }
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn switching_region_discards_credentials_and_model_but_back_to_same_region_keeps_them() {

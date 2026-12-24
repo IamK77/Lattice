@@ -198,9 +198,18 @@ impl Entry {
     }
 
     /// The most this model will write in one reply, when its profile says.
+    ///
+    /// An entry can state a smaller window than the model has, for a server
+    /// that gives it less, and leave the rest to the shipped profile. Then the
+    /// shipped limit leaves room for a conversation all the same.
     pub fn max_output(&self) -> Option<u64> {
-        self.profile()
-            .and_then(|p| crate::profile::max_output_of(&p))
+        let most = crate::profile::max_output_of(&self.profile()?)?;
+        let own = self
+            .profile
+            .as_ref()
+            .and_then(crate::profile::max_output_of);
+        let half = self.context_window().map_or(u64::MAX, |all| all / 2);
+        Some(own.unwrap_or(most.min(half)))
     }
 }
 
@@ -955,6 +964,21 @@ mod tests {
             "and the shipped profile still supplies what I did not"
         );
         assert_eq!(mine.usage_fields()["input"], "prompt_tokens");
+    }
+
+    #[test]
+    fn a_shipped_output_limit_leaves_room_in_a_smaller_window() {
+        let most = |profile: Value| {
+            let listed = merged(json!({"models": {"glm": {
+                "adapter": "openai", "model": "glm-5.4", "profile": profile,
+            }}}));
+            listed.iter().find(|e| e.id == "glm").unwrap().max_output()
+        };
+        assert_eq!(most(json!({})), Some(131_072));
+        assert_eq!(most(json!({"contextWindow": 65_536})), Some(32_768));
+        // What the person says is what is asked for
+        let own = json!({"contextWindow": 65_536, "maxOutputTokens": 60_000});
+        assert_eq!(most(own), Some(60_000));
     }
 
     /// The running model always appears. Someone who set LATTICE_MODEL to

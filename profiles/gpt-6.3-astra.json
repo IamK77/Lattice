@@ -1,0 +1,19 @@
+{
+  "model": "gpt-6.3-astra",
+  "contextWindow": 1050000,
+  "maxOutputTokens": 128000,
+  "acceptsImages": true,
+  "effort": [
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+    "max"
+  ],
+  "source": {
+    "urls": [
+      "https://developers.openai.com/api/docs/models/gpt-6.3-astra"
+    ],
+    "read": "2026-12-23"
+  }
+}
