@@ -12,6 +12,7 @@ struct Told<'a> {
     changes: RefCell<Vec<Value>>,
     then: Box<dyn Fn(usize) + 'a>,
     cancelled: &'a dyn Fn() -> bool,
+    is_recorded: bool,
 }
 
 impl<'a> Told<'a> {
@@ -21,6 +22,7 @@ impl<'a> Told<'a> {
             changes: RefCell::default(),
             then: Box::new(then),
             cancelled: &|| false,
+            is_recorded: true,
         }
     }
 
@@ -38,7 +40,7 @@ impl Record for Told<'_> {
     fn tell(&self, change: Value) -> bool {
         self.changes.borrow_mut().push(change);
         (self.then)(self.changes.borrow().len());
-        true
+        self.is_recorded
     }
 
     fn cancelled(&self) -> bool {
@@ -166,7 +168,7 @@ fn a_new_file_takes_the_place_of_none() {
     let nothing = look(&file, LARGEST, &|| false);
     assert!(nothing.is_nothing());
     std::fs::write(&file, "theirs").unwrap();
-    let error = put(&file, &nothing, "ours").unwrap_err();
+    let error = put(&file, &nothing, b"ours", None, None).unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
     assert_eq!(read(&file), "theirs");
 }
@@ -277,4 +279,298 @@ fn opening_follows_no_link_and_waits_for_nobody() {
     assert!(open(&at("file")).is_ok());
     assert!(open(&at("link")).is_err());
     assert!(open(&at("pipe")).is_ok_and(|pipe| !pipe.metadata().unwrap().is_file()));
+}
+
+// ── Taking changes back ─────────────────────────────────
+
+fn content_of(text: &str) -> Known {
+    Some(Content {
+        sha256: format!("{:x}", Sha256::digest(text)),
+        bytes: text.len() as u64,
+        mode: Some(0o640),
+    })
+}
+
+/// From these to those contents. Nothing is that there is no file.
+fn back(file: &Path, from: Option<&str>, to: Option<&str>) -> Back {
+    Back {
+        path: file.to_path_buf(),
+        from: from.and_then(content_of),
+        to: to.and_then(content_of),
+        only_made: false,
+    }
+}
+
+#[test]
+fn what_somebody_saves_while_a_file_goes_back_is_not_lost() {
+    let base = tempfile::tempdir().unwrap();
+    let base = base.path().canonicalize().unwrap();
+    let file = base.join("file");
+    type Change = fn(&Path);
+    let save: Change = |file| std::fs::write(file, "theirs").unwrap();
+    let remove: Change = |file| std::fs::remove_file(file).unwrap();
+    for (from, to, then, now) in [
+        (Some("ours"), Some("old"), save, Some("theirs")),
+        (Some("ours"), Some("old"), remove, None),
+        (Some("ours"), None, save, Some("theirs")),
+        (None, Some("old"), save, Some("theirs")),
+    ] {
+        let _ = std::fs::remove_file(&file);
+        if let Some(from) = from {
+            std::fs::write(&file, from).unwrap();
+        }
+        let told = Told::new(&base, |_| then(&file));
+        let done = put_back(&back(&file, from, to), to.map(str::as_bytes), &told);
+        assert_eq!(done, Err(Why::Changed), "{from:?} {to:?}");
+        assert_eq!(std::fs::read_to_string(&file).ok().as_deref(), now);
+    }
+}
+
+#[test]
+fn a_file_goes_back_only_from_what_it_should_hold_and_only_if_that_is_kept() {
+    let base = tempfile::tempdir().unwrap();
+    let base = base.path().canonicalize().unwrap();
+    let file = base.join("file");
+    std::fs::write(&file, "ours").unwrap();
+    let told = Told::new(&base, |_| {});
+    let other = back(&file, Some("other"), None);
+    assert_eq!(put_back(&other, None, &told), Err(Why::Changed));
+    assert!(told.changes.borrow().is_empty());
+
+    let there = back(&file, Some("ours"), None);
+    let mut nowhere = Told::new(&base, |_| {});
+    nowhere.originals = base.join("file/originals");
+    let refused = put_back(&there, None, &nowhere);
+    assert!(matches!(&refused, Err(Why::Failed(why)) if why.contains("cannot be kept")));
+    assert_eq!(read(&file), "ours");
+
+    // It is time to stop, before the change is told of and after it
+    for calls in 0..4 {
+        let left = Cell::new(calls);
+        let stop = || match left.get() {
+            0 => true,
+            n => {
+                left.set(n - 1);
+                false
+            }
+        };
+        let mut told = Told::new(&base, |_| {});
+        told.cancelled = &stop;
+        assert_eq!(put_back(&there, None, &told), Err(Why::Stopped), "{calls}");
+        assert_eq!(read(&file), "ours");
+    }
+    assert_eq!(put_back(&there, None, &told), Ok(()));
+    assert!(!file.exists());
+    assert_eq!(told.kept(0), "ours");
+
+    // One that comes back has the mode it had, whatever the process gives
+    let again = back(&file, None, Some("ours"));
+    assert_eq!(put_back(&again, Some(b"ours"), &told), Ok(()));
+    let mode = file.metadata().unwrap().permissions();
+    assert_eq!(
+        std::os::unix::fs::PermissionsExt::mode(&mode) & 0o777,
+        0o640
+    );
+}
+
+/// Without a record nobody could have what is there now again.
+#[test]
+fn nothing_goes_back_that_is_not_on_record() {
+    let base = tempfile::tempdir().unwrap();
+    let base = base.path().canonicalize().unwrap();
+    let file = base.join("file");
+    std::fs::write(&file, "ours").unwrap();
+    let mut told = Told::new(&base, |_| {});
+    told.is_recorded = false;
+    let refused = put_back(&back(&file, Some("ours"), Some("old")), Some(b"old"), &told);
+    assert!(matches!(&refused, Err(Why::Failed(why)) if why.contains("could not be recorded")));
+    assert_eq!(read(&file), "ours");
+}
+
+#[test]
+fn a_file_goes_back_only_where_it_was() {
+    let base = tempfile::tempdir().unwrap();
+    let base = base.path().canonicalize().unwrap();
+    std::fs::create_dir(base.join("real")).unwrap();
+    std::fs::write(base.join("real/file"), "ours").unwrap();
+    symlink("real", base.join("way")).unwrap();
+    symlink("real/file", base.join("link")).unwrap();
+    let told = Told::new(&base, |_| {});
+    for place in ["way/file", "link"] {
+        let asked = back(&base.join(place), Some("ours"), Some("old"));
+        let refused = put_back(&asked, Some(b"old"), &told);
+        assert!(matches!(&refused, Err(Why::Failed(why)) if why.contains("somewhere else")));
+    }
+    assert_eq!(read(&base.join("real/file")), "ours");
+    assert!(told.changes.borrow().is_empty());
+}
+
+/// It was made and Lattice ended before anything was in it. Then it does not
+/// have its mode for sure. Any other has the one that somebody wants.
+#[test]
+fn a_file_that_was_only_made_gets_its_mode_as_well() {
+    use std::os::unix::fs::PermissionsExt;
+    let base = tempfile::tempdir().unwrap();
+    let base = base.path().canonicalize().unwrap();
+    let told = Told::new(&base, |_| {});
+    for (only_made, mode) in [(true, 0o640), (false, 0o600)] {
+        let file = base.join("file");
+        std::fs::write(&file, "").unwrap();
+        std::fs::set_permissions(&file, PermissionsExt::from_mode(0o600)).unwrap();
+        let mut asked = back(&file, Some(""), Some("whole"));
+        asked.only_made = only_made;
+        assert_eq!(put_back(&asked, Some(b"whole"), &told), Ok(()));
+        assert_eq!(read(&file), "whole");
+        let now = file.metadata().unwrap().permissions().mode();
+        assert_eq!(now & 0o777, mode, "{only_made}");
+    }
+}
+
+/// A limit for the size of files stands in for a full disk.
+#[test]
+fn when_writing_fails_half_way_the_file_is_as_it_was() {
+    if crate::own_home::ran_in_own_home() {
+        return;
+    }
+    let most = libc::rlimit {
+        rlim_cur: 1000,
+        rlim_max: libc::RLIM_INFINITY,
+    };
+    // SAFETY: this process runs nothing but this test
+    unsafe {
+        libc::signal(libc::SIGXFSZ, libc::SIG_IGN);
+        assert_eq!(libc::setrlimit(libc::RLIMIT_FSIZE, &most), 0);
+    }
+    let base = tempfile::tempdir().unwrap();
+    let base = base.path().canonicalize().unwrap();
+    let told = Told::new(&base, |_| {});
+    let file = base.join("file");
+    let large = "x".repeat(5000);
+    let make = |_: &Found| Ok(large.clone());
+    std::fs::write(&file, "old").unwrap();
+    for whole in [true, false] {
+        let Err(Failed::Io(error)) = change(&file, whole, &told, &make) else {
+            panic!("written");
+        };
+        assert!(!error.to_string().contains("damaged"), "{error}");
+        assert_eq!(read(&file), "old");
+    }
+    let refused = put_back(
+        &back(&file, Some("old"), Some(&large)),
+        Some(large.as_bytes()),
+        &told,
+    );
+    assert!(matches!(refused, Err(Why::Failed(_))));
+    assert_eq!(read(&file), "old");
+    // A new one is not left half made
+    let new = base.join("folder/new");
+    assert!(matches!(
+        change(&new, false, &told, &make),
+        Err(Failed::Io(_))
+    ));
+    assert!(!new.exists());
+    // Its folder is there already then, and stays
+    assert!(new.parent().unwrap().exists());
+
+    // Of one that nobody has read there is nothing to put back
+    let Err(Failed::Io(error)) = change(&file, false, &Unread, &make) else {
+        panic!("written");
+    };
+    assert!(is_damaged(&error), "{error}");
+    assert!(error.to_string().contains("damaged"), "{error}");
+
+    // What was in it is named if it cannot be put back. An empty copy is not.
+    let found = |old: &str| Found {
+        state: State::File { mode: 0o644 },
+        bytes: Some(old.len() as u64),
+        content: Ok(old.into()),
+        not_kept: None,
+    };
+    for (old, is_named) in [("y".repeat(5000), true), (String::new(), false)] {
+        std::fs::write(&file, "").unwrap();
+        let folder = Some(Path::new("/kept"));
+        let error = put(&file, &found(&old), large.as_bytes(), None, folder).unwrap_err();
+        assert_eq!(is_damaged(&error), is_named, "{error}");
+        assert_eq!(
+            error.to_string().contains("is in /kept/"),
+            is_named,
+            "{error}"
+        );
+    }
+}
+
+/// While it fails, somebody else saves the file: as another one of that name,
+/// as editors do, or into the same.
+#[test]
+fn a_save_during_a_failure_is_not_written_over() {
+    let base = tempfile::tempdir().unwrap();
+    let base = base.path().canonicalize().unwrap();
+    let file = base.join("file");
+    for old in [Some("old"), None] {
+        for (is_replaced, now, expected) in [
+            // Even if there is nothing in it, or what we would have written
+            (true, "theirs", Some("theirs")),
+            (true, "", Some("")),
+            (true, "ours", Some("ours")),
+            (false, "theirs", Some("theirs")),
+            (false, "our", old),
+        ] {
+            let _ = std::fs::remove_file(&file);
+            if let Some(old) = old {
+                std::fs::write(&file, old).unwrap();
+            }
+            let found = look(&file, LARGEST, &|| false);
+            let mut open = File::options();
+            open.write(true).create(true).truncate(true);
+            let handle = open.open(&file).unwrap();
+            if is_replaced {
+                std::fs::write(base.join("other"), now).unwrap();
+                std::fs::rename(base.join("other"), &file).unwrap();
+            } else {
+                std::fs::write(&file, now).unwrap();
+            }
+            let full = io::Error::from(io::ErrorKind::StorageFull);
+            let error = set_right(handle, &file, &found, b"ours!", full, None);
+            assert!(!is_damaged(&error));
+            let there = std::fs::read_to_string(&file).ok();
+            assert_eq!(there.as_deref(), expected, "{old:?} {is_replaced} {now:?}");
+        }
+    }
+}
+
+/// `Write` may be at it at the same time.
+#[test]
+fn a_file_goes_back_when_nobody_else_here_changes_it() {
+    let base = tempfile::tempdir().unwrap();
+    let base = base.path().canonicalize().unwrap();
+    let file = base.join("file");
+    std::fs::write(&file, "ours").unwrap();
+    let begun = Instant::now();
+    let stop = || begun.elapsed() > Duration::from_millis(200);
+    let mut told = Told::new(&base, |_| {});
+    told.cancelled = &stop;
+    let asked = back(&file, Some("ours"), Some("old"));
+    let held = alone(&file, &|| false);
+    assert_eq!(put_back(&asked, Some(b"old"), &told), Err(Why::Stopped));
+    assert_eq!(read(&file), "ours");
+    drop(held);
+    told.cancelled = &|| false;
+    assert_eq!(put_back(&asked, Some(b"old"), &told), Ok(()));
+}
+
+/// For a conversation that keeps nothing.
+struct Unread;
+
+impl Record for Unread {
+    fn originals(&self) -> Option<Result<PathBuf, String>> {
+        None
+    }
+
+    fn tell(&self, _: Value) -> bool {
+        true
+    }
+
+    fn cancelled(&self) -> bool {
+        false
+    }
 }

@@ -46,6 +46,7 @@ pub mod richtext;
 pub mod session;
 pub mod skills;
 pub mod subagent_host;
+pub mod undo;
 pub mod view;
 pub mod workshop;
 pub mod wrap;

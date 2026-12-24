@@ -120,7 +120,6 @@ impl Draft {
         images
     }
 
-    #[cfg(test)]
     pub fn references(&self) -> &[Value] {
         &self.images
     }

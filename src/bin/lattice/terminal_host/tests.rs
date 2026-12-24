@@ -698,6 +698,9 @@ pub(super) fn ui(entries: Vec<Entry>, busy: bool) -> Ui {
         controls: ModelControls::default(),
         experts: expert_controls::ExpertControls::default(),
         grants: grant_controls::GrantControls::default(),
+        undo: undo_controls::UndoControls::default(),
+        is_leaving: false,
+        given: None,
     }
 }
 
