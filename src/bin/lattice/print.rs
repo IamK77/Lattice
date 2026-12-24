@@ -341,8 +341,8 @@ impl Follow<'_> {
                 let problem = "nobody reads the output any more";
                 return (Outcome::Broken, None, Some(problem.into()));
             }
-            // The loop has stopped offering tools by now. A model can still
-            // call one, and would be answered.
+            // The loop has ruled out tools by now. A model can still call one,
+            // and would be answered.
             if self.rounds.is_some_and(|most| self.watch.rounds > most) {
                 let problem = "the model went on calling tools after the last round allowed";
                 return (Outcome::Incomplete, None, Some(problem.into()));

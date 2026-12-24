@@ -8,6 +8,8 @@
 
 #[path = "common/own_home.rs"]
 mod own_home;
+#[path = "openai_long_chat/round_limit.rs"]
+mod round_limit;
 #[path = "openai_long_chat/system_prompt.rs"]
 mod system_prompt;
 
@@ -19,7 +21,7 @@ use std::time::Duration;
 
 use lattice::components::context_gate;
 use lattice::core_events as ce;
-use lattice::preset::{standard, PresetConfig};
+use lattice::preset::{standard, PresetConfig, StandardAssembly};
 use lattice::{EventDraft, Kernel, KernelOptions};
 use serde_json::{json, Value};
 
@@ -143,10 +145,15 @@ impl Seen {
     }
 
     fn most(&self) -> u64 {
-        [&self.body["max_tokens"], &self.body["max_output_tokens"]]
-            .into_iter()
-            .find_map(Value::as_u64)
-            .unwrap()
+        let inner = &self.body["generation_config"];
+        [
+            &self.body["max_tokens"],
+            &self.body["max_output_tokens"],
+            &inner["max_output_tokens"],
+        ]
+        .into_iter()
+        .find_map(Value::as_u64)
+        .unwrap()
     }
 }
 
@@ -194,6 +201,7 @@ impl Service {
                     path if path.ends_with("/chat/completions") => chat_stream,
                     path if path.ends_with("/responses") => responses_stream,
                     path if path.ends_with("/v1/messages") => messages_stream,
+                    path if path.ends_with("/interactions") => interactions_stream,
                     path => panic!("unexpected address: {path}"),
                 };
                 let told = [&body["messages"][0], &body["instructions"], &body["system"]];
@@ -330,6 +338,30 @@ fn messages_stream(reply: &Reply, cut: bool) -> String {
     ])
 }
 
+fn interactions_stream(reply: &Reply, cut: bool) -> String {
+    let (step, delta, status) = match reply.reads {
+        _ if cut => (json!({"type": "model_output"}), None, "incomplete"),
+        Some((id, file)) => (
+            json!({"type": "function_call", "id": id, "name": "Read", "arguments": {}}),
+            Some(json!({"type": "arguments_delta", "arguments": arguments(file)})),
+            "requires_action",
+        ),
+        None => (
+            json!({"type": "model_output"}),
+            Some(json!({"type": "text", "text": reply.text})),
+            "completed",
+        ),
+    };
+    let usage = json!({"total_input_tokens": reply.input, "total_output_tokens": 1});
+    let mut events = vec![json!({"event_type": "step.start", "index": 0, "step": step})];
+    events.extend(delta.map(|d| json!({"event_type": "step.delta", "index": 0, "delta": d})));
+    events.extend([
+        json!({"event_type": "step.stop", "index": 0}),
+        json!({"event_type": "interaction.completed", "interaction": {"status": status, "usage": usage}}),
+    ]);
+    sse(&events)
+}
+
 /// Send every request of this process to the service, whatever the environment
 /// says about proxies. Any of these would win over the one set here, and lead to
 /// the real address.
@@ -357,6 +389,20 @@ impl Chat {
     /// Once in a process: it goes by the environment. Without a profile, the
     /// one that ships for the model counts.
     fn start(service: Played, format: &str, base: &str, model: &str, profile: Value) -> Self {
+        Self::start_in(service, format, base, model, profile, |cfg, _| {
+            standard(cfg).unwrap()
+        })
+    }
+
+    /// `assembly` also gets the working directory.
+    fn start_in(
+        service: Played,
+        format: &str,
+        base: &str,
+        model: &str,
+        profile: Value,
+        assembly: fn(&PresetConfig, &str) -> StandardAssembly,
+    ) -> Self {
         let dir = tempfile::tempdir().unwrap();
         for (file, lines) in [("notes.txt", 1), ("book.txt", 300), ("page.txt", 17)] {
             let text = format!("{}\n", "words ".repeat(16)).repeat(lines);
@@ -379,7 +425,8 @@ impl Chat {
         if !profile.is_null() {
             cfg.profile = Some(profile);
         }
-        let (registry, mut factories, assembly) = standard(&cfg).unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let (registry, mut factories, assembly) = assembly(&cfg, root.to_str().unwrap());
         let options = KernelOptions::default();
         let mut kernel = Kernel::start(&assembly, &registry, &mut factories, options).unwrap();
         let notes: Arc<Mutex<Vec<String>>> = Arc::default();

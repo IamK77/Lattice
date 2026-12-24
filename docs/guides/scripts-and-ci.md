@@ -80,7 +80,7 @@ jq -e '.denied == []' result.json && cargo clippy -- -D warnings
 
 The run has no time limit. A single call to the model has one, usually 10 minutes; after that the run ends with exit code 1. For a limit of your own, use `timeout 20m lattice -p …` or the limit of your CI. Lattice then stops its commands and exits, which normally takes less than a second and at most about 15. Another signal more than a second later ends it at once and may leave commands running.
 
-`--max-tool-rounds N` limits the work. After N rounds of tool calls the model is offered no more tools and has to answer. If it goes on calling them, the run ends with exit code 1.
+`--max-tool-rounds N` limits the work. After N rounds of tool calls the model may not call another one and has to answer. If it goes on calling them, the run ends with exit code 1.
 
 ## Go on with a conversation
 

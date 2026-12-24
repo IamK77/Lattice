@@ -7,16 +7,26 @@ use lattice::{
     view::{AuthorizationChoice as Choice, AuthorizationPrompt, AuthorizationRequest},
     EventEnvelope,
 };
+use std::time::{Duration, Instant};
 
 #[cfg(test)]
 #[path = "authorizations/tests.rs"]
 mod tests;
+
+/// How long the keys must have rested before they are for the card that opened,
+/// or for what is there again after it. One pressed sooner was on its way to
+/// something else.
+const SETTLED: Duration = Duration::from_secs(1);
 
 #[derive(Default)]
 pub(super) struct Authorizations {
     questions: Vec<Question>,
     reader: Option<lattice::LogReader>,
     scoped: bool,
+    /// When a card last appeared or went, or a key was pressed that is not for it
+    disturbed: Option<Instant>,
+    /// When no key was waiting to be read. The next one was pressed after that.
+    quiet: Option<Instant>,
 }
 
 struct Details {
@@ -166,7 +176,52 @@ impl Authorizations {
     pub fn answer_oldest(&mut self) -> Option<String> {
         let question = self.questions.iter_mut().find(|q| !q.answered_locally)?;
         question.answered_locally = true;
-        Some(question.request.clone())
+        let request = question.request.clone();
+        self.disturb();
+        Some(request)
+    }
+
+    /// A card has just appeared or gone, or a key was pressed that is not for
+    /// it. Nor were the arrows before that key.
+    pub fn disturb(&mut self) {
+        self.select_refuse();
+        self.disturbed = Some(Instant::now());
+    }
+
+    /// No key was waiting to be read then. While the program is busy or hangs,
+    /// some may be: when they are read says little about when they were pressed.
+    pub fn quiet(&mut self, then: Instant) {
+        self.quiet = Some(then);
+    }
+
+    /// Whether the key just read can be meant for what is on the screen.
+    pub fn is_settled(&self) -> bool {
+        self.disturbed.is_none_or(|at| {
+            self.quiet
+                .is_some_and(|quiet| quiet.duration_since(at) >= SETTLED)
+        })
+    }
+
+    /// Time counts from when a card can be seen, which is later than its
+    /// question when that waited in another tab or was there at the start.
+    /// `shown` is the card drawn before.
+    pub fn drawn(&mut self, shown: &mut Option<String>) {
+        if self.next() != shown.as_deref() {
+            *shown = self.next().map(str::to_owned);
+            self.disturb();
+        }
+    }
+
+    #[cfg(test)]
+    /// This much time passes, and then nothing waits to be read.
+    pub fn pass(&mut self, time: Duration) {
+        self.disturbed = self.disturbed.map(|at| at.checked_sub(time).unwrap());
+        self.quiet(Instant::now());
+    }
+
+    /// The person has looked at the card for a while.
+    pub fn settle(&mut self) {
+        self.disturbed = None;
     }
     pub fn history(&self) -> Vec<(String, String)> {
         self.questions
@@ -177,19 +232,32 @@ impl Authorizations {
     /// Installing historical state resets the local answers, as replacing the
     /// old live queue did. Reopening an unresolved question is not a resend.
     pub fn restore(&mut self, questions: Vec<(String, String)>) {
-        self.questions = questions
-            .into_iter()
-            .map(|(request, held)| Question {
-                request,
-                held,
-                answered_locally: false,
-                selected: Choice::Refuse,
-                detail_line: 0,
-                details: std::cell::OnceCell::new(),
-            })
-            .collect();
+        self.change(|state| {
+            state.questions = questions
+                .into_iter()
+                .map(|(request, held)| Question {
+                    request,
+                    held,
+                    answered_locally: false,
+                    selected: Choice::Refuse,
+                    detail_line: 0,
+                    details: std::cell::OnceCell::new(),
+                })
+                .collect();
+        });
     }
     pub fn observe(&mut self, event: &EventEnvelope) {
+        self.change(|state| state.fold(event));
+    }
+    /// Another card may be the open one afterwards, or none.
+    fn change(&mut self, act: impl FnOnce(&mut Self)) {
+        let open = self.next().map(str::to_owned);
+        act(self);
+        if self.next() != open.as_deref() {
+            self.disturb();
+        }
+    }
+    fn fold(&mut self, event: &EventEnvelope) {
         if event.event_type == operation_policy::AUTH_REQUESTED
             || event.event_type == trust_policy::AUTH_REQUESTED
             || event.event_type == browser_tools::AUTH_REQUESTED

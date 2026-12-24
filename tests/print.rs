@@ -1086,13 +1086,13 @@ fn a_limit_on_rounds_leaves_only_the_answer() {
     let args = ["-p", "x", "--max-tool-rounds", "2", "--output", "json"];
     let ran = place.run(json!([read(), read(), says("done")]), &args);
     assert_eq!(ran.result()["text"], "done");
-    let offered: Vec<bool> = ran
+    let allowed: Vec<bool> = ran
         .events()
         .iter()
         .filter(|e| e.event_type == ce::MODEL_CALL_STARTED && e.source == "loop")
-        .map(|e| e.payload["tools"] != json!([]) && !e.payload["tools"].is_null())
+        .map(|e| e.payload["toolChoice"] != "none")
         .collect();
-    assert_eq!(offered, [true, true, false]);
+    assert_eq!(allowed, [true, true, false]);
 }
 
 #[test]
@@ -1130,13 +1130,13 @@ fn the_limit_counts_from_the_task_after_a_run_that_was_stopped() {
         .iter()
         .rfind(|e| e.event_type == ce::USER_MESSAGE)
         .unwrap();
-    let offered: Vec<bool> = events
+    let allowed: Vec<bool> = events
         .iter()
         .filter(|e| e.seq > task.seq)
         .filter(|e| e.event_type == ce::MODEL_CALL_STARTED && e.source == "loop")
-        .map(|e| e.payload["tools"] != json!([]) && !e.payload["tools"].is_null())
+        .map(|e| e.payload["toolChoice"] != "none")
         .collect();
-    assert_eq!(offered, [true, true, false]);
+    assert_eq!(allowed, [true, true, false]);
 }
 
 // ── What it leaves behind ───────────────────────────────
