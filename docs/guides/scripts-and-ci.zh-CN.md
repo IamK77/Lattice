@@ -2,7 +2,7 @@
 
 [文档导航](../README.zh-CN.md) · [English](scripts-and-ci.md) · [开始使用](getting-started.zh-CN.md) · [故障排查](troubleshooting.zh-CN.md)
 
-`lattice -p` 不开终端界面，做一件事，打印回答，然后退出。v0.3.0 没有这个功能：请用更新的版本；如果还没有发布，就[从源码构建](installation.zh-CN.md#从源码构建)。
+`lattice -p` 不开终端界面，做一件事，打印回答，然后退出。需要 v0.4.0 或更新的版本，见[安装](installation.zh-CN.md)。
 
 ```sh
 lattice -p "这个项目的测试怎么跑？"

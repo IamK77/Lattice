@@ -39,7 +39,7 @@
 ```bash
 set -euo pipefail
 export GH_HOST=github.com
-version='0.3.0'  # 有没有更新的版本，看 Releases 页面。
+version='0.4.0'  # 有没有更新的版本，看 Releases 页面。
 work="$(mktemp -d)"
 cd "$work"
 repo=IamK77/Lattice
