@@ -24,6 +24,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::components::subagent::{is_receipt, sends_an_expert};
 use crate::components::trust_policy;
 use crate::contracts::core_events as ce;
 use crate::contracts::event::EventEnvelope;
@@ -101,6 +102,25 @@ pub struct ToolCard {
     /// File context captured when an edit succeeded; absent on older ledgers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub edit_diff: Option<crate::edit_diff::EditDiff>,
+}
+
+/// On the card of an expert that nobody waits for. The call is over, and the
+/// answer will be news of its own.
+const SENT_OFF: [&str; 2] = ["Sent to the background", "Moved to the background"];
+
+fn sent_off(tool: &str, outcome: &Value) -> Option<&'static str> {
+    let result = &outcome["result"];
+    let gone = sends_an_expert(tool) && is_receipt(result);
+    gone.then(|| SENT_OFF[usize::from(!result["movedBy"].is_null())])
+}
+
+impl ToolCard {
+    /// Whether this is an expert that went on in the background, so that what
+    /// is on the card is no answer.
+    pub fn is_sent_off(&self) -> bool {
+        let first = self.output.first().map(String::as_str);
+        sends_an_expert(&self.name) && first.is_some_and(|line| SENT_OFF.contains(&line))
+    }
 }
 
 /// Material of one kind, and how much of it there is — bytes at the point of
@@ -532,16 +552,17 @@ pub trait View {
     fn transcript_position(&self) -> Option<(TranscriptPosition, isize)> {
         None
     }
-    /// The commands this turn is waiting for, in the order they started.
+    /// The commands and experts this turn is waiting for, in the order the
+    /// model asked for them.
     fn commands(&self) -> &[commands::Command] {
         &[]
     }
-    /// The command selected in the list for moving one to the background, by
-    /// its request, while that list is open. It may have ended meanwhile.
+    /// What is selected in the list for moving one to the background, by its
+    /// request, while that list is open. It may have ended meanwhile.
     fn command_choice(&self) -> Option<&str> {
         None
     }
-    /// Epoch milliseconds, to tell how long a command has been running.
+    /// Epoch milliseconds, to tell how long something has been waited for.
     fn now(&self) -> i64 {
         jiff::Timestamp::now().as_millisecond()
     }
@@ -931,7 +952,10 @@ pub fn ingest(entries: &mut Vec<Entry>, event: &EventEnvelope) -> bool {
                             }];
                         } else {
                             card.status = status;
-                            card.output = output;
+                            card.output = match sent_off(&card.name, &event.payload) {
+                                Some(how) => vec![how.to_string()],
+                                None => output,
+                            };
                         }
                         card.changed = event.payload["result"]["changed"]
                             .as_str()
@@ -1514,6 +1538,33 @@ mod tests {
         let changed = ingest(&mut entries, &forwarded);
         assert!(!changed);
         assert!(entries.is_empty(), "{entries:?}");
+    }
+
+    #[test]
+    fn the_card_of_an_expert_says_where_it_went() {
+        let ended = |tool: &str, result: Value| {
+            let request = json!({"call":"one", "tool":tool, "arguments":{"expert":"explorer"}});
+            let receipt = json!({"call":"one", "status":"ok", "result":result});
+            let mut entries = Vec::new();
+            ingest(&mut entries, &ev(ce::TOOL_EXEC_STARTED, request));
+            ingest(&mut entries, &ev(ce::TOOL_EXEC_COMPLETED, receipt));
+            let Some(Entry::Tool(card)) = entries.pop() else {
+                panic!("missing card")
+            };
+            // Nothing will tell this card that the expert is done.
+            assert_eq!(card.status, ToolStatus::Ok);
+            card.output.join("\n")
+        };
+        let sent = json!({"job":3, "background":true});
+        assert_eq!(ended("AskExpert", sent), "Sent to the background");
+        let moved = json!({"job":3, "background":true, "movedBy":"ev_1_x"});
+        assert_eq!(ended("AskExpert", moved.clone()), "Moved to the background");
+        // In a ledger from before
+        assert_eq!(ended("ask", json!({"job":3})), "Sent to the background");
+        // An answer, and the result of another tool
+        let answer = json!({"job":3, "text":"found it", "stream":"st_1"});
+        assert!(ended("AskExpert", answer).contains("found it"));
+        assert!(ended("Other", moved).contains("movedBy"));
     }
 
     #[test]

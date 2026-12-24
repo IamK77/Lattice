@@ -19,6 +19,7 @@ release. Published artifacts and their publication dates are recorded in
 
 - An expert starts when it is sent. Before, it waited until the conversation had nothing to do, and so for any command that ran.
 - `AskExpert` waits for the answer unless the model asks for the background. Experts that are sent in one go still work at the same time.
+- Ctrl+B also moves an expert that the conversation waits for to the background. Above the input line you see who works on what and for how long, together with the commands, and which experts still wait for others to be done.
 - Answers of experts in the background that come within five seconds of each other are read in one turn. Before, each cost a turn of its own.
 - When a conversation is opened again, the model is told where the record of an expert is that was cut off, and that it may have done its work.
 - A built-in expert has the model and the effort that the conversation has when it is sent. Before, it kept those from when the conversation was opened, whatever you chose with `/model`. The model can also send one with another model from your catalog, if you ask for it.
@@ -36,6 +37,7 @@ release. Published artifacts and their publication dates are recorded in
 ### Changed in the Rust API
 
 - `Session::move_to_background` also takes the call that waits for an expert. The receipt has `result.background: true`, like that of a command, and so has the one of an expert that is sent to the background. A session that runs experts does so on a thread of its own (`subagent_host::Service`); `SubagentHost::poll` is still there for other hosts.
+- `view::commands` lists the experts that a conversation waits for, next to its commands. `Command` has a new field, `kind`, that tells them apart. The card of an expert that went on in the background says so in words instead of JSON, and `ToolCard::is_sent_off` tells such a card from one with an answer.
 - The component `subagent` has two new events on a new output port, `state`: `subagent.stream.began`, with the stream and the ledger of the expert, and `subagent.stream.moved`.
 - `Session::spawn_with_experts` takes the host that runs experts, too, for its limits (`SubagentHost::with_limits`) and for a recipe that makes an expert for a model (`with_recipe`, `preset::expert_recipe`). `spawn_with_subagents` has the default limits and no recipe: its experts keep the model of their templates. `Streams` has two more methods with a default, `running_model` and `open_made`.
 - `components::subagent::tool_decls` takes the experts and the models to list, and `experts::catalog::Catalog::qualify` returns `None` for a name that nobody has. `preset::without_experts` takes the tools for sending and cancelling experts out of the parts of an assembly, for a host that does not run any.

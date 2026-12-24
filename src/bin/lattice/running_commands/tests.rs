@@ -8,7 +8,7 @@ use crate::terminal_host::{
     snapshot, FrameSnapshot, Hit, PANELS,
 };
 use lattice::components::shell_tools::{self, COMMAND_STARTED, MOVE_CHANNEL};
-use lattice::components::{context_gate, operation_policy, silent_ui};
+use lattice::components::{context_gate, operation_policy, silent_ui, subagent};
 use lattice::core_events as ce;
 use lattice::preset::PresetConfig;
 use lattice::view::EffortView;
@@ -40,6 +40,7 @@ impl Screen {
         types.extend(shell_tools::manifest().events);
         types.extend(operation_policy::manifest().events);
         types.extend(context_gate::manifest().events);
+        types.extend(subagent::manifest().events);
         let mut log = EventLog::in_memory(types, "screen");
         let opened = json!({"lattice": "0", "started": "now", "instances": {}});
         let opened = EventDraft::new(ce::STREAM_OPENED, &[], opened);
@@ -77,6 +78,26 @@ impl Screen {
         });
         self.add(COMMAND_STARTED, &[&started], payload);
         started
+    }
+
+    /// A call that waits for an expert, which may have to wait for others first.
+    fn send(&mut self, job: u64, expert: &str, task: &str, began: bool) -> String {
+        let arguments = json!({"expert": expert, "prompt": task});
+        let request = json!({"call": task, "tool": subagent::ASK, "arguments": arguments});
+        let started = self.add(ce::TOOL_EXEC_STARTED, &[], request);
+        let request = json!({
+            "job": job, "expert": expert, "prompt": task, "background": false, "call": task,
+        });
+        self.add(subagent::STREAM_REQUESTED, &[&started], request);
+        if began {
+            self.begin(job, &started);
+        }
+        started
+    }
+
+    fn begin(&mut self, job: u64, started: &str) {
+        let payload = json!({"job": job, "stream": "st_1", "ledger": null});
+        self.add(subagent::STREAM_BEGAN, &[started], payload);
     }
 
     fn complete(&mut self, command: &str, started: &str, status: &str, result: Value) {
@@ -207,6 +228,113 @@ fn one_command_is_shown_with_its_time_and_moved_at_once() {
     screen.ctrl_b();
     screen.assert_draft_kept();
     assert_eq!(screen.asked(), [started]);
+}
+
+/// No command runs, so the expert is all that the key can mean.
+#[test]
+fn one_expert_is_shown_with_its_task_and_moved_at_once() {
+    let mut screen = Screen::new();
+    let task = "Find where the lexer\n handles escapes, and say which are missing";
+    let started = screen.send(7, "explorer", task, false);
+    let status = screen.status(60);
+    assert!(status[0].ends_with("Queued · 8s"), "{status:?}");
+    assert!(
+        status[1].starts_with("   explorer · Find where the lexer handles"),
+        "{status:?}"
+    );
+    assert_eq!(status[2], "   Ctrl+B Move to background");
+    screen.begin(7, &started);
+    assert!(screen.status(60)[0].ends_with("Running · 8s"));
+    screen.ctrl_b();
+    assert_eq!(screen.status(60)[2], "   Moving to background…");
+    let moved = screen.add(subagent::STREAM_MOVED, &[&started], json!({"job": 7}));
+    let receipt = json!({"job": 7, "background": true, "movedBy": moved});
+    screen.complete(task, &started, "ok", receipt);
+    assert!(screen.ui.commands().is_empty());
+    let background = screen.ui.domain.background.rows();
+    assert_eq!(background.len(), 1);
+    let job = &background[0].reference.as_ref().unwrap().alias;
+    let told = format!("Moved to background · job {job}\nexplorer · Find where the lexer");
+    let flash = screen.ui.flash.clone().unwrap();
+    assert!(flash.starts_with(&told), "{flash}");
+    screen.assert_draft_kept();
+    assert_eq!(screen.asked(), [started]);
+}
+
+#[test]
+fn an_expert_that_is_done_first_says_so_and_leaves_nothing_behind() {
+    let mut screen = Screen::new();
+    let started = screen.send(1, "explorer", "look", true);
+    screen.ctrl_b();
+    let answer = json!({"job": 1, "text": "found it", "stream": "st_1", "ledger": null});
+    screen.complete("look", &started, "ok", answer);
+    let told = "Already finished\nexplorer · look";
+    assert_eq!(screen.ui.flash.as_deref(), Some(told));
+    assert!(screen.ui.domain.background.rows().is_empty());
+}
+
+#[test]
+fn an_expert_stopped_after_the_key_says_so() {
+    let mut screen = Screen::new();
+    let started = screen.send(1, "explorer", "look", true);
+    screen.ctrl_b();
+    screen.complete(
+        "look",
+        &started,
+        "cancelled",
+        json!({"job": 1, "text": null}),
+    );
+    let told = "Already stopped\nexplorer · look";
+    assert_eq!(screen.ui.flash.as_deref(), Some(told));
+    assert!(screen.ui.commands().is_empty());
+    assert!(screen.ui.domain.background.rows().is_empty());
+}
+
+#[test]
+fn commands_and_experts_are_chosen_from_one_list() {
+    let mut screen = Screen::new();
+    screen.run("make");
+    screen.send(1, "explorer", "look", true);
+    let head = |screen: &Screen| screen.status(60)[0].clone();
+    assert!(head(&screen).ends_with("Running 1 command and 1 expert"));
+    let second = screen.send(2, "project:reviewer", "judge", false);
+    assert!(head(&screen).ends_with("Running 1 command and 1 expert, 1 queued"));
+    let rows = [
+        "   make · 8s",
+        "   explorer · look · 8s",
+        "   project:reviewer · judge · queued 8s",
+        "   Ctrl+B Move to background",
+    ];
+    assert_eq!(screen.status(60)[1..], rows);
+    screen.ctrl_b();
+    screen.press(KeyCode::Down, KeyModifiers::NONE);
+    screen.press(KeyCode::Down, KeyModifiers::NONE);
+    let selected = " ▸ project:reviewer · judge · queued 8s";
+    assert_eq!(screen.status(60)[3], selected);
+    screen.press(KeyCode::Enter, KeyModifiers::NONE);
+    let rows = screen.status(60);
+    assert_eq!(
+        rows[3],
+        "   project:reviewer · judge · Moving to background…"
+    );
+    assert_eq!(screen.asked(), [second]);
+
+    // A command is never what is queued.
+    let mut screen = Screen::new();
+    screen.run("make");
+    screen.send(1, "explorer", "look", false);
+    assert!(head(&screen).ends_with("Running 1 command, 1 expert queued"));
+
+    // Several experts and no command, with all of them waiting at first.
+    let mut screen = Screen::new();
+    let tasks = ["a", "b", "c"].map(|task| screen.send(1, "explorer", task, false));
+    assert!(head(&screen).ends_with(" 3 experts queued"));
+    screen.begin(1, &tasks[0]);
+    assert!(head(&screen).ends_with("Running 1 expert, 2 queued"));
+    for task in &tasks[1..] {
+        screen.begin(1, task);
+    }
+    assert!(head(&screen).ends_with("Running 3 experts"));
 }
 
 #[test]
@@ -346,7 +474,7 @@ fn leaving_the_list_and_choosing_what_has_ended_move_nothing() {
     screen.press(KeyCode::Down, KeyModifiers::NONE);
     screen.complete("two", &second, "ok", json!({"exit_code": 0}));
     screen.press(KeyCode::Enter, KeyModifiers::NONE);
-    let told = "That command has already ended";
+    let told = "That has already ended";
     assert_eq!(screen.ui.flash.as_deref(), Some(told));
     assert!(screen.ui.command_choice().is_none());
     // Up from a command that ended starts at the last one.
@@ -362,7 +490,7 @@ fn leaving_the_list_and_choosing_what_has_ended_move_nothing() {
 /// ends and closes it. That key must not reach the draft or the turn.
 #[test]
 fn a_key_meant_for_a_list_that_just_closed_goes_nowhere() {
-    let told = "Those commands have already ended";
+    let told = "Those have already ended";
     for key in [KeyCode::Enter, KeyCode::Esc] {
         let mut screen = Screen::new();
         let commands = ["one", "two"].map(|name| (name, screen.run(name)));

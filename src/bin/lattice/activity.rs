@@ -76,8 +76,8 @@ pub(super) fn line(view: &dyn View, width: usize) -> Line<'static> {
     Line::from(spans)
 }
 
-/// The same line while the turn waits for commands: what it waits for and how
-/// long, in place of the phrase and the turn's own totals.
+/// The same line while the turn waits for commands or experts: what it waits for
+/// and how long, in place of the phrase and the turn's own totals.
 pub(super) fn running(view: &dyn View, words: &str, elapsed: &str) -> Line<'static> {
     let glyph = format!(" {} ", pulse(view.tick()));
     let mut spans = vec![Span::styled(glyph, Style::default().fg(ACCENT))];

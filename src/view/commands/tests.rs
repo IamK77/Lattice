@@ -1,5 +1,5 @@
 use super::*;
-use crate::components::shell_tools;
+use crate::components::{shell_tools, subagent};
 use crate::{EventDraft, EventLog};
 use serde_json::{json, Value};
 
@@ -13,6 +13,7 @@ impl Ledger {
     fn new() -> Self {
         let mut types = ce::core_event_decls();
         types.extend(shell_tools::manifest().events);
+        types.extend(subagent::manifest().events);
         Self {
             log: EventLog::in_memory(types, "commands"),
             commands: Commands::default(),
@@ -38,6 +39,23 @@ impl Ledger {
         });
         self.add(COMMAND_STARTED, &[&started], payload);
         started
+    }
+
+    /// A call that sends an expert, and what the component makes of it.
+    fn send(&mut self, expert: &str, prompt: &str, background: bool) -> String {
+        let request = json!({"call": prompt, "tool": subagent::ASK, "arguments": {}});
+        let started = self.add(ce::TOOL_EXEC_STARTED, &[], request);
+        let payload = json!({
+            "job": 1, "expert": expert, "prompt": prompt, "background": background,
+            "call": prompt,
+        });
+        self.add(STREAM_REQUESTED, &[&started], payload);
+        started
+    }
+
+    fn begin(&mut self, started: &str) {
+        let payload = json!({"job": 1, "stream": "st_1", "ledger": null});
+        self.add(STREAM_BEGAN, &[started], payload);
     }
 
     fn complete(&mut self, started: &str, payload: Value) {
@@ -166,4 +184,79 @@ fn a_shell_that_dies_leaves_an_unknown_ending() {
     assert_eq!(settled.len(), 1);
     assert_eq!(settled[0].1, Ending::Unknown);
     assert!(ledger.waiting().is_empty());
+}
+
+#[test]
+fn an_expert_is_listed_from_the_moment_it_is_sent_until_its_call_ends() {
+    let mut ledger = Ledger::new();
+    ledger.send("explorer", "for later", true);
+    assert!(ledger.waiting().is_empty(), "nobody waits for it");
+    let one = ledger.send("project:reviewer", "Check the\n  parser", false);
+    ledger.run("cargo test", false);
+    let two = ledger.send("explorer", "Find the lexer", false);
+    let listed = [
+        "project:reviewer · Check the parser",
+        "cargo test",
+        "explorer · Find the lexer",
+    ];
+    assert_eq!(ledger.waiting(), listed);
+    let kinds = |ledger: &Ledger| -> Vec<Kind> {
+        let end = ledger.log.len() as u64;
+        let recovered = Commands::recover(&ledger.log.reader(), end).unwrap();
+        assert_eq!(recovered.waiting(), ledger.commands.waiting());
+        recovered.waiting().iter().map(|it| it.kind).collect()
+    };
+    let (queued, began) = (Kind::Expert { began: false }, Kind::Expert { began: true });
+    assert_eq!(kinds(&ledger), [queued, Kind::Command, queued]);
+    // The numbers of jobs are the host's own; the call says which one began.
+    ledger.begin(&two);
+    assert_eq!(kinds(&ledger), [queued, Kind::Command, began]);
+    // The answer of an expert has its number as well, and is no receipt.
+    let answer = json!({"job": 1, "text": "background: true", "stream": "st_1"});
+    ledger.complete(&two, json!({"status": "ok", "result": answer}));
+    assert_eq!(ledger.waiting(), listed[..2]);
+    let error = json!({
+        "code": "expert.host_failed", "message": "no", "blame": "environment",
+        "retryable": false, "transient": false,
+    });
+    ledger.complete(&one, json!({"status": "error", "error": error}));
+    assert_eq!(ledger.waiting(), listed[1..2]);
+    let settled = [listed[2], listed[0]].map(|it| (it.to_string(), Ending::Finished));
+    assert_eq!(ledger.settled, settled);
+}
+
+#[test]
+fn an_expert_moves_like_a_command() {
+    let mut ledger = Ledger::new();
+    let started = ledger.send("explorer", "Find the lexer", false);
+    let request = json!({"channel": MOVE_CHANNEL, "started": started});
+    let asked = ledger.add(ce::EXTERNAL_INPUT, &[], request);
+    assert!(ledger.commands.waiting()[0].moving);
+    let receipt = json!({"job": 1, "background": true, "movedBy": asked});
+    ledger.complete(&started, json!({"status": "ok", "result": receipt}));
+    let summary = "explorer · Find the lexer".to_string();
+    assert_eq!(ledger.settled, [(summary, Ending::Background)]);
+    // It may have been waiting for others until now.
+    ledger.begin(&started);
+    assert!(ledger.waiting().is_empty());
+}
+
+#[test]
+fn a_long_task_is_not_kept_whole() {
+    let mut ledger = Ledger::new();
+    ledger.send("explorer", &"很长的任务 ".repeat(10_000), false);
+    let summary = ledger.waiting().remove(0);
+    assert!(summary.starts_with("explorer · 很长的任务 很长的任务"));
+    assert!(summary.chars().count() < 500, "{}", summary.len());
+}
+
+#[test]
+fn a_task_shows_as_words_only() {
+    let mut ledger = Ledger::new();
+    ledger.send("explorer", "look\u{1b}[2J\rat\u{7}this", false);
+    ledger.send("explorer", " \n\t", false);
+    assert_eq!(
+        ledger.waiting(),
+        ["explorer · look [2J at this", "explorer"]
+    );
 }
