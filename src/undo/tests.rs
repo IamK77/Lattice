@@ -97,6 +97,11 @@ impl Here {
         plan(&self.log.reader(), since).unwrap()
     }
 
+    fn commands(&self, since: u64) -> Vec<String> {
+        let commands = self.plan(since).commands;
+        commands.into_iter().map(|ran| ran.command).collect()
+    }
+
     /// Which files go back to what, and which stay for which reason.
     fn told_of(&self, since: u64) -> (Vec<Went>, Vec<(String, Why)>) {
         let plan = self.plan(since);
@@ -349,7 +354,7 @@ fn what_else_happened_is_named() {
     here.runs("ask", json!({"expert": "worker"}), STREAM_REQUESTED);
     here.call("ask", json!({"expert": "refused"}));
     let plan = here.plan(since);
-    assert_eq!(plan.commands, ["cargo fmt", "git commit"]);
+    assert_eq!(here.commands(since), ["cargo fmt", "git commit"]);
     assert_eq!(plan.experts, 1);
 }
 
@@ -420,4 +425,173 @@ fn a_file_that_an_undo_damaged_is_known_for_ours() {
         here.now("file", "");
         assert_eq!(here.plan(1).back.len(), expected);
     }
+}
+
+/// A message can be sent while something runs. It has a receipt, if it goes to
+/// the background, and an end.
+#[test]
+fn what_ran_already_counts_once_if_it_ended_later() {
+    let mut here = Here::new();
+    let mut began = Vec::new();
+    for (tool, kind) in [
+        ("Run", COMMAND_STARTED),
+        ("ask", STREAM_REQUESTED),
+        ("Run", COMMAND_STARTED),
+    ] {
+        let command = format!("{tool} {}", began.len());
+        let call = here.call(tool, json!({ "command": command }));
+        here.event(kind, &[&call], json!({}));
+        began.push(call);
+    }
+    // One went to the background before, and only its end comes later
+    let behind = here.call("Run", json!({"command": "Run 4"}));
+    here.event(COMMAND_STARTED, &[&behind], json!({}));
+    here.ends(&behind, "ok");
+    // This one was refused, and is only answered later
+    let refused = here.call("Run", json!({"command": "refused"}));
+    here.ends(&began[2], "ok");
+    let since = here.log.reader().snapshot_end() + 1;
+    here.ends(&refused, "error");
+    let wake = json!({"source": "s", "summary": "done"});
+    here.event(ce::WAKE, &[&behind], wake.clone());
+    for call in &began[..2] {
+        here.ends(call, "ok");
+        here.event(ce::WAKE, &[call], wake.clone());
+        here.event(ce::WAKE, &[call], wake.clone());
+    }
+    here.runs("Run", json!({"command": "later"}), COMMAND_STARTED);
+    let plan = here.plan(since);
+    assert_eq!(here.commands(since), ["Run 0", "Run 4", "later"]);
+    assert_eq!(plan.experts, 1);
+}
+
+fn arrival(from: &Path, is_new: bool, file: &str) -> Value {
+    let done_since = DoneSince {
+        files: vec![file.into()],
+        commands: vec![Ran {
+            call: file.into(),
+            command: format!("for {file}"),
+        }],
+        experts: 0,
+    };
+    let from = from.to_path_buf();
+    let arrival = Arrival {
+        from,
+        is_new,
+        done_since,
+    };
+    json!({"channel": CHANNEL, "arrival": arrival})
+}
+
+/// It is no point to go back to, and each conversation knows its own.
+#[test]
+fn what_was_told_of_other_conversations_is_kept_apart() {
+    let mut here = Here::new();
+    here.event(ce::USER_MESSAGE, &[], json!({"text": "one"}));
+    for (name, file) in [("first", "a"), ("second", "b")] {
+        let told = arrival(&here.at(name), true, file);
+        here.event(ce::EXTERNAL_INPUT, &[], told);
+    }
+    here.change("changed", kept("a"), "b");
+    here.now("changed", "b");
+    let points = points(&here.log.reader()).unwrap();
+    assert_eq!(points.len(), 1, "{points:?}");
+    assert_eq!(points[0].files, 1);
+    let plan = here.plan(1);
+    let files = |done: DoneSince| done.files;
+    let changed = here.at("changed");
+    let all = [PathBuf::from("a"), "b".into(), changed.clone()];
+    assert_eq!(files(plan.done_since(false, None)), all);
+    assert_eq!(files(plan.done_since(true, None)), all[..2]);
+    let first = here.at("first");
+    let but_first = plan.done_since(false, Some(&first));
+    assert_eq!(but_first.files, all[1..]);
+    assert_eq!(but_first.commands.len(), 1);
+    assert_eq!(but_first.commands[0].command, "for b");
+    // By another way it is the same ledger
+    std::fs::write(&first, "").unwrap();
+    std::os::unix::fs::symlink(&first, here.at("link")).unwrap();
+    let link = here.at("link");
+    assert_eq!(plan.done_since(false, Some(&link)), but_first);
+    // One that goes back is as the model knows it, whoever told of it
+    let told = arrival(&here.at("third"), true, changed.to_str().unwrap());
+    here.event(ce::EXTERNAL_INPUT, &[], told);
+    let plan = here.plan(1);
+    assert!(files(plan.done_since(false, None)).contains(&changed));
+    assert!(!files(plan.done_since(true, None)).contains(&changed));
+}
+
+/// The last one that it was made from, if that is still to be found.
+#[test]
+fn a_conversation_knows_where_it_came_from() {
+    let base = tempfile::tempdir().unwrap();
+    let base = base.path().canonicalize().unwrap();
+    let at = |name: &str| base.join(name);
+    let open = |name: &str| {
+        let stream = name.strip_suffix(".ledger").unwrap();
+        EventLog::open(ce::core_event_decls(), stream, Some(at(name))).unwrap()
+    };
+    let say = |log: &mut EventLog, payload: Value| {
+        log.append(EventDraft::new(ce::EXTERNAL_INPUT, &[], payload), "ui")
+            .unwrap();
+    };
+    let mut first = open("first.ledger");
+    assert_eq!(came_from(&first.reader()).unwrap(), None);
+    say(&mut first, arrival(&at("elsewhere.ledger"), true, "a"));
+    let through = first.len() as u64;
+    drop(first);
+    drop(open("second.ledger"));
+    EventLog::fork(&at("first.ledger"), through, &at("third.ledger"), "third").unwrap();
+    let mut third = open("third.ledger");
+    // What the first one was told is not its own, and is no longer there
+    assert_eq!(
+        came_from(&third.reader()).unwrap(),
+        Some(at("first.ledger"))
+    );
+    // One that the person only came back from is not where it goes on from
+    say(&mut third, arrival(&at("second.ledger"), false, "a"));
+    assert_eq!(
+        came_from(&third.reader()).unwrap(),
+        Some(at("first.ledger"))
+    );
+    // All of them were in another folder then
+    say(
+        &mut third,
+        arrival(Path::new("/moved/second.ledger"), true, "a"),
+    );
+    assert_eq!(
+        came_from(&third.reader()).unwrap(),
+        Some(at("second.ledger"))
+    );
+}
+
+/// It is on record in both, if it ran when the message was sent.
+#[test]
+fn a_command_that_two_conversations_know_of_counts_once() {
+    let ran = |call: &str| Ran {
+        call: call.into(),
+        command: "echo".into(),
+    };
+    let mut done = DoneSince {
+        commands: vec![ran("1"), ran("2")],
+        ..Default::default()
+    };
+    done.add(DoneSince {
+        commands: vec![ran("2"), ran("3")],
+        ..Default::default()
+    });
+    assert_eq!(done.commands, [ran("1"), ran("2"), ran("3")]);
+}
+
+/// A timer has begun it, and nobody has said anything.
+#[test]
+fn a_turn_without_a_message_makes_a_plan_old() {
+    let mut here = Here::new();
+    assert_eq!(newest_turn(&here.log.reader()).unwrap(), 0);
+    let said = here.event(ce::USER_MESSAGE, &[], json!({"text": "x"})).seq;
+    here.change("file", kept("a"), "b");
+    assert_eq!(newest_turn(&here.log.reader()).unwrap(), said);
+    let call = json!({"model": "m", "input": {"fingerprint": "f", "parts": []}});
+    let call = here.event(ce::MODEL_CALL_STARTED, &[], call).seq;
+    assert_eq!(newest_turn(&here.log.reader()).unwrap(), call);
 }

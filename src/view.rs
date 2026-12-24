@@ -379,7 +379,27 @@ pub struct UndoPanel {
     /// To go back to, the newest first
     pub points: Vec<crate::undo::Point>,
     pub selected: usize,
+    /// What can go back to the point that is chosen, and which of it is chosen
+    pub ways: Vec<UndoWay>,
+    pub way: usize,
+    /// Why the conversation cannot go back, only files
+    pub only_files: Option<&'static str>,
+    /// The ledger of the conversation that this one was taken from
+    pub from: Option<std::path::PathBuf>,
     pub problem: Option<String>,
+}
+
+impl UndoPanel {
+    pub fn chosen_way(&self) -> Option<UndoWay> {
+        self.ways.get(self.way).copied()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UndoWay {
+    Both,
+    Conversation,
+    Files,
 }
 
 #[derive(Default)]
@@ -395,6 +415,13 @@ pub enum UndoStage {
     Working,
     /// As the ledger says it, see `file.undone`
     Done(Value),
+    /// This is the conversation that goes on.
+    Arrived {
+        /// What became of the files, if they went back too
+        files: Option<Value>,
+        /// What the model here did not know
+        done_since: crate::undo::DoneSince,
+    },
 }
 
 /// Where a person's own files are, for the panels that read them as they draw.

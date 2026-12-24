@@ -65,6 +65,8 @@ impl Main {
             experts: expert_controls::ExpertControls::default(),
             grants: grant_controls::GrantControls::default(),
             undo: undo_controls::UndoControls::default(),
+            is_leaving: false,
+            given: None,
         };
         if let Some(trace) = startup.as_mut() {
             ui.replay_prefix_traced(

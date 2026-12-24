@@ -948,6 +948,21 @@ impl Session {
         Ok(())
     }
 
+    /// Say that the person has come here from another conversation. The model
+    /// hears with its next request what it does not know. It starts no turn.
+    pub fn note_arrival(&self, arrival: &crate::undo::Arrival) {
+        if self.stopping.load(Ordering::Acquire) || !self.takes_back {
+            return;
+        }
+        let payload = json!({
+            "channel": crate::components::file_undo::CHANNEL,
+            "interface": self.interface_id,
+            "arrival": arrival,
+        });
+        self.interrupter
+            .emit("answer", EventDraft::new(ce::EXTERNAL_INPUT, &[], payload));
+    }
+
     /// Run one expert-management operation through the ordinary provider and
     /// authorization route, even while a model turn is busy. The frontend's
     /// correlation ID is returned by experts.ui.result; this is not chat input.

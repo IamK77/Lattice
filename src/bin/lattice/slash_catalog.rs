@@ -37,7 +37,7 @@ pub(super) const SLASH: &[Slash] = &[
     },
     Slash {
         name: "/undo",
-        summary: "take back what was changed in files since something you said",
+        summary: "go back to before something you said: files, conversation, or both",
     },
     Slash {
         name: "/compact",

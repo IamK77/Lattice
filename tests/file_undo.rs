@@ -808,3 +808,48 @@ fn an_undo_of_an_undo_is_called_that() {
     );
     assert!(here.at("made").exists());
 }
+
+/// In a conversation that the person comes to from another one.
+#[test]
+fn the_model_hears_what_was_done_in_the_other_conversation() {
+    let here = Here::new();
+    let mut talk = here.open();
+    let command = |n: u32| json!({"call": n.to_string(), "command": format!("run {n}")});
+    let commands: Vec<_> = (0..60).map(command).collect();
+    let arrival = |is_new: bool, done: Value| {
+        json!({"channel": CHANNEL, "arrival": {
+            "from": "/other.ledger", "isNew": is_new, "doneSince": done}})
+    };
+    let done = json!({"files": [here.at("a")], "commands": commands, "experts": 1});
+    let events = talk.emit("stranger", ce::EXTERNAL_INPUT, arrival(true, done.clone()));
+    assert_eq!(events.len(), 1, "only the person's interface says so");
+    let nothing = json!({"files": [], "commands": [], "experts": 0});
+    let events = talk.emit("person", ce::EXTERNAL_INPUT, arrival(true, nothing));
+    assert_eq!(events.len(), 1, "there is nothing to tell");
+    let parts = "1 file is different now, 60 commands ran, 1 expert worked";
+    for (is_new, expected) in [
+        (
+            true,
+            format!(
+                "This conversation goes on from an earlier point. After it, {parts}. That is not \
+                 undone."
+            ),
+        ),
+        (
+            false,
+            format!(
+                "The user was in another conversation that goes on from an earlier point of this \
+                 one. There, {parts}."
+            ),
+        ),
+    ] {
+        let events = talk.emit("person", ce::EXTERNAL_INPUT, arrival(is_new, done.clone()));
+        let kinds: Vec<_> = events.iter().map(|e| e.event_type.as_str()).collect();
+        assert_eq!(kinds, [ce::EXTERNAL_INPUT, ce::WAKE], "nothing is undone");
+        let note = &events[1].payload;
+        assert_eq!(note["quiet"], true);
+        assert_eq!(note["summary"], expected);
+        let named = note["body"]["commands"].as_array().unwrap();
+        assert_eq!((named.len(), &named[50]), (51, &json!("and 10 more")));
+    }
+}

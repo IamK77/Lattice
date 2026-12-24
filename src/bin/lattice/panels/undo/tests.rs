@@ -33,6 +33,8 @@ fn panel(stage: UndoStage) -> UndoPanel {
             said("look at 这个模块", "2026-11-02T06:05:00.000Z", 0),
             said("", "2025-11-02T06:05:00.000Z", 1),
         ],
+        ways: vec![UndoWay::Both, UndoWay::Conversation, UndoWay::Files],
+        way: 2,
         ..Default::default()
     }
 }
@@ -43,6 +45,13 @@ fn text(panel: &UndoPanel, width: usize) -> String {
         .iter()
         .map(|row| row.to_string().trim_end().to_string());
     rows.collect::<Vec<_>>().join("\n")
+}
+
+fn ran(command: &str) -> Ran {
+    Ran {
+        call: command.into(),
+        command: command.into(),
+    }
 }
 
 fn state(text: &str) -> lattice::undo::State {
@@ -71,8 +80,9 @@ fn plan() -> Plan {
             why: Why::Changed,
         }],
         directories: vec!["/work/new".into()],
-        commands: vec!["cargo fmt".into(), "cat <<E\n\u{1b}[2J\nE".into()],
+        commands: vec![ran("cargo fmt"), ran("cat <<E\n\u{1b}[2J\nE")],
         experts: 2,
+        ..Default::default()
     }
 }
 
@@ -80,7 +90,7 @@ fn plan() -> Plan {
 fn the_points_say_when_what_and_how_many_files() {
     let mut panel = panel(UndoStage::Choosing);
     let expected = "  Undo
-  Take back what Write and Edit changed. Since when?
+  Back to before which message?
 
   > 22:32             also the tests                4 files
     09:20             Undo: rework the parser        1 file
@@ -104,6 +114,8 @@ fn the_points_say_when_what_and_how_many_files() {
 fn before_the_yes_it_says_what_goes_back_and_what_does_not() {
     let expected = r"  Undo
   What happens if you go back to before “also the tests”:
+
+   Files and conversation    Only the conversation    Only the files
 
   2 files go back to what was in them before Write and Edit changed them
     src/a.rs
@@ -147,6 +159,42 @@ fn nothing_is_cut_off_before_the_yes() {
         assert!(joined.contains(&format!("/{n:03}.rs")), "{n}");
     }
     assert!(joined.contains("xx/end"), "{joined}");
+}
+
+#[test]
+fn each_way_says_what_it_does() {
+    let mut panel = panel(UndoStage::Confirming(plan()));
+    panel.way = 0;
+    let both = text(&panel, 100);
+    for expected in [
+        "A new conversation goes on from there, with this message in the input.",
+        "It starts without the permissions, timers, watches",
+        "2 files go back",
+        "1 new file is removed",
+        "1 file stays as now",
+        "2 commands ran",
+    ] {
+        assert!(both.contains(expected), "no {expected:?} in {both}");
+    }
+    panel.way = 1;
+    let talk = text(&panel, 100);
+    assert!(talk.contains("A new conversation goes on"));
+    assert!(talk.contains("4 changed files stay as now. The model is told\n    src/a.rs"));
+    assert!(
+        !talk.contains("go back to what") && !talk.contains("removed"),
+        "{talk}"
+    );
+    assert!(talk.contains("2 commands ran") && talk.contains("2 experts worked"));
+    // Where there is no room for all, the one that is chosen
+    let narrow = text(&panel, 40);
+    assert!(narrow.contains("‹ Only the conversation ›"), "{narrow}");
+    assert!(!narrow.contains("Only the files"), "{narrow}");
+    // The way back to where it came from
+    let mut list = panel;
+    list.stage = UndoStage::Choosing;
+    assert!(!text(&list, 100).contains("Ctrl-O opens that"));
+    list.from = Some("/ledger".into());
+    assert!(text(&list, 100).contains("Ctrl-O opens that"));
 }
 
 #[test]
@@ -230,6 +278,31 @@ fn what_an_undo_had_removed_comes_back() {
     for expected in [
         "1 file goes back to what was in it before that undo\n    changed\n",
         "1 file comes back that is not there now\n    again",
+    ] {
+        assert!(shown.contains(expected), "no {expected:?} in {shown}");
+    }
+}
+
+#[test]
+fn a_new_conversation_says_what_is_different_now() {
+    let done_since = DoneSince {
+        files: vec!["/work/a".into()],
+        commands: vec![ran("cargo fmt")],
+        experts: 1,
+    };
+    let shown = text(
+        &panel(UndoStage::Arrived {
+            files: None,
+            done_since,
+        }),
+        100,
+    );
+    for expected in [
+        "You are in a new conversation, from before that message\n",
+        "Ctrl-O goes back to it",
+        "1 file is different now. The model is told\n    a\n",
+        "1 command ran since then",
+        "1 expert worked since then",
     ] {
         assert!(shown.contains(expected), "no {expected:?} in {shown}");
     }
