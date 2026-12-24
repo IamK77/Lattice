@@ -87,15 +87,15 @@ pub fn uninstall_tool_decl() -> Value {
 }
 
 /// The tool declaration for installing a READY-MADE component from a source:
-/// a local directory or a git URL containing `component.json` (the
+/// a local directory or a git repository containing `component.json` (the
 /// self-description, canon schemas/component_manifest.json; `{dir}` in its
 /// entry is replaced with the installed location) plus whatever the entry
 /// runs. Process form only — foreign code lives next door.
 pub fn install_from_tool_decl() -> Value {
     json!({
         "name": "InstallComponentFrom",
-        "description": "Install a ready-made component from a local directory path or \
-            a git repository URL. The source must contain component.json (the \
+        "description": "Install a ready-made component from a local directory or the \
+            https:// address of a git repository. The source must contain component.json (the \
             component's self-description; `{dir}` in its entry resolves to the \
             installed location) and the files its entry runs. It is validated, \
             exam-graded, and — with the user's consent — hot-installed and \
@@ -470,56 +470,68 @@ pub fn fetch_and_install(
     };
 
     std::fs::create_dir_all(components_dir)?;
-    let staging = components_dir.join(".staging");
-    let _ = std::fs::remove_dir_all(&staging);
-    if let Err(e) = crate::fetch::fetch(source, &staging, &|| false) {
-        let why = match e {
-            crate::fetch::FetchError::Cancelled => "cancelled".to_string(),
-            crate::fetch::FetchError::Failed(why) => why,
-        };
-        let _ = std::fs::remove_dir_all(&staging);
-        return Ok(BuildOutcome::Rejected(format!("fetch failed: {why}")));
-    }
+    // Until it is put in place, dropping it takes it away again
+    let fetched = match crate::fetch::fetch(source, components_dir, &|| false) {
+        Ok(fetched) => fetched,
+        Err(e) => {
+            let why = match e {
+                crate::fetch::FetchError::Cancelled => "cancelled".to_string(),
+                crate::fetch::FetchError::Failed(why) => why,
+            };
+            return Ok(BuildOutcome::Rejected(format!("fetch failed: {why}")));
+        }
+    };
 
     // The self-description, held to the canon before anything lands
-    let reject = |staging: &Path, why: String| {
-        let _ = std::fs::remove_dir_all(staging);
-        Ok(BuildOutcome::Rejected(why))
-    };
-    let raw: Value = match std::fs::read_to_string(staging.join("component.json"))
-        .map_err(|e| format!("the source has no readable component.json: {e}"))
+    let reject = |why: String| Ok(BuildOutcome::Rejected(why));
+    let raw: Value = match std::fs::read_to_string(fetched.folder().join("component.json"))
+        .map_err(|e| {
+            let left_out = fetched.left_out.as_deref().map(|what| format!(" ({what})"));
+            let left_out = left_out.unwrap_or_default();
+            format!("the source has no readable component.json: {e}{left_out}")
+        })
         .and_then(|text| {
             serde_json::from_str(&text).map_err(|e| format!("component.json is not JSON: {e}"))
         }) {
         Ok(raw) => raw,
-        Err(why) => return reject(&staging, why),
+        Err(why) => return reject(why),
     };
     if let Err(why) = crate::overlay::validate_component(&raw) {
-        return reject(&staging, why);
+        return reject(why);
     }
     // The canon lets through what the type does not, such as 1.0 for an integer.
     let mut manifest: ComponentManifest = match serde_json::from_value(raw) {
         Ok(manifest) => manifest,
-        Err(e) => return reject(&staging, format!("component.json cannot be read: {e}")),
+        Err(e) => return reject(format!("component.json cannot be read: {e}")),
     };
     if manifest.runtime != RuntimeKind::Process {
         return reject(
-            &staging,
             "only process-form components install from a source (foreign code lives next door)"
                 .to_string(),
         );
+    }
+    // The canon says nothing about names, and this one becomes a folder's
+    if !crate::fetch::is_folder_name(&manifest.name) {
+        return reject(format!(
+            "its name {:?} cannot be the name of a folder",
+            manifest.name
+        ));
     }
 
     // Land under its own name, resolve `{dir}`, then grade it in place —
     // a failed exam removes what just landed
     let home = components_dir.join(&manifest.name);
-    if home.exists() {
-        return reject(
-            &staging,
-            format!("a component named {:?} is already installed", manifest.name),
-        );
+    let left_out = fetched.left_out.clone();
+    match fetched.place(&manifest.name) {
+        Ok(()) => {}
+        Err(crate::fetch::NotPlaced::Exists) => {
+            return reject(format!(
+                "a component named {:?} is already installed",
+                manifest.name
+            ))
+        }
+        Err(crate::fetch::NotPlaced::Failed(e)) => return Err(e),
     }
-    std::fs::rename(&staging, &home)?;
     manifest.entry = manifest.entry.replace("{dir}", &home.display().to_string());
     let provides = manifest.implements.iter().any(|p| p == "tool-provider");
     let named = manifest.tools.first().and_then(|t| t["name"].as_str());
@@ -624,6 +636,7 @@ pub fn fetch_and_install(
             }
             // The agent is told what its component asked for and did not get.
             // Silence here would read as "wired as requested".
+            let left_out = left_out.map_or_else(String::new, |what| format!(" ({what})"));
             let note = if refused.is_empty() {
                 String::new()
             } else {
@@ -633,7 +646,7 @@ pub fn fetch_and_install(
                 )
             };
             Ok(BuildOutcome::Installed(format!(
-                "installed {} from {}{note}",
+                "installed {} from {}{note}{left_out}",
                 manifest.name, source
             )))
         }

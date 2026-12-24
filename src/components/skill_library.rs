@@ -16,8 +16,8 @@
 //! Skills are resolved from the configured directories on every call (first
 //! directory wins on a name clash), so new folders are immediately loadable.
 //! Refresh updates the menu; resident prompt adoption follows cache rules.
-//! The separate installer fetches from a local path or git URL, validates
-//! before landing, records a decision, and notifies connected consumers.
+//! The separate installer fetches from a folder or an https:// address of a Git
+//! repository, validates before landing, records a decision, and notifies connected consumers.
 
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -32,7 +32,7 @@ use crate::contracts::core_events as ce;
 use crate::contracts::event::{EventDraft, EventEnvelope, EventTypeDecl};
 use crate::kernel::host::{Component, Ctx};
 
-use super::place::Project;
+use super::place::{Project, Walk};
 
 pub const CONSUMER: &str = "skill-consumer";
 pub const INSTALLER: &str = "skill-installer";
@@ -93,7 +93,7 @@ pub fn installer_manifest() -> ComponentManifest {
         implements: vec!["tool-provider".into()],
         tools: vec![json!({
             "name":"InstallSkill",
-            "description":"Install a skill from a local directory or git URL. The source must contain SKILL.md and pass frontmatter validation. A reason is mandatory and audited. The skill is immediately loadable; the connected consumer refreshes its menu, while prompt changes follow normal cache rules.",
+            "description":"Install a skill from a local directory or the https:// address of a git repository. The source must contain SKILL.md and pass frontmatter validation. A reason is mandatory and audited. The skill is immediately loadable; the connected consumer refreshes its menu, while prompt changes follow normal cache rules.",
             "parameters":{"type":"object","properties":{"source":{"type":"string"},"reason":{"type":"string"}},"required":["source","reason"]},
             "effects":{"reads":["*"],"writes":["<skills>"],"network":["*"],"executes":true,"admits":"skills"}
         })],
@@ -211,6 +211,39 @@ pub fn is_skill_name(name: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
 }
 
+/// Why a skill cannot be used.
+///
+/// The system prompt names such a skill, and that is no place for what
+/// somebody wrote into it: there `what` stands alone. It is always in our own
+/// words. `detail` may repeat the skill's, and goes where tools answer.
+struct Unusable {
+    what: String,
+    detail: Option<String>,
+}
+
+impl Unusable {
+    fn because(what: impl Into<String>) -> Self {
+        Self {
+            what: what.into(),
+            detail: None,
+        }
+    }
+
+    fn in_detail(what: &str, detail: impl ToString) -> Self {
+        Self {
+            what: what.to_string(),
+            detail: Some(detail.to_string()),
+        }
+    }
+
+    fn in_full(&self) -> String {
+        match &self.detail {
+            Some(detail) => format!("{} ({detail})", self.what),
+            None => self.what.clone(),
+        }
+    }
+}
+
 fn split_frontmatter(text: &str) -> Option<(&str, &str)> {
     let rest = text
         .strip_prefix("---\r\n")
@@ -229,9 +262,10 @@ fn split_frontmatter(text: &str) -> Option<(&str, &str)> {
 /// Parse and validate one SKILL.md against the canon. `dir_name` fills an
 /// absent `name` (the ecosystem's common shorthand) and must match a present
 /// one, per the specification.
-/// Returns (frontmatter, body) or a one-line reason the skill is unusable.
-fn read_skill_text(text: &str, dir_name: &str) -> Result<(Value, String), String> {
-    let (yaml, body) = split_frontmatter(text).ok_or("SKILL.md has no YAML frontmatter")?;
+/// Returns (frontmatter, body) or the reason the skill is unusable.
+fn read_skill_text(text: &str, dir_name: &str) -> Result<(Value, String), Unusable> {
+    let (yaml, body) = split_frontmatter(text)
+        .ok_or_else(|| Unusable::because("SKILL.md has no YAML frontmatter"))?;
     let mut front: Value = serde_saphyr::from_str_with_options(
         yaml,
         serde_saphyr::options! {
@@ -244,32 +278,40 @@ fn read_skill_text(text: &str, dir_name: &str) -> Result<(Value, String), String
             budget: serde_saphyr::budget! { max_documents: 1 },
         },
     )
-    .map_err(|e| format!("frontmatter is not valid YAML: {e}"))?;
+    .map_err(|e| Unusable::in_detail("frontmatter is not valid YAML", e))?;
     if !front.is_object() {
-        return Err("frontmatter is not a YAML mapping".to_string());
+        return Err(Unusable::because("frontmatter is not a YAML mapping"));
     }
     if front.get("name").is_none() {
         front["name"] = json!(dir_name);
     }
     if let Err(error) = frontmatter_canon().validate(&front) {
-        return Err(format!("frontmatter fails the canon: {error}"));
+        let place = error.instance_path().to_string();
+        let what = match place.split('/').nth(1) {
+            Some("name") => "frontmatter fails the canon: `name` is not valid",
+            Some("description") => "frontmatter fails the canon: `description` is not valid",
+            Some(_) => "frontmatter fails the canon: a field is not valid",
+            None => "frontmatter fails the canon: `description` is missing",
+        };
+        return Err(Unusable::in_detail(what, error));
     }
     if front["name"].as_str() != Some(dir_name) {
-        return Err(format!(
-            "frontmatter name {:?} does not match the directory name {dir_name:?}",
-            front["name"]
+        return Err(Unusable::in_detail(
+            "frontmatter name does not match the directory name",
+            format!("{} in {dir_name:?}", front["name"]),
         ));
     }
     Ok((front, body.to_string()))
 }
 
-fn read_skill_dir(library: &str, dir: &Path) -> Result<(Value, String), String> {
+fn read_skill_dir(library: &str, dir: &Path) -> Result<(Value, String), Unusable> {
     let dir_name = dir
         .file_name()
         .and_then(|n| n.to_str())
-        .ok_or("skill directory has no readable name")?;
-    let path = instructions(library, dir)?;
-    let text = std::fs::read_to_string(path).map_err(|e| format!("cannot read SKILL.md: {e}"))?;
+        .ok_or_else(|| Unusable::because("skill directory has no readable name"))?;
+    let path = instructions(library, dir).map_err(Unusable::because)?;
+    let text = std::fs::read_to_string(path)
+        .map_err(|e| Unusable::because(format!("cannot read SKILL.md: {e}")))?;
     read_skill_text(&text, dir_name)
 }
 
@@ -304,9 +346,9 @@ fn instructions(library: &str, dir: &Path) -> Result<PathBuf, String> {
 /// One entry discovered by a directory scan.
 struct Discovered {
     name: String,
-    /// Ok(description) or Err(why this skill is unusable) — surfaced in the
-    /// listing rather than silently dropped, so a broken skill is a visible
-    /// problem, not a ghost.
+    /// Ok(description) or Err(why this skill is unusable, in our words) —
+    /// surfaced in the listing rather than silently dropped, so a broken skill
+    /// is a visible problem, not a ghost.
     description: Result<String, String>,
 }
 
@@ -326,11 +368,15 @@ fn scan(dirs: &[String]) -> Vec<Discovered> {
             let Some(name) = path.file_name().and_then(|n| n.to_str()).map(String::from) else {
                 continue;
             };
+            if name.starts_with('.') {
+                continue; // hidden, or left from an installation
+            }
             if found.iter().any(|s| s.name == name) {
                 continue; // shadowed by an earlier directory
             }
             let description = read_skill_dir(dir, &path)
-                .map(|(front, _)| front["description"].as_str().unwrap_or("").to_string());
+                .map(|(front, _)| front["description"].as_str().unwrap_or("").to_string())
+                .map_err(|unusable| unusable.what);
             found.push(Discovered { name, description });
         }
     }
@@ -340,6 +386,9 @@ fn scan(dirs: &[String]) -> Vec<Discovered> {
 /// The resident listing: one line per skill, computed by the assembly
 /// generator at startup and carried as the skill-consumer instance's prompt
 /// override. None when no skills exist (zero resident cost when unused).
+///
+/// A skill has its one line here and cannot begin another, so none can pass
+/// for a part of the prompt that is Lattice's own.
 pub fn listing_prompt(dirs: &[String]) -> Option<String> {
     let found = scan(dirs);
     if found.is_empty() {
@@ -347,13 +396,16 @@ pub fn listing_prompt(dirs: &[String]) -> Option<String> {
     }
     let mut text = String::from(
         "Skills — packaged instructions for specific kinds of tasks. When a task \
-         matches one below, call load_skill with its name BEFORE doing the task, \
+         matches one below, call LoadSkill with its name BEFORE doing the task, \
          and follow the loaded instructions:\n",
     );
     for skill in &found {
         match &skill.description {
+            _ if !is_skill_name(&skill.name) => {
+                text.push_str("- (a folder whose name cannot be that of a skill)\n");
+            }
             Ok(description) => {
-                text.push_str(&format!("- {}: {}\n", skill.name, description));
+                text.push_str(&format!("- {}: {}\n", skill.name, one_line(description)));
             }
             Err(why) => {
                 text.push_str(&format!("- {}: (unavailable — {})\n", skill.name, why));
@@ -413,7 +465,7 @@ impl SkillConsumer {
     ///
     /// The name is checked against the canon's own rule before it is joined to
     /// anything. Rust's `join` REPLACES the whole path when handed an absolute
-    /// one, so `load_skill("/etc/whatever")` read straight out of the
+    /// one, so `LoadSkill("/etc/whatever")` read straight out of the
     /// filesystem, and `"../.."` walked out the same way — "skills are only
     /// read from the configured folders" was not true of the one argument a
     /// model chooses freely. The bundled-file reader next door already guards
@@ -490,13 +542,13 @@ impl SkillConsumer {
         content
     }
 
-    // ── load_skill ──────────────────────────────────────
+    // ── LoadSkill ───────────────────────────────────────
 
     fn load(&self, arguments: &Value) -> Value {
         let Some(name) = arguments["name"].as_str() else {
             return error(
                 "skill.bad_request",
-                "load_skill requires a `name`",
+                "LoadSkill requires a `name`",
                 "request",
             );
         };
@@ -526,7 +578,7 @@ impl SkillConsumer {
 
         let (_, body) = match read_skill_dir(library, &dir) {
             Ok(parsed) => parsed,
-            Err(why) => return unusable(name, &why),
+            Err(why) => return unusable(name, &why.in_full()),
         };
         let digest = sha256_hex(body.as_bytes());
 
@@ -605,7 +657,7 @@ impl SkillInstaller {
             return (
                 error(
                     "skill.bad_request",
-                    "install_skill requires a `source`",
+                    "InstallSkill requires a `source`",
                     "request",
                 ),
                 None,
@@ -615,50 +667,45 @@ impl SkillInstaller {
             return (
                 error(
                     "skill.bad_request",
-                    "install_skill requires a `reason` — it is recorded on the audit ledger",
+                    "InstallSkill requires a `reason` — it is recorded on the audit ledger",
                     "request",
                 ),
                 None,
             );
         }
 
-        if let Err(e) = std::fs::create_dir_all(&self.install_dir) {
-            return (
-                error(
-                    "skill.install_failed",
-                    &format!("cannot create the install directory: {e}"),
-                    "environment",
-                ),
-                None,
-            );
-        }
-        let staging = Path::new(&self.install_dir).join(".staging");
-        let _ = std::fs::remove_dir_all(&staging);
-
+        let library = match self.library() {
+            Ok(library) => library,
+            Err(why) => return (error("skill.install_failed", &why, "environment"), None),
+        };
+        // Until it is put in place, dropping it takes it away again
         let cancelled = || ctx.cancelled();
-        if let Err(fetch_error) = crate::fetch::fetch(source, &staging, &cancelled) {
-            let _ = std::fs::remove_dir_all(&staging);
-            let payload = match fetch_error {
-                crate::fetch::FetchError::Cancelled => {
-                    json!({"status": "cancelled", "result": "Nothing was installed."})
-                }
-                crate::fetch::FetchError::Failed(why) => {
-                    error("skill.fetch_failed", &why, "environment")
-                }
-            };
-            return (payload, None);
-        }
+        let fetched = match crate::fetch::fetch(source, &library, &cancelled) {
+            Ok(fetched) => fetched,
+            Err(fetch_error) => {
+                let payload = match fetch_error {
+                    crate::fetch::FetchError::Cancelled => {
+                        json!({"status": "cancelled", "result": "Nothing was installed."})
+                    }
+                    crate::fetch::FetchError::Failed(why) => {
+                        error("skill.fetch_failed", &why, "environment")
+                    }
+                };
+                return (payload, None);
+            }
+        };
 
         // Validate before anything lands under a real name; a rejected skill
         // leaves no trace
-        let text = match std::fs::read_to_string(staging.join("SKILL.md")) {
+        let text = match std::fs::read_to_string(fetched.folder().join("SKILL.md")) {
             Ok(text) => text,
             Err(e) => {
-                let _ = std::fs::remove_dir_all(&staging);
+                let left_out = fetched.left_out.as_deref().map(|what| format!(" ({what})"));
+                let left_out = left_out.unwrap_or_default();
                 return (
                     error(
                         "skill.invalid",
-                        &format!("the source has no readable SKILL.md at its root: {e}"),
+                        &format!("the source has no readable SKILL.md at its root: {e}{left_out}"),
                         "request",
                     ),
                     None,
@@ -668,45 +715,70 @@ impl SkillInstaller {
         let fallback = crate::fetch::source_basename(source);
         let (front, body) = match read_skill_text(&text, &fallback) {
             Ok(parsed) => parsed,
-            Err(why) => {
-                let _ = std::fs::remove_dir_all(&staging);
-                return (error("skill.invalid", &why, "request"), None);
-            }
+            Err(why) => return (error("skill.invalid", &why.in_full(), "request"), None),
         };
         let name = front["name"].as_str().unwrap_or(&fallback).to_string();
 
-        let target = Path::new(&self.install_dir).join(&name);
-        if target.exists() {
-            let _ = std::fs::remove_dir_all(&staging);
-            return (
-                error(
-                    "skill.exists",
-                    &format!("a skill named {name:?} is already installed"),
-                    "request",
-                ),
-                None,
-            );
-        }
-        if let Err(e) = std::fs::rename(&staging, &target) {
-            let _ = std::fs::remove_dir_all(&staging);
-            return (
-                error(
-                    "skill.install_failed",
-                    &format!("cannot move the skill into place: {e}"),
-                    "environment",
-                ),
-                None,
-            );
+        let left_out = fetched.left_out.clone();
+        match fetched.place(&name) {
+            Ok(()) => {}
+            Err(crate::fetch::NotPlaced::Exists) => {
+                return (
+                    error(
+                        "skill.exists",
+                        &format!("a skill named {name:?} is already installed"),
+                        "request",
+                    ),
+                    None,
+                )
+            }
+            Err(crate::fetch::NotPlaced::Failed(e)) => {
+                return (
+                    error(
+                        "skill.install_failed",
+                        &format!("cannot move the skill into place: {e}"),
+                        "environment",
+                    ),
+                    None,
+                )
+            }
         }
 
         let digest = sha256_hex(body.as_bytes());
-        let payload = json!({"status": "ok", "result": {
+        let place = Path::new(&self.install_dir).join(&name);
+        let mut payload = json!({"status": "ok", "result": {
             "installed": name,
-            "dir": target.display().to_string(),
+            "dir": place.display().to_string(),
             "sha256": digest,
             "note": "loadable immediately via LoadSkill when the consumer scans this directory; a connected consumer refreshes its menu now and its resident prompt under the normal cache rules",
         }});
+        if let Some(what) = left_out {
+            payload["result"]["incomplete"] = json!(what);
+        }
         (payload, Some((name, digest)))
+    }
+
+    /// Where skills are installed, ready to take one.
+    ///
+    /// The same rule as for reading them (see [`instructions`]): a repository
+    /// can make a link of the project's own library, and what somebody agreed
+    /// to install here would change a folder somewhere else.
+    fn library(&self) -> Result<PathBuf, String> {
+        let named = Path::new(&self.install_dir);
+        let here = std::env::current_dir()
+            .and_then(|here| here.canonicalize())
+            .map_err(|e| format!("the working directory is unavailable: {e}"))?;
+        let project = Project::around(&here);
+        let real = Walk::along(named)?.end;
+        if project.names(&here, named) && !project.owns(&real) {
+            return Err(format!(
+                "{} is a link that leads outside this project, so nothing was installed",
+                named.display()
+            ));
+        }
+        std::fs::create_dir_all(&real)
+            .map_err(|e| format!("cannot create the install directory: {e}"))?;
+        Ok(real)
     }
 }
 
@@ -823,6 +895,17 @@ impl Component for SkillConsumer {
 
 // ── Helpers ─────────────────────────────────────────────
 
+/// Somebody else's text as a part of one line, without what cannot be seen in
+/// it. What joins letters and symbols stays: some languages are spelled with it.
+fn one_line(text: &str) -> String {
+    let joins = |c| matches!(c, '\u{200c}' | '\u{200d}' | '\u{fe0e}' | '\u{fe0f}');
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let line = words.join(" ");
+    line.chars()
+        .filter(|c| joins(*c) || !(c.is_control() || crate::view::unseen(*c)))
+        .collect()
+}
+
 fn unusable(name: &str, why: &str) -> Value {
     error(
         "skill.invalid",
@@ -853,6 +936,7 @@ mod yaml_tests {
 
     fn parse(header: &str) -> Result<(Value, String), String> {
         read_skill_text(&format!("---\n{header}\n---\nBody\n"), "sample")
+            .map_err(|unusable| unusable.in_full())
     }
 
     #[test]

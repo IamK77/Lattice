@@ -1,13 +1,39 @@
-//! Fetching a folder from a source — the shared half of "install from
-//! somewhere". A local directory is copied (symlinks skipped: fetched
-//! content is data, and a symlink could smuggle in files from outside it);
-//! a git URL is shallow-cloned and its .git directory removed (an installed
-//! thing is data, not a checkout). Used by the skill library's install_skill
-//! and the workshop's install_component_from.
+//! Fetching a folder from a source: the shared half of "install from
+//! somewhere", used by the skill library and by the workshop.
+//!
+//! What a source holds is somebody else's work, and the source itself is often
+//! the model's choice. So it is a folder or an `https://` address and nothing
+//! else, nothing in it runs here, and git gets neither the keys in Lattice's
+//! environment nor the person's own settings. What arrives is regular files,
+//! up to a limit.
 
-use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
+use reqwest::Url;
+
+use crate::view::printable;
+
+mod copy;
+mod git;
+#[cfg(test)]
+mod tests;
+
+/// For the whole of a fetch. The handler of `InstallSkill` has 120 seconds.
+const TIME: Duration = Duration::from_secs(110);
+
+/// The beginning of the name of a folder that a fetch works in. Lattice 0.3
+/// and older had one, of just this name.
+const ROOM: &str = ".staging";
+
+/// No fetch takes so long. A folder of this age is left from one that was killed.
+const LEFT: Duration = Duration::from_secs(60 * 60);
+
+const FOLDER_OR_ADDRESS: &str = "a source is a folder on this machine or an https:// address of \
+     a Git repository. For a private repository, or one reached another way, clone it yourself \
+     and give the folder";
+
+#[derive(Debug)]
 pub(crate) enum FetchError {
     /// The caller was cancelled mid-fetch (interrupt, deadline)
     Cancelled,
@@ -15,11 +41,62 @@ pub(crate) enum FetchError {
     Failed(String),
 }
 
-pub(crate) fn is_git_source(source: &str) -> bool {
-    source.starts_with("http://")
-        || source.starts_with("https://")
-        || source.starts_with("git@")
-        || source.ends_with(".git")
+fn failed(why: impl Into<String>) -> FetchError {
+    FetchError::Failed(why.into())
+}
+
+/// What was fetched, still in a folder of its own within the library. Dropping
+/// it takes everything away that has not been put in place.
+#[derive(Debug)]
+pub(crate) struct Fetched {
+    room: tempfile::TempDir,
+    library: PathBuf,
+    /// What of the source is not here as it is there, for people to read
+    pub left_out: Option<String>,
+}
+
+pub(crate) enum NotPlaced {
+    /// Something has this name already
+    Exists,
+    Failed(std::io::Error),
+}
+
+impl Fetched {
+    pub fn folder(&self) -> PathBuf {
+        self.room.path().join("content")
+    }
+
+    /// Put it into the library under this name, whole or not at all.
+    pub fn place(self, name: &str) -> Result<(), NotPlaced> {
+        if !is_folder_name(name) {
+            return Err(NotPlaced::Failed(std::io::ErrorKind::InvalidInput.into()));
+        }
+        let place = self.library.join(name);
+        if place.symlink_metadata().is_ok() {
+            return Err(NotPlaced::Exists);
+        }
+        std::fs::rename(self.folder(), &place).map_err(|error| match error.kind() {
+            // Another installation was faster
+            std::io::ErrorKind::DirectoryNotEmpty | std::io::ErrorKind::AlreadyExists => {
+                NotPlaced::Exists
+            }
+            _ => NotPlaced::Failed(error),
+        })
+    }
+}
+
+/// Whether this names one folder in a library, and no place outside it.
+pub(crate) fn is_folder_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 128
+        && !name.starts_with(['.', '-'])
+        && !name.contains(['/', '\\'])
+        && is_plain(name)
+}
+
+/// Whether text reads as what it is: one line, with nothing unseen in it.
+fn is_plain(text: &str) -> bool {
+    !text.contains('\n') && printable(text) == text
 }
 
 pub(crate) fn source_basename(source: &str) -> String {
@@ -28,88 +105,127 @@ pub(crate) fn source_basename(source: &str) -> String {
     base.trim_end_matches(".git").to_string()
 }
 
-/// Fetch `source` (local directory or git URL) into `into`, polling
-/// `cancelled` while a clone runs.
+#[derive(Debug, PartialEq)]
+enum Source {
+    Folder(PathBuf),
+    Repository(Url),
+}
+
+impl Source {
+    fn read(source: &str) -> Result<Self, String> {
+        if !is_plain(source) {
+            return Err("the source has characters that cannot be seen".to_string());
+        }
+        if source.trim().is_empty() || source.starts_with('-') {
+            return Err(FOLDER_OR_ADDRESS.to_string());
+        }
+        if !source.contains("://") {
+            return Ok(Self::Folder(source.into()));
+        }
+        let url = Url::parse(source).map_err(|e| format!("the address cannot be read: {e}"))?;
+        if url.scheme() != "https" {
+            return Err(FOLDER_OR_ADDRESS.to_string());
+        }
+        if !url.username().is_empty() || url.password().is_some() {
+            return Err(
+                "the address holds a name or a password. The record of this conversation has \
+                 it now, so change the password if it is a real one. Then clone the repository \
+                 yourself and give the folder"
+                    .to_string(),
+            );
+        }
+        Ok(Self::Repository(url))
+    }
+}
+
+/// Fetch `source` into a new folder within `library`, which has to exist.
 pub(crate) fn fetch(
     source: &str,
-    into: &Path,
+    library: &Path,
     cancelled: &dyn Fn() -> bool,
-) -> Result<(), FetchError> {
-    if is_git_source(source) {
-        git_clone(source, into, cancelled)
-    } else {
-        copy_dir(Path::new(source), into)
-    }
+) -> Result<Fetched, FetchError> {
+    let source = Source::read(source).map_err(failed)?;
+    fetch_from(&source, "https", library, TIME, cancelled)
 }
 
-/// Shallow-clone a git source, honoring cancellation (the child is killed).
-fn git_clone(source: &str, into: &Path, cancelled: &dyn Fn() -> bool) -> Result<(), FetchError> {
-    let mut child = std::process::Command::new("git")
-        .args(["clone", "--depth", "1", source])
-        .arg(into)
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::piped())
-        // git asks the TERMINAL for credentials when a source needs them, and
-        // it inherits ours. A private URL therefore stopped the clone dead
-        // waiting for a username, with the prompt fighting the TUI for the
-        // screen and nothing able to answer it. A source that needs
-        // credentials should fail and say so, not hang the session.
-        .stdin(std::process::Stdio::null())
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GIT_ASKPASS", "")
-        .env("SSH_ASKPASS", "")
-        .spawn()
-        .map_err(|e| FetchError::Failed(format!("cannot run git: {e}")))?;
-    let mut stderr_pipe = child.stderr.take().expect("stderr piped");
-    let stderr_reader = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        let _ = stderr_pipe.read_to_end(&mut buf);
-        buf
-    });
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) => {
-                if cancelled() {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(FetchError::Cancelled);
-                }
-                std::thread::sleep(std::time::Duration::from_millis(50));
-            }
-            Err(e) => return Err(FetchError::Failed(format!("waiting on git failed: {e}"))),
+/// `protocol` is the one that git may speak. Tests have no `https` server.
+fn fetch_from(
+    source: &Source,
+    protocol: &str,
+    library: &Path,
+    time: Duration,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Fetched, FetchError> {
+    let begun = Instant::now();
+    let go_on = || match (cancelled(), begun.elapsed() > time) {
+        (true, _) => Err(FetchError::Cancelled),
+        (_, true) => Err(failed(format!(
+            "the source was not here after {} seconds",
+            time.as_secs()
+        ))),
+        _ => Ok(()),
+    };
+    let no_room = |e: std::io::Error| failed(format!("cannot prepare the installation: {e}"));
+    // Without links, for git, which runs somewhere else
+    let library = library.canonicalize().map_err(no_room)?;
+    clear(&library);
+    let room = tempfile::Builder::new()
+        .prefix(&format!("{ROOM}-"))
+        .tempdir_in(&library)
+        .map_err(no_room)?;
+    let content = room.path().join("content");
+    let left_out = match source {
+        // It would arrive as Git's own files, and not as those that are in it
+        Source::Folder(folder)
+            if folder.join("HEAD").is_file()
+                && ["objects", "refs"]
+                    .iter()
+                    .all(|part| folder.join(part).is_dir()) =>
+        {
+            return Err(failed(
+                "this is a Git repository without a working folder. Clone it and give the folder",
+            ))
+        }
+        Source::Folder(folder) => copy::folder(folder, &content, room.path(), &copy::MOST, &go_on)?,
+        Source::Repository(url) => {
+            let home = room.path().join("home");
+            std::fs::create_dir(&home).map_err(no_room)?;
+            let clone = room.path().join("clone");
+            git::clone(url.as_str(), protocol, &clone, &home, &go_on)?;
+            copy::folder(&clone, &content, room.path(), &copy::MOST, &go_on)?
         }
     };
-    let stderr = String::from_utf8_lossy(&stderr_reader.join().unwrap_or_default()).to_string();
-    if !status.success() {
-        let excerpt: String = stderr.chars().take(500).collect();
-        return Err(FetchError::Failed(format!("git clone failed: {excerpt}")));
-    }
-    let _ = std::fs::remove_dir_all(into.join(".git"));
-    Ok(())
+    Ok(Fetched {
+        room,
+        library,
+        left_out,
+    })
 }
 
-/// Recursive copy, skipping symlinks.
-fn copy_dir(from: &Path, to: &Path) -> Result<(), FetchError> {
-    if !from.is_dir() {
-        return Err(FetchError::Failed(format!(
-            "source is not a directory: {}",
-            from.display()
-        )));
-    }
-    let failed = |e: std::io::Error| FetchError::Failed(format!("copy failed: {e}"));
-    std::fs::create_dir_all(to).map_err(failed)?;
-    for entry in std::fs::read_dir(from).map_err(failed)? {
-        let entry = entry.map_err(failed)?;
-        let kind = entry.file_type().map_err(failed)?;
-        let target = to.join(entry.file_name());
-        if kind.is_symlink() {
-            continue;
-        } else if kind.is_dir() {
-            copy_dir(&entry.path(), &target)?;
-        } else {
-            std::fs::copy(entry.path(), &target).map_err(failed)?;
+/// Take away what fetches left here that were killed.
+fn clear(library: &Path) {
+    for entry in std::fs::read_dir(library).into_iter().flatten().flatten() {
+        let name = entry.file_name();
+        let old = entry.metadata().is_ok_and(|about| {
+            let age = about.modified().map(|then| then.elapsed());
+            about.is_dir() && age.is_ok_and(|age| age.is_ok_and(|age| age > LEFT))
+        });
+        if old && name.to_str().is_some_and(is_room) {
+            let _ = std::fs::remove_dir_all(entry.path());
         }
     }
-    Ok(())
+}
+
+/// Whether a fetch gave a folder this name: `tempfile` adds six letters or
+/// digits. Another name that begins like it is somebody else's.
+fn is_room(name: &str) -> bool {
+    let added = name.strip_prefix(ROOM).map(|rest| rest.strip_prefix('-'));
+    let random = |added: &str| added.len() == 6 && added.bytes().all(|b| b.is_ascii_alphanumeric());
+    name == ROOM || added.flatten().is_some_and(random)
+}
+
+/// Text of somebody else within a message.
+fn quoted(text: &str, most: usize) -> String {
+    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    printable(&line).chars().take(most).collect()
 }
