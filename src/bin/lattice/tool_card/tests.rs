@@ -255,3 +255,17 @@ fn supplied_indentation_controls_head_budget_and_output_rows() {
         .unwrap();
     assert!(rows[diff_start..].iter().all(|(_, indent)| *indent == 11));
 }
+
+/// Folded to "2 lines" it would look as if the expert had answered.
+#[test]
+fn an_expert_that_went_to_the_background_says_so_without_unfolding() {
+    let reference = "[background reference: Expert 43fd4ad2]".to_string();
+    let mut card = tool(vec!["Moved to the background".into(), reference]);
+    card.name = "AskExpert".into();
+    let shown = text(&tool_lines(&card, false, 80));
+    assert!(shown.contains("⎿ Moved to the background"), "{shown}");
+    assert!(shown.contains("Expert 43fd4ad2"), "{shown}");
+    card.output[0] = "An answer".into();
+    let shown = text(&tool_lines(&card, false, 80));
+    assert!(shown.contains("2 lines  (Ctrl-O)"), "{shown}");
+}

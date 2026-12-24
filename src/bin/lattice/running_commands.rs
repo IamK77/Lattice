@@ -1,5 +1,5 @@
-//! The commands a turn is waiting for, as the person sees them, and moving one
-//! to the background.
+//! The commands and experts a turn is waiting for, as the person sees them, and
+//! moving one to the background.
 //!
 //! What runs, and what becomes of it, comes from the ledger through
 //! [`lattice::view::commands`]. Only what this person is doing about it is kept
@@ -10,7 +10,7 @@ use super::text::clip;
 use super::theme::{ACCENT, DIM, FG};
 use super::{ack, Ui};
 use lattice::background_aliases::Reference;
-use lattice::view::commands::{Command, Commands, Ending};
+use lattice::view::commands::{Command, Commands, Ending, Kind};
 use lattice::view::View;
 use lattice::{EventEnvelope, LogReader, Session};
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -23,8 +23,8 @@ mod tests;
 
 pub(super) const LIST_KEYS: &[&str] = &["↑↓ choose", "Enter move", "Esc cancel"];
 
-/// Rows for commands when there are several, and while choosing among them. The
-/// second is as many as the shell runs at once.
+/// Rows when there are several, and while choosing among them. The second is as
+/// many commands as the shell runs at once.
 const ROWS: usize = 3;
 const LIST_ROWS: usize = 8;
 
@@ -33,8 +33,8 @@ pub(super) struct RunningCommands {
     commands: Commands,
     /// The moves this person asked for and has not been told the outcome of
     asked: Vec<String>,
-    /// The command selected in the list, while the list is open. Rows shift
-    /// when a command ends, so it is never a row number.
+    /// What is selected in the list, while the list is open. Rows shift when
+    /// something ends, so it is never a row number.
     choice: Option<String>,
     /// The list closed by itself, and this is why. The person may be about to
     /// press a key for it.
@@ -73,7 +73,7 @@ impl RunningCommands {
             self.choice = None;
             self.closed = Some(match self.waiting() {
                 [] => ALL_ENDED,
-                _ => "Those commands are already being moved",
+                _ => "Those are already being moved",
             });
         }
     }
@@ -93,7 +93,7 @@ impl RunningCommands {
         self.commands.waiting()
     }
 
-    /// Epoch milliseconds, to tell how long a command has been running.
+    /// Epoch milliseconds, to tell how long something has been waited for.
     pub fn now(&self) -> i64 {
         #[cfg(test)]
         if let Some(now) = self.clock {
@@ -134,9 +134,9 @@ impl RunningCommands {
     }
 }
 
-/// Take the keys that move a command. Before the modal route, which forgets the
-/// modifiers and would type a `b`; after the authorization card, which owns the
-/// keyboard while it is up. Returns whether the key was used.
+/// Take the keys that move a command or an expert. Before the modal route, which
+/// forgets the modifiers and would type a `b`; after the authorization card,
+/// which owns the keyboard while it is up. Returns whether the key was used.
 pub(super) fn key(ui: &mut Ui, session: Option<&Session>, key: KeyEvent) -> bool {
     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
     let commands = &mut ui.domain.commands;
@@ -178,7 +178,7 @@ pub(super) fn key(ui: &mut Ui, session: Option<&Session>, key: KeyEvent) -> bool
         }
     };
     if !commands.movable().any(|command| command.started == target) {
-        ack(ui, "That command has already ended");
+        ack(ui, "That has already ended");
         return true;
     }
     let asked = match session {
@@ -196,8 +196,8 @@ pub(super) fn key(ui: &mut Ui, session: Option<&Session>, key: KeyEvent) -> bool
 }
 
 /// The rows of the running-status area, or none when nothing is waited for.
-/// Never more than `height`, but always the selected command: what Enter would
-/// move has to be on screen.
+/// Never more than `height`, but always the selected one: what Enter would move
+/// has to be on screen.
 pub(super) fn lines(view: &dyn View, width: usize, height: usize) -> Vec<Line<'static>> {
     let commands = view.commands();
     let now = view.now();
@@ -205,19 +205,18 @@ pub(super) fn lines(view: &dyn View, width: usize, height: usize) -> Vec<Line<'s
         let ms = command.since.map(|since| (now - since).max(0) as u64);
         activity::elapsed(ms)
     };
-    let also = if view.compacting() {
-        ", compacting"
-    } else {
-        ""
+    let mut words = match words(commands) {
+        Some(words) => words,
+        None => return Vec::new(),
     };
-    let head = match commands {
-        [] => return Vec::new(),
-        [only] => activity::running(view, &format!("Running{also}"), &elapsed(only)),
-        _ => {
-            let words = format!("Running {} commands{also}", commands.len());
-            activity::running(view, &words, "")
-        }
+    if view.compacting() {
+        words.push_str(", compacting");
+    }
+    let since = match commands {
+        [only] => elapsed(only),
+        _ => String::new(),
     };
+    let head = activity::running(view, &words, &since);
     // While a card waits for an answer the keys are its own.
     let answering = view.pending_auth().is_some();
     let choice = view.command_choice().filter(|_| !answering);
@@ -247,6 +246,7 @@ pub(super) fn lines(view: &dyn View, width: usize, height: usize) -> Vec<Line<'s
         let mut suffix = match commands {
             [_] => String::new(), // said above
             _ if command.moving => format!(" · {MOVING}"),
+            _ if command.kind == QUEUED => format!(" · queued {}", elapsed(command)),
             _ => format!(" · {}", elapsed(command)),
         };
         if hidden > 0 && at + 1 == first + shown {
@@ -270,6 +270,36 @@ pub(super) fn lines(view: &dyn View, width: usize, height: usize) -> Vec<Line<'s
     lines
 }
 
-const ALL_ENDED: &str = "Those commands have already ended";
+/// What is waited for, in a few words, or nothing.
+fn words(commands: &[Command]) -> Option<String> {
+    let queued = commands.iter().filter(|it| it.kind == QUEUED).count();
+    if let [_] = commands {
+        return Some(["Running", "Queued"][queued].to_string());
+    }
+    let count = |number: usize, one: &str| match number {
+        0 => None,
+        1 => Some(format!("1 {one}")),
+        _ => Some(format!("{number} {one}s")),
+    };
+    let of = |kind| commands.iter().filter(|it| it.kind == kind).count();
+    let experts = count(of(Kind::Expert { began: true }), "expert");
+    // A bare number would be one of what is named before it.
+    let waiting = match &experts {
+        Some(_) if queued > 0 => Some(queued.to_string()),
+        _ => count(queued, "expert"),
+    };
+    let running = [count(of(Kind::Command), "command"), experts];
+    let running: Vec<String> = running.into_iter().flatten().collect();
+    let parts = [
+        (!running.is_empty()).then(|| format!("Running {}", running.join(" and "))),
+        waiting.map(|experts| format!("{experts} queued")),
+    ];
+    let parts: Vec<String> = parts.into_iter().flatten().collect();
+    (!parts.is_empty()).then(|| parts.join(", "))
+}
+
+/// An expert that waits for others to be done
+const QUEUED: Kind = Kind::Expert { began: false };
+const ALL_ENDED: &str = "Those have already ended";
 const INDENT: &str = "   ";
 const MOVING: &str = "Moving to background…";

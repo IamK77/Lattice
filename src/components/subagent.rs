@@ -36,7 +36,7 @@
 //! by then, or where that is written down, so this component adds a note, which
 //! ends nothing and starts no turn.
 
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 
 use super::branch::Branch;
 use crate::contracts::component::{ComponentManifest, EffectSurface, PortDecl, RuntimeKind};
@@ -74,6 +74,13 @@ pub const PERMISSION_WITHDRAWN: &str = "subagent.permission_withdrawn";
 /// The output port of both. An assembly that leads it to no gate lets nobody
 /// answer, and its experts are refused every command they would have to ask for.
 pub const PERMISSION_PORT: &str = "permission";
+
+/// Whether this result of [`ASK`] only says that the expert went on in the
+/// background. Receipts in older ledgers have nothing but the job.
+pub fn is_receipt(result: &Value) -> bool {
+    let only_job = |result: &Map<String, Value>| result.len() == 1 && result.contains_key("job");
+    result["background"] == true || result.as_object().is_some_and(only_job)
+}
 
 /// Whether a call to this tool sends an expert, or did when it was recorded.
 pub fn sends_an_expert(tool: &str) -> bool {
