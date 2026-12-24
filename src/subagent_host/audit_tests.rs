@@ -173,6 +173,15 @@ fn empty_request_batches_still_advance_the_poll_cursor() {
     assert_eq!(*host.0.borrow(), vec![1, 101]);
 }
 
+/// A job around a kernel that no parent waits for.
+fn idle(kernel: &Kernel) -> Job {
+    let body = json!({"job":1,"expert":"worker","prompt":"work"});
+    let work = Work::of("parent", &body, "started").unwrap();
+    let (back, entry) = (kernel.injector("subagent"), kernel.injector("ui"));
+    let limits = Limits::default();
+    Job::new(work, back, entry, None, kernel.stop_handle(), limits)
+}
+
 #[test]
 fn a_closed_input_without_a_reply_is_not_success() {
     let assembly = crate::AssemblyManifest {
@@ -186,7 +195,8 @@ fn a_closed_input_without_a_reply_is_not_success() {
         Default::default(),
     )
     .unwrap();
-    let report = run_expert_turn(&mut kernel, &Mutex::new(JobState::default()), |_| false).unwrap();
+    let job = idle(&kernel);
+    let report = run_expert_turn(&mut kernel, &job, |_| false).unwrap();
     match report.outcome {
         job::ExpertOutcome::Failure(error) => assert_eq!(error["code"], "ask.no_reply"),
         other => panic!("closed input must report failure, got {other:?}"),
@@ -242,7 +252,8 @@ fn a_quiet_expert_waits_for_external_input_instead_of_reporting_an_empty_answer(
         EventDraft::new(ce::USER_MESSAGE, &[], json!({"text":"work"})),
     );
     let mut waits = 0;
-    let answer = run_expert_turn(&mut kernel, &Mutex::new(JobState::default()), |kernel| {
+    let job = idle(&kernel);
+    let answer = run_expert_turn(&mut kernel, &job, |kernel| {
         waits += 1;
         assert_eq!(waits, 1, "one external completion must finish the turn");
         // This callback runs only after the kernel is quiescent. Injecting here

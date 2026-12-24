@@ -1187,7 +1187,8 @@ pub fn standard_at_depth(cfg: &PresetConfig, depth: u64) -> Result<StandardAssem
         sink.config = Some(json!({"installedInstances": installed}));
     }
 
-    list_the_experts(&mut registry, &assembly);
+    let running = running_entry(cfg).id;
+    list_the_experts(&mut registry, &mut assembly, &running);
     check_ask_has_an_answerer(&registry, &assembly)?;
 
     // Every key this assembly uses, whichever component reads it: a model
@@ -1219,12 +1220,20 @@ pub fn standard_at_depth(cfg: &PresetConfig, depth: u64) -> Result<StandardAssem
 /// prompt cache stays valid, but can be sent at once.
 fn list_the_experts(
     registry: &mut HashMap<String, ComponentManifest>,
-    assembly: &AssemblyManifest,
+    assembly: &mut AssemblyManifest,
+    running: &str,
 ) {
-    let mut instances = assembly.instances.values();
+    let mut instances = assembly.instances.values_mut();
     let sender = instances.find(|instance| instance.component == subagent::NAME);
     if let (Some(sender), Some(manifest)) = (sender, registry.get_mut(subagent::NAME)) {
-        manifest.tools = subagent::tool_decls(&subagent::roster(sender.config.as_ref()));
+        let mut models = subagent::models();
+        if models.iter().all(|model| model == running) {
+            models.clear(); // nothing to choose
+        }
+        let roster = subagent::roster(sender.config.as_ref());
+        manifest.tools = subagent::tool_decls(&roster, &models);
+        let config = sender.config.get_or_insert_with(|| json!({}));
+        config["models"] = json!(models);
     }
 }
 
@@ -1569,6 +1578,39 @@ fn expert_definition_config(cfg: &PresetConfig) -> Option<Value> {
         gate: "trust".into(),
         defaults,
     }))
+}
+
+/// What a dialect calls the tokens that went in, where no profile says.
+fn usage_input_field(adapter: &str) -> &'static str {
+    match adapter {
+        "anthropic" | "scripted" => "input_tokens",
+        _ => "prompt_tokens",
+    }
+}
+
+/// Makes a built-in expert for the model that it is sent with. Everything else
+/// is as when the conversation was opened.
+pub fn expert_recipe(cfg: &PresetConfig) -> crate::subagent_host::Recipe {
+    let cfg = cfg.clone();
+    Box::new(move |name, (entry, thinking)| {
+        let expert = EXPERTS.iter().find(|expert| expert.name == name);
+        let expert = expert.ok_or_else(|| format!("there is no built-in expert named {name}"))?;
+        let mut cfg = cfg.clone();
+        cfg.usage_input_field = usage_input_field(&entry.adapter).into();
+        cfg.adapter = entry.adapter.clone();
+        cfg.model = entry.model.clone();
+        cfg.entry_id = Some(entry.id.clone());
+        cfg.base_url = entry.base_url.clone();
+        cfg.key_env = entry.key_env.clone();
+        cfg.profile = entry.profile.clone();
+        cfg.thinking = thinking.clone();
+        let (registry, factories, assembly) = expert_assembly(&cfg, expert)?;
+        Ok(crate::StreamTemplate {
+            registry,
+            factories,
+            assembly,
+        })
+    })
 }
 
 /// The product's expert host, with the same startup credential boundaries as

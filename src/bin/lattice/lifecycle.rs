@@ -58,7 +58,8 @@ pub(crate) fn run_tui(resume: Resume, mut startup: StartupTrace) -> std::io::Res
     // Where a subagent runs. One template per expert, built on the session's
     // thread from the frontend's final model selection.
     let expert_cfg = cfg.clone();
-    let experts: Box<dyn FnOnce() -> lattice::StreamHost + Send> = Box::new(move || {
+    let recipe_cfg = cfg.clone();
+    let streams: Box<dyn FnOnce() -> lattice::StreamHost + Send> = Box::new(move || {
         // Keep the model explicitly selected in setup, including launch-only overrides.
         // Experts disappear after answering; their ledgers remain readable.
         lattice::preset::expert_host(&expert_cfg).with_ledger_path(|stream| {
@@ -72,11 +73,17 @@ pub(crate) fn run_tui(resume: Resume, mut startup: StartupTrace) -> std::io::Res
     // gets the human's y/n, and this is who actually rewires the kernel.
     startup.checkpoint("prepare");
     let tab_config = cfg.clone();
-    let session = Session::spawn_with_subagents(
+    let experts = lattice::session::Experts {
+        streams,
+        host: Box::new(move || {
+            let recipe = lattice::preset::expert_recipe(&recipe_cfg);
+            lattice::subagent_host::SubagentHost::new().with_recipe(Some(recipe))
+        }),
+    };
+    let session = Session::spawn_with_experts(
         "ui",
         Some(lattice::workshop::Workshop::standard()),
-        // Session takes the actual stream from its kernel, not this legacy hint.
-        Some((String::new(), experts)),
+        Some(experts),
         move |render_tx| session_build::build_selected(render_tx, &cfg, selected),
     )
     .map_err(std::io::Error::other)?;
