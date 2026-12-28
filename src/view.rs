@@ -1107,6 +1107,9 @@ fn interrupt(card: &mut ToolCard, event: &EventEnvelope) {
     let by = event.payload["by"].as_str();
     let may_have_run = &event.payload["details"]["mayHaveRun"];
     let not_run = match by {
+        Some("no_provider") if event.payload["tool"] == crate::DEFERRED_DISPATCHER => {
+            Some("the call does not say which tool to run, or with what")
+        }
         Some("no_provider") => Some("no component provides this tool"),
         _ if *may_have_run == false => Some("stopped before it began"),
         _ => None,
@@ -1522,6 +1525,11 @@ mod tests {
                 json!({"by": "no_provider"}),
                 ToolStatus::Cancelled,
                 "Not run: no component provides this tool",
+            ),
+            (
+                json!({"by": "no_provider", "tool": "UseDeferredTool"}),
+                ToolStatus::Cancelled,
+                "Not run: the call does not say which tool to run, or with what",
             ),
         ] {
             let mut entries = Vec::new();

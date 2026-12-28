@@ -1,7 +1,7 @@
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
-use crate::contracts::component::{ComponentManifest, PortDecl, RuntimeKind};
+use crate::contracts::component::{ComponentManifest, PortDecl, RuntimeKind, DEFERRED_DISPATCHER};
 use crate::contracts::core_events as ce;
 use crate::contracts::event::{EventDraft, EventEnvelope, EventTypeDecl};
 use crate::kernel::host::{Component, Ctx};
@@ -15,6 +15,9 @@ mod model_outcome;
 #[path = "minimal_loop_recovery.rs"]
 mod recovery;
 
+#[cfg(test)]
+#[path = "agent_loop_call_tests.rs"]
+mod call_tests;
 #[cfg(test)]
 #[path = "minimal_loop_paging_tests.rs"]
 mod paging_tests;
@@ -273,6 +276,38 @@ impl AgentLoop {
     }
 }
 
+/// What to ask for when the model makes this call.
+///
+/// A dispatcher call carries a DEFERRED tool inside: unwrap mechanically (same
+/// call id, no policy) so routing, gates and results all see a normal call.
+///
+/// The ledger refuses a request without the name of a tool, or with a number or
+/// a boolean for arguments, and one that is not recorded never ends: the round
+/// would wait forever. So a dispatcher call that does not say what to run is
+/// not unwrapped. Nobody provides the dispatcher, and the model hears how to
+/// call it. Any other tool gets such arguments as text, and says itself what it
+/// needs.
+fn request_for(call: &Value) -> Value {
+    let is_scalar = |arguments: &Value| arguments.is_number() || arguments.is_boolean();
+    let mut asked = (&call["tool"], &call["arguments"]);
+    if asked.0 == DEFERRED_DISPATCHER {
+        let inside = (&asked.1["tool"], &asked.1["arguments"]);
+        let is_named = inside
+            .0
+            .as_str()
+            .is_some_and(|name| !name.trim().is_empty());
+        if is_named && !is_scalar(inside.1) {
+            asked = inside;
+        }
+    }
+    let (tool, arguments) = asked;
+    let arguments = match is_scalar(arguments) {
+        true => json!(arguments.to_string()),
+        false => arguments.clone(),
+    };
+    json!({"call": call["id"], "tool": tool, "arguments": arguments})
+}
+
 impl Component for AgentLoop {
     fn restore(&mut self, ctx: &mut Ctx) {
         if let Some(problem) = self.finish.invalid() {
@@ -359,6 +394,7 @@ impl Component for AgentLoop {
                 self.ask(&[&event.id], ctx);
             }
             "model" => {
+                // Calls make up a round, which is over when each of them has ended
                 match event.payload["toolCalls"].as_array() {
                     Some(calls) if !calls.is_empty() => {
                         self.pending_calls = calls
@@ -372,21 +408,7 @@ impl Component for AgentLoop {
                         let mut references =
                             crate::background_aliases::operations::Resolver::default();
                         for call in calls {
-                            // A dispatcher call carries a DEFERRED tool inside:
-                            // unwrap mechanically (same call id, no policy) so
-                            // routing, gates and results all see a normal call
-                            let (tool, arguments) = if call["tool"]
-                                == crate::contracts::component::DEFERRED_DISPATCHER
-                            {
-                                (
-                                    call["arguments"]["tool"].clone(),
-                                    call["arguments"]["arguments"].clone(),
-                                )
-                            } else {
-                                (call["tool"].clone(), call["arguments"].clone())
-                            };
-                            let mut request =
-                                json!({"call": call["id"], "tool": tool, "arguments": arguments});
+                            let mut request = request_for(call);
                             references.normalize(ctx.log(), &mut request);
                             ctx.emit(
                                 "run",
@@ -440,15 +462,13 @@ impl Component for AgentLoop {
                     .collect();
                 let mut freed = false;
                 for call in closed {
-                    match call {
-                        Some(call) => freed |= self.pending_calls.remove(&call),
-                        // A call with no id of its own is only counted, so its
-                        // settlement can only be counted too
-                        None if self.pending_unnamed > 0 => {
-                            self.pending_unnamed -= 1;
-                            freed = true;
-                        }
-                        None => {}
+                    // A call with no id of its own, or with that of another one,
+                    // is only counted, so its settlement can only be counted too
+                    if call.is_some_and(|call| self.pending_calls.remove(&call)) {
+                        freed = true;
+                    } else if self.pending_unnamed > 0 {
+                        self.pending_unnamed -= 1;
+                        freed = true;
                     }
                 }
                 if freed && !self.round_open() {
