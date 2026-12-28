@@ -6,7 +6,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use lattice::components::{operation_policy, skill_library};
 use lattice::{core_events as ce, EventDraft, EventEnvelope, EventLog};
@@ -1105,6 +1105,48 @@ fn a_model_that_ignores_the_limit_is_stopped() {
     let ran = place.run(json!([read(), read(), read(), says("no")]), &args);
     assert_eq!(ran.code, Some(1), "{ran:?}");
     assert_eq!(ran.result()["outcome"], "incomplete");
+}
+
+/// The model writes `name` for `tool`, hears of it, and does it right.
+#[test]
+fn a_call_that_does_not_name_its_tool_does_not_hold_up_the_run() {
+    let place = Place::new();
+    let deferred = |arguments: Value| calls(&[("UseDeferredTool", arguments)]);
+    let read = json!({"path": "notes.txt"});
+    let script = json!([
+        deferred(json!({"name": "Read", "arguments": read.clone()})),
+        deferred(json!({"tool": "Read", "arguments": read})),
+        says("done"),
+    ]);
+    let mut child = place
+        .command(script, &["-p", "x", "--output", "json"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let begun = Instant::now();
+    while child.try_wait().unwrap().is_none() {
+        if begun.elapsed() > PATIENCE {
+            child.kill().unwrap();
+            panic!("it goes on: {:?}", child.wait_with_output().unwrap());
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let ran = Ran::of(child.wait_with_output().unwrap());
+    assert_eq!(ran.code, Some(0), "{ran:?}");
+    assert_eq!(ran.result()["text"], "done");
+    assert_eq!(ran.result()["denied"], json!([]), "nothing was refused");
+    let events = ran.events();
+    assert!(events.iter().all(|event| event.event_type != ce::ERROR));
+    // The end of the program is an interruption, too, but of no call
+    let ended = events.iter().filter(|event| {
+        [ce::INTERRUPTED, ce::TOOL_EXEC_COMPLETED].contains(&event.event_type.as_str())
+            && event.payload["call"].is_string()
+    });
+    let ended: Vec<_> = ended.map(|event| &event.payload).collect();
+    assert_eq!(ended.len(), 2, "{ended:?}");
+    assert_eq!(ended[0]["by"], "no_provider");
+    assert_eq!(ended[1]["status"], "ok");
 }
 
 /// The loop goes on with the turn that was cut off, and with its count.

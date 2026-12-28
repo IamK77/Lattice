@@ -7,6 +7,7 @@ pub(super) use background_refs::BackgroundReferences;
 
 use serde_json::{json, Value};
 
+use crate::contracts::component::DEFERRED_DISPATCHER;
 use crate::contracts::event::EventEnvelope;
 use crate::kernel::log::LogReader;
 use sha2::{Digest, Sha256};
@@ -494,6 +495,15 @@ pub fn interrupted_text(event: &Value) -> String {
         return "[interrupted: rejected] this call ran and answered, but its answer was \
                 not valid and could not be recorded; what it actually did is unknown"
             .to_string();
+    }
+    // The loop leaves a call of the dispatcher as it is if it cannot tell what
+    // to run. That is for the model to put right.
+    if by == "no_provider" && event["tool"] == DEFERRED_DISPATCHER {
+        return format!(
+            "[interrupted: no_provider] this call does not say what to run, so nothing was \
+             done. Call `{DEFERRED_DISPATCHER}` again, with the name of the tool as text in \
+             `tool` and its arguments as an object in `arguments`"
+        );
     }
     // And one where it knows that nothing happened: the request reached nobody.
     // Its component may have died, or the tool had another name before.
