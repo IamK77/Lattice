@@ -87,7 +87,10 @@ impl Watch {
                 self.deny(kind, &payload["call"]);
             }
             ce::INTERRUPTED if payload["by"] == "no_provider" => {
+                // A call of the dispatcher ends like this if it does not say what
+                // to run. No tool is missing then.
                 let tool = payload["tool"].as_str();
+                let tool = tool.filter(|tool| *tool != lattice::DEFERRED_DISPATCHER);
                 if tool.is_some_and(|tool| !self.offered.contains(tool)) {
                     self.deny("not_offered", &payload["call"]);
                 }

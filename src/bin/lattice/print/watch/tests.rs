@@ -75,7 +75,7 @@ fn usage_adds_up_and_stays_unknown_where_nobody_said() {
 fn only_what_does_not_exist_is_reported_as_not_offered() {
     let mut watch = Watch::new(Map::new(), ["Read".to_string()].into());
     let long = format!("X\n::error::{}", "y".repeat(500));
-    for tool in ["Read", &long] {
+    for tool in ["Read", lattice::DEFERRED_DISPATCHER, &long] {
         let request = json!({"call": tool, "tool": tool, "arguments": {}});
         watch.observe(&event(ce::TOOL_EXEC_STARTED, "loop", request));
         let gone = json!({"by": "no_provider", "tool": tool, "call": tool});

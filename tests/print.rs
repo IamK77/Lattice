@@ -1135,10 +1135,13 @@ fn a_call_that_does_not_name_its_tool_does_not_hold_up_the_run() {
     let ran = Ran::of(child.wait_with_output().unwrap());
     assert_eq!(ran.code, Some(0), "{ran:?}");
     assert_eq!(ran.result()["text"], "done");
+    assert_eq!(ran.result()["denied"], json!([]), "nothing was refused");
     let events = ran.events();
     assert!(events.iter().all(|event| event.event_type != ce::ERROR));
+    // The end of the program is an interruption, too, but of no call
     let ended = events.iter().filter(|event| {
-        event.event_type == ce::INTERRUPTED || event.event_type == ce::TOOL_EXEC_COMPLETED
+        [ce::INTERRUPTED, ce::TOOL_EXEC_COMPLETED].contains(&event.event_type.as_str())
+            && event.payload["call"].is_string()
     });
     let ended: Vec<_> = ended.map(|event| &event.payload).collect();
     assert_eq!(ended.len(), 2, "{ended:?}");

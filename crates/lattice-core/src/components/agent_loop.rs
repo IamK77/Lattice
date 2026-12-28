@@ -83,14 +83,15 @@ pub struct AgentLoop {
     material_base: Option<u64>,
     material_saved: u64,
     material_source: Option<crate::kernel::log::ReaderIdentity>,
-    /// WHICH tool calls the current round still waits for, by call id.
+    /// WHICH tool calls the current round still waits for, by call id, and how
+    /// many with each: some services give one id to several calls of an answer.
     ///
     /// A count could not tell one call from another, so a duplicate or late
     /// result counted as progress, and — worse — "have all my results
     /// arrived?" was trivially TRUE whenever the count was zero, so a stray
     /// result outside any round fired a fresh model call on top of an
     /// unanswered one.
-    pending_calls: std::collections::HashSet<String>,
+    pending_calls: std::collections::HashMap<String, usize>,
     /// How many calls in this round carried no id at all. The contract allows
     /// it, and a result for one cannot be matched to anything — so those, and
     /// only those, fall back to being counted.
@@ -140,7 +141,7 @@ impl AgentLoop {
             material_through: 0,
             material_base: None,
             material_saved: 0,
-            pending_calls: std::collections::HashSet::new(),
+            pending_calls: std::collections::HashMap::new(),
             pending_unnamed: 0,
             gathered: Vec::new(),
             only_wait_receipts: false,
@@ -181,6 +182,18 @@ impl AgentLoop {
     /// Whether this round is still waiting on any tool result.
     fn round_open(&self) -> bool {
         !self.pending_calls.is_empty() || self.pending_unnamed > 0
+    }
+
+    /// One of the calls with this id has ended. False if none was open.
+    fn end_call(&mut self, id: &str) -> bool {
+        let Some(open) = self.pending_calls.get_mut(id) else {
+            return false;
+        };
+        *open -= 1;
+        if *open == 0 {
+            self.pending_calls.remove(id);
+        }
+        true
     }
 
     fn ask(&mut self, causes: &[&str], ctx: &mut Ctx) {
@@ -290,15 +303,17 @@ impl AgentLoop {
 fn request_for(call: &Value) -> Value {
     let is_scalar = |arguments: &Value| arguments.is_number() || arguments.is_boolean();
     let mut asked = (&call["tool"], &call["arguments"]);
-    if asked.0 == DEFERRED_DISPATCHER {
+    // Now and then a model wraps a call twice
+    while asked.0 == DEFERRED_DISPATCHER {
         let inside = (&asked.1["tool"], &asked.1["arguments"]);
         let is_named = inside
             .0
             .as_str()
             .is_some_and(|name| !name.trim().is_empty());
-        if is_named && !is_scalar(inside.1) {
-            asked = inside;
+        if !is_named || is_scalar(inside.1) {
+            break;
         }
+        asked = inside;
     }
     let (tool, arguments) = asked;
     let arguments = match is_scalar(arguments) {
@@ -397,11 +412,16 @@ impl Component for AgentLoop {
                 // Calls make up a round, which is over when each of them has ended
                 match event.payload["toolCalls"].as_array() {
                     Some(calls) if !calls.is_empty() => {
-                        self.pending_calls = calls
-                            .iter()
-                            .filter_map(|call| call["id"].as_str().map(str::to_string))
-                            .collect();
-                        self.pending_unnamed = calls.len() - self.pending_calls.len();
+                        self.pending_calls.clear();
+                        self.pending_unnamed = 0;
+                        for call in calls {
+                            match call["id"].as_str() {
+                                Some(id) => {
+                                    *self.pending_calls.entry(id.to_string()).or_default() += 1;
+                                }
+                                None => self.pending_unnamed += 1,
+                            }
+                        }
                         self.gathered.clear();
                         self.only_wait_receipts = true;
                         self.finish.round_started(&event.id);
@@ -462,13 +482,15 @@ impl Component for AgentLoop {
                     .collect();
                 let mut freed = false;
                 for call in closed {
-                    // A call with no id of its own, or with that of another one,
-                    // is only counted, so its settlement can only be counted too
-                    if call.is_some_and(|call| self.pending_calls.remove(&call)) {
-                        freed = true;
-                    } else if self.pending_unnamed > 0 {
-                        self.pending_unnamed -= 1;
-                        freed = true;
+                    match call {
+                        Some(call) => freed |= self.end_call(&call),
+                        // A call with no id of its own is only counted, so its
+                        // settlement can only be counted too
+                        None if self.pending_unnamed > 0 => {
+                            self.pending_unnamed -= 1;
+                            freed = true;
+                        }
+                        None => {}
                     }
                 }
                 if freed && !self.round_open() {
@@ -486,7 +508,7 @@ impl Component for AgentLoop {
                 // duplicate, or one arriving after the round closed, is not
                 // progress — and must not be mistaken for the round finishing.
                 let answered = event.payload["call"].as_str().unwrap_or_default();
-                if !self.pending_calls.remove(answered) {
+                if !self.end_call(answered) {
                     if self.pending_unnamed == 0 {
                         return; // a duplicate, or one arriving after the round closed
                     }

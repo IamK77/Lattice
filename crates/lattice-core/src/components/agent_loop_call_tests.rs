@@ -130,7 +130,8 @@ impl Turn {
             && self.of(ce::TURN_COMPLETED).len() == 1
     }
 
-    /// What the model hears of each call, in the order in which they end.
+    /// What the loop hands on about each call, in the order in which they end,
+    /// in the words of the adapters.
     fn told(&self) -> Vec<String> {
         let ask = self.of(ce::MODEL_CALL_STARTED)[1];
         let parts = ask.payload["input"]["parts"].as_array().unwrap();
@@ -170,6 +171,7 @@ fn a_deferred_call_that_does_not_say_what_to_run_is_explained_to_the_model() {
         deferred(json!({"tool": "act", "arguments": 5})),
         deferred(json!({"tool": "act", "arguments": true})),
         deferred(json!({"tool": "act", "arguments": false})),
+        deferred(json!({"tool": DEFERRED_DISPATCHER, "arguments": {"name": "act"}})),
         deferred(json!({})),
         deferred(json!(null)),
         deferred(json!(5)),
@@ -224,6 +226,11 @@ fn a_deferred_call_that_names_its_tool_goes_there() {
         ),
         (json!({"tool": "act", "arguments": "{}"}), json!("{}")),
         (json!({"tool": "act"}), json!(null)),
+        (
+            json!({"tool": DEFERRED_DISPATCHER,
+                "arguments": {"tool": "act", "arguments": {"y": 3}}}),
+            json!({"y": 3}),
+        ),
     ] {
         let turn = turn(json!([
             call("deferred", DEFERRED_DISPATCHER, inner),
