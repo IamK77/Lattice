@@ -721,6 +721,38 @@ fn a_server_that_cannot_be_used_is_said_and_does_not_stop_the_others() {
     assert!(states(&events, "resting").is_empty(), "the person knows");
 }
 
+/// A model took the limit of the file tools for one of every tool, and never
+/// called one of a server that could have looked elsewhere.
+#[test]
+fn the_limit_of_the_file_tools_is_not_told_as_one_of_a_server() {
+    if own_home::ran_in_own_home() {
+        return;
+    }
+    let home = Home::new();
+    home.add("db", &["say"], json!({"allow": ["say"]}));
+    std::env::set_var("LATTICE_SCRIPTED", "1");
+    let mut cfg = PresetConfig::from_env();
+    cfg.mcp = Some(home.files());
+    let told = |tools: &[&str]| {
+        let run = preset::Unattended {
+            tools: tools.iter().map(|tool| tool.to_string()).collect(),
+            ..Default::default()
+        };
+        let (_, _, assembly) = preset::unattended_assembly(&cfg, "/here", &run).unwrap();
+        let gate = assembly.instances["ctx"].config.as_ref().unwrap();
+        let told = gate["profile"]["systemPromptSupplement"].as_str();
+        told.unwrap().to_string()
+    };
+    let limit = "- Your own file tools read and search in /here, and not outside it.";
+    let with = told(&["mcp__db__say"]);
+    let whole = format!("{limit} That limit is theirs: a tool of an MCP server has its own.\n");
+    assert!(with.contains(&whole), "{with}");
+    assert!(with.contains("these tools of MCP servers: `mcp__db__say`"));
+    let without = told(&[]);
+    assert!(without.contains(&format!("{limit}\n")), "{without}");
+    assert!(!without.contains("MCP"), "{without}");
+}
+
 /// The rules that make them ask are not in it.
 #[test]
 fn an_assembly_of_one_s_own_goes_without_servers_and_says_so() {
