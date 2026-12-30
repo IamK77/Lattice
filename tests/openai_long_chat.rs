@@ -144,16 +144,28 @@ impl Seen {
         .find_map(Value::as_str)
     }
 
-    fn most(&self) -> u64 {
+    /// OpenAI's own compaction, which an item at the end of the input asks for.
+    fn compacts(&self) -> bool {
+        let last = self.body["input"].as_array().and_then(|input| input.last());
+        last.is_some_and(|item| item["type"] == "compaction_trigger")
+    }
+
+    /// The output limit. Only that compaction may come without one.
+    fn limit(&self) -> Option<u64> {
         let inner = &self.body["generation_config"];
-        [
+        let limit = [
             &self.body["max_tokens"],
             &self.body["max_output_tokens"],
             &inner["max_output_tokens"],
         ]
         .into_iter()
-        .find_map(Value::as_u64)
-        .unwrap()
+        .find_map(Value::as_u64);
+        assert!(limit.is_some() || self.compacts(), "{}", self.body);
+        limit
+    }
+
+    fn most(&self) -> u64 {
+        self.limit().unwrap()
     }
 }
 
@@ -167,6 +179,14 @@ impl Service {
         if let Some(why) = (self.refuses)(&seen.body) {
             return Err(why.into());
         }
+        // In the words of OpenAI, 2026-12-29
+        if seen.compacts() && seen.limit().is_some_and(|most| most < 20_000) {
+            return Err(
+                "'compaction_trigger' requires 'max_output_tokens' to be at least 20000 when \
+                 specified."
+                    .into(),
+            );
+        }
         let effort = match seen.effort() {
             _ if switch["type"] == "disabled" => "none",
             Some(word) if self.efforts.contains(&word) => word,
@@ -175,7 +195,7 @@ impl Service {
         };
         // In the words people report from DeepSeek:
         // <https://github.com/can1357/oh-my-pi/issues/13135>.
-        let (window, input, most) = (self.window, seen.input, seen.most());
+        let (window, input, most) = (self.window, seen.input, seen.limit().unwrap_or(0));
         if input + most > window {
             let all = input + most;
             return Err(format!(
@@ -205,24 +225,25 @@ impl Service {
                     path => panic!("unexpected address: {path}"),
                 };
                 let told = [&body["messages"][0], &body["instructions"], &body["system"]];
-                let last = body["input"].as_array().and_then(|input| input.last());
-                let summary = told.iter().any(|t| t.to_string().contains("You condense"))
-                    || last.is_some_and(|item| item["type"] == "compaction_trigger");
-                let script = &mut scripts[usize::from(summary)];
-                let next = script.front().expect("the script covers every request");
+                let told = told.iter().any(|t| t.to_string().contains("You condense"));
                 let mut request = Seen {
-                    summary,
-                    input: match self.per_byte {
-                        0 => next.input,
-                        tokens => tokens * body.to_string().len() as u64,
-                    },
+                    summary: false,
+                    input: 0,
                     body,
                     refused: false,
+                };
+                request.summary = told || request.compacts();
+                let script = &mut scripts[usize::from(request.summary)];
+                let next = script.front().expect("the script covers every request");
+                request.input = match self.per_byte {
+                    0 => next.input,
+                    tokens => tokens * request.body.to_string().len() as u64,
                 };
                 let (status, answer) = match self.judge(&request) {
                     Ok(thought) => {
                         let reply = script.pop_front().unwrap().at(request.input);
-                        let cut = thought >= request.most() && !reply.sealed;
+                        let cut = request.limit().is_some_and(|most| thought >= most);
+                        let cut = cut && !reply.sealed;
                         (200, stream(&reply, cut))
                     }
                     Err(message) => {

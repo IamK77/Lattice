@@ -533,7 +533,6 @@ pub fn condenser_config(entry: &crate::models::Entry) -> Value {
     // summary.
     let max_tokens = match entry.adapter.as_str() {
         "interactions" => 8192,
-        _ if native => 1024,
         // No more than a reply asks for, and than is free when a summary is due
         _ => 8192
             .min(entry.max_output().unwrap_or(4096))
@@ -548,7 +547,8 @@ pub fn condenser_config(entry: &crate::models::Entry) -> Value {
         "model": entry.model,
         "baseUrl": entry.base_url,
         "apiKeyEnv": entry.key_env,
-        "maxTokens": max_tokens,
+        // A native compaction is asked for without a limit
+        "maxTokens": (!native).then_some(max_tokens),
         "compactionProtocol": if native { json!("trigger") } else { Value::Null },
         "system": if native { Value::Null } else { json!(CONDENSER_SYSTEM) },
         // Same component as the main brain, so it carries the same fragment —
@@ -1883,6 +1883,7 @@ mod tests {
         let config = condenser_config(&model);
         assert_eq!(config["compactionProtocol"], "trigger");
         assert!(config["system"].is_null());
+        assert!(config["maxTokens"].is_null());
         assert_eq!(config["baseUrl"], model.base_url);
         for base in [
             "https://api.groq.com/openai/v1",

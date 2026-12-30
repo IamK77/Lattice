@@ -52,6 +52,7 @@ release. Published artifacts and their publication dates are recorded in
 
 ### Fixed
 
+- A long conversation goes on when it is time to compact it, with OpenAI's own Responses endpoint and with any gateway in that format that is not among the [known compatible services](docs/guides/model-providers.md). The request for the compaction set an output limit of 1024 tokens, and OpenAI refuses one below 20,000 there, so each compaction failed and the conversation stopped when its context was nearly full. The request has no limit now. To go on with a conversation that has stopped, open it in the terminal and enter `/compact`.
 - A conversation goes on when the model calls `UseDeferredTool` without saying which tool to run. The model is told how to call it, and can try again. Before, the turn never ended: `lattice -p` did not exit, and in the terminal neither `Esc` nor a new message helped. The same went for two calls with the same id when nobody provides their tools, and for a call with a number or a boolean for arguments, which only a model adapter of your own lets through.
 - When the model calls a tool that is not there any more, it is told that nothing was done. Before, it was told that the outcome is unknown.
 - `lattice serve` no longer offers experts to the model. Nothing there runs them, so the answer never came, and a turn that waited for one never ended.

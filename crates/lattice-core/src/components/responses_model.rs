@@ -295,6 +295,11 @@ impl Component for ResponsesModel {
                         .remove("reasoning");
                 }
                 if trigger_compact {
+                    // OpenAI refuses a limit below 20,000 here, and decides
+                    // itself how much to write when there is none.
+                    body.as_object_mut()
+                        .expect("request object")
+                        .remove("max_output_tokens");
                     declare_compaction_web_history(&mut body);
                     body["input"]
                         .as_array_mut()
