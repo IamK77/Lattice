@@ -297,6 +297,16 @@ fn a_failed_compaction_is_tried_again_only_if_it_holds_up_the_conversation() {
         assert!(log.blocks(), "{cause:?}");
     }
 
+    // The gate failed when the conversation was opened, and then it did not
+    let gate = json!({"component": "ctx"});
+    let failed = json!({"code": "core.component_failed", "message": "x", "detail": gate});
+    log.record(ce::ERROR, "", failed, "core");
+    assert!(!log.blocks(), "nobody is there to compact");
+    let opened = json!({"lattice": "2026-01-01T00:00:00Z", "resumed": "2026-01-01T00:00:00Z",
+        "fromSeq": 1});
+    log.record(ce::STREAM_RESUMED, "", opened, "core");
+    assert!(log.blocks());
+
     // Somebody chose another model in the terminal
     let chosen = json!({"channel": context_gate::MODEL_CHANNEL, "model": "other"});
     log.record(ce::EXTERNAL_INPUT, "", chosen, "ui");
@@ -337,6 +347,7 @@ fn an_attempt_to_compact_ends_in_every_way_there_is() {
     let decision = |action: &str| json!({"scale": "manual", "action": action});
     let gone = |code: &str| json!({"code": code, "message": "x", "detail": {"component": "ctx"}});
     let crashed = json!({"component": "ctx", "detail": "x"});
+    let refused = json!({"code": "core.audit_rejected", "message": "x", "detail": {}});
     let summary = json!({"covers": [], "text": "x"});
     let interrupted = json!({"by": "deadline"});
     let error = || (ce::ERROR, gone("core.component_failed"), "core");
@@ -360,6 +371,7 @@ fn an_attempt_to_compact_ends_in_every_way_there_is() {
         (false, error(), None),
         (true, error(), None),
         (true, (ce::COMPONENT_CRASHED, crashed, "core"), None),
+        (true, (ce::ERROR, refused, "core"), None),
     ] {
         let mut log = Compacted::new();
         let mut attempt = compaction::Attempt::default();
@@ -371,7 +383,21 @@ fn an_attempt_to_compact_ends_in_every_way_there_is() {
         let request = json!({"channel": context_gate::COMPACT_CHANNEL});
         let mut last = log.record(ce::EXTERNAL_INPUT, "", request, "ui");
         assert!(!is_over(&log, &last));
-        // Something else that ends meanwhile
+        // Something else that ends meanwhile, or breaks
+        for (kind, what) in [
+            (
+                ce::COMPONENT_CRASHED,
+                json!({"component": "cmodel", "detail": "x"}),
+            ),
+            (
+                ce::ERROR,
+                json!({"code": "core.component_failed", "message": "x",
+                    "detail": {"component": "cmodel"}}),
+            ),
+        ] {
+            let broken = log.record(kind, "", what, "core");
+            assert!(!is_over(&log, &broken));
+        }
         let other = log.call("", false);
         let other = log.record(ce::INTERRUPTED, &other, json!({"by": "user"}), "core");
         assert!(!is_over(&log, &other));
@@ -392,5 +418,5 @@ fn an_attempt_to_compact_ends_in_every_way_there_is() {
     let reader = log.0.reader();
     let end = reader.get(&end).unwrap().unwrap();
     let mut attempt = compaction::Attempt::default();
-    assert!(compaction::gate_is_gone(&end) && attempt.is_over(&reader, &end).unwrap());
+    assert!(attempt.is_over(&reader, &end).unwrap());
 }

@@ -6,23 +6,27 @@ use lattice::components::context_gate::{CompactionObserver, COMPACT_CHANNEL, DEC
 use lattice::{core_events as ce, view, EventDraft, EventEnvelope, LogReader};
 use serde_json::json;
 
-use super::watch;
+use super::{since_opened, watch};
 
 /// Whether this conversation stands still until it is compacted: the gate
 /// turned its last turn away, and does not try by itself. Why it did says less:
 /// somebody may have stopped a turn that waited for another attempt.
+///
+/// Not without the gate: nobody would answer the request, and the run would
+/// wait for good.
 pub(super) fn blocks(reader: &LogReader) -> std::io::Result<bool> {
     let last = reader.scan_back_types(&[ce::TURN_COMPLETED], |turn, _| Ok(Some(turn.clone())))?;
     for cause in last.iter().flat_map(|turn| &turn.causes) {
         if reader.get(cause)?.is_some_and(|cause| by_gate(&cause)) {
-            return Ok(failure(reader)?.is_some());
+            let gone = since_opened(reader)?.iter().any(gate_is_gone);
+            return Ok(!gone && failure(reader)?.is_some());
         }
     }
     Ok(false)
 }
 
 /// Nobody answers a request for a compaction then. A task still gets an ending.
-pub(super) fn gate_is_gone(event: &EventEnvelope) -> bool {
+fn gate_is_gone(event: &EventEnvelope) -> bool {
     let component = match event.event_type.as_str() {
         ce::COMPONENT_CRASHED => &event.payload["component"],
         ce::ERROR => &event.payload["detail"]["component"],
@@ -57,9 +61,14 @@ impl Attempt {
             return Ok(gate_is_gone(event));
         };
         let lapsed = match event.event_type.as_str() {
-            // Maybe of the gate, and then nothing else comes. If not, the gate
-            // keeps the task until the attempt is over.
-            ce::ERROR | ce::COMPONENT_CRASHED => return Ok(true),
+            ce::ERROR | ce::COMPONENT_CRASHED if gate_is_gone(event) => return Ok(true),
+            // Of another component. If it was at work on this, the interruption
+            // of its call comes next.
+            ce::COMPONENT_CRASHED => return Ok(false),
+            ce::ERROR if event.payload["code"] == "core.component_failed" => return Ok(false),
+            // Something was refused, and nothing else may come of the attempt.
+            // If it does, the gate keeps the task until then.
+            ce::ERROR => return Ok(true),
             SUMMARY => false,
             DECISION if event.payload["action"] == "condense" => return Ok(false),
             DECISION => event.payload["action"] != "suspend",

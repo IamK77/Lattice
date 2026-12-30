@@ -314,7 +314,7 @@ impl Follow<'_> {
             return (Outcome::Broken, None, Some(problem));
         }
         let message = EventDraft::new(ce::USER_MESSAGE, &[], json!({"text": task}));
-        let blocked = match self.blocked() {
+        let blocked = match compaction::blocks(&self.driver.reader()) {
             Ok(blocked) => blocked,
             Err(error) => return unreadable(error),
         };
@@ -409,15 +409,6 @@ impl Follow<'_> {
             Some(task) => watch::follows(&self.driver.reader(), &turn.event, task),
             None => Ok(false),
         }
-    }
-
-    fn blocked(&self) -> std::io::Result<bool> {
-        let reader = self.driver.reader();
-        if !compaction::blocks(&reader)? {
-            return Ok(false);
-        }
-        let early = since_opened(&reader)?;
-        Ok(!early.iter().any(compaction::gate_is_gone))
     }
 
     fn broken_from_the_start(&mut self) -> Option<String> {
