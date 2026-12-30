@@ -71,6 +71,7 @@ release. Published artifacts and their publication dates are recorded in
 - With `lattice -p --max-tool-rounds N`, the request after the last round still has its tools, and says that the model must not call them. Before, the tools were left out. Newer Claude models then refused the request, Lattice had to send it again without their earlier thinking, and neither Anthropic nor OpenAI could read anything from the prompt cache. Services that are not known to understand this, or that refuse it, get the request without tools, as before; see [Model providers](docs/guides/model-providers.md#compatibility-limits). The same goes for `finish.maxToolRounds` in an assembly of your own, unless it has finish tools.
 - `Edit` and `Write` read a file again right before they write it. If somebody else, or another call of the same turn, has changed it, they start again with what is there then. Before, that change was lost. A save in the very last moment can still be.
 - `Write` to a path that turns back, such as `a/b/../file`, no longer creates `a/b`.
+- With `lattice -p`, the model is no longer told that it may read the working directory and nothing outside it. That is a limit of Lattice's own file tools, but models also took it for one of the MCP servers that you allow, and did not call them. What is allowed has not changed.
 
 ## [0.4.0]
 
