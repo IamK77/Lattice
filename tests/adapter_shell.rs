@@ -789,6 +789,7 @@ fn responses_trigger_compact_requires_terminal_sealed_output() {
         assert!(body.get("prompt_cache_key").is_none());
         assert_eq!(body["input"].as_array().unwrap().last().unwrap()["type"], "compaction_trigger");
         assert_eq!(body["instructions"], "RULES");
+        assert!(body.get("max_output_tokens").is_none(), "OpenAI refuses a limit below 20,000 here: {body}");
         assert!(body.get("reasoning").is_none(), "native compaction must not inherit the condenser's thinking setting: {body}");
     }
 }
