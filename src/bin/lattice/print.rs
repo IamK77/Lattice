@@ -100,6 +100,7 @@ fn go(prepared: Prepared, notes: &Pipe) -> i32 {
         veil: Veil::new(secrets),
         rounds,
         open_rounds,
+        lapsed: None,
     };
     let (mut outcome, text, mut problem) = follow.turn(task);
     // Commands and components are wound down here
@@ -300,6 +301,8 @@ struct Follow<'a> {
     veil: Veil,
     rounds: Option<usize>,
     open_rounds: usize,
+    /// Why the attempt of this run to compact came to nothing
+    lapsed: Option<String>,
 }
 
 impl Follow<'_> {
@@ -311,13 +314,13 @@ impl Follow<'_> {
             return (Outcome::Broken, None, Some(problem));
         }
         let message = EventDraft::new(ce::USER_MESSAGE, &[], json!({"text": task}));
-        let blocked = match compaction::blocks(&self.driver.reader()) {
+        let blocked = match self.blocked() {
             Ok(blocked) => blocked,
             Err(error) => return unreadable(error),
         };
         // The task waits for the attempt. The gate says what comes of it:
-        // without a summary it turns the task away, unless this run has a model
-        // with more room.
+        // without a summary it turns the task away, unless there is room for it
+        // in the context window of this run.
         let mut waiting = None;
         let started = if blocked {
             let text = "this conversation is almost too long for the model, and compacting it \
@@ -343,7 +346,8 @@ impl Follow<'_> {
                             Err(error) => return unreadable(error),
                             Ok(false) => {}
                             Ok(true) => {
-                                let (_, message) = waiting.take().expect("the task waits");
+                                let (attempt, message) = waiting.take().expect("the task waits");
+                                self.lapsed = attempt.lapsed;
                                 if let Err(error) = self.driver.inject("ui", "user", message) {
                                     return over(error);
                                 }
@@ -383,7 +387,7 @@ impl Follow<'_> {
             }
             match self.driver.wait_turn(self.after, Duration::ZERO) {
                 Ok(turn) => match self.ours(&turn) {
-                    Ok(true) => return ending(self.driver, turn),
+                    Ok(true) => return ending(self.driver, turn, self.lapsed.as_deref()),
                     // Work left over from before this run, or a wake
                     Ok(false) => {
                         self.after = turn.event.seq;
@@ -405,6 +409,15 @@ impl Follow<'_> {
             Some(task) => watch::follows(&self.driver.reader(), &turn.event, task),
             None => Ok(false),
         }
+    }
+
+    fn blocked(&self) -> std::io::Result<bool> {
+        let reader = self.driver.reader();
+        if !compaction::blocks(&reader)? {
+            return Ok(false);
+        }
+        let early = since_opened(&reader)?;
+        Ok(!early.iter().any(compaction::gate_is_gone))
     }
 
     fn broken_from_the_start(&mut self) -> Option<String> {
@@ -488,7 +501,8 @@ fn since_opened(reader: &LogReader) -> std::io::Result<Vec<EventEnvelope>> {
     Ok(failures)
 }
 
-fn ending(driver: &StreamDriver, turn: TurnEnd) -> Ending {
+/// `lapsed` says why an attempt to compact came to nothing, if this run made one.
+fn ending(driver: &StreamDriver, turn: TurnEnd, lapsed: Option<&str>) -> Ending {
     let reply = turn.reply.map(|reply| reply.payload).unwrap_or_default();
     let text = reply["text"].as_str().map(str::to_string);
     let reader = driver.reader();
@@ -518,7 +532,7 @@ fn ending(driver: &StreamDriver, turn: TurnEnd) -> Ending {
             let compaction = || {
                 causes
                     .iter()
-                    .find_map(|cause| compaction::problem(&reader, cause))
+                    .find_map(|cause| compaction::problem(&reader, cause, lapsed))
             };
             let problem = late
                 .or_else(compaction)

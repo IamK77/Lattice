@@ -145,7 +145,7 @@ fn a_run_goes_on_after_a_native_compaction_that_failed() {
     each_run_tries_once("responses", "http://gateway.example/v1", sealed);
 }
 
-/// What the message advises helps although the compaction fails again.
+/// The gate has the last word about the task, not the attempt.
 #[test]
 fn a_run_with_more_room_goes_on_without_a_summary() {
     if own_home::ran_in_own_home() {

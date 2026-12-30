@@ -8,17 +8,27 @@ use serde_json::json;
 
 use super::watch;
 
-/// Whether this conversation stands still until it is compacted: its last turn
-/// ended because that had failed, and nothing has changed since.
+/// Whether this conversation stands still until it is compacted: the gate
+/// turned its last turn away, and does not try by itself. Why it did says less:
+/// somebody may have stopped a turn that waited for another attempt.
 pub(super) fn blocks(reader: &LogReader) -> std::io::Result<bool> {
     let last = reader.scan_back_types(&[ce::TURN_COMPLETED], |turn, _| Ok(Some(turn.clone())))?;
     for cause in last.iter().flat_map(|turn| &turn.causes) {
-        let cause = reader.get(cause)?;
-        if cause.is_some_and(|cause| turned_away(&cause) == Some("failed")) {
+        if reader.get(cause)?.is_some_and(|cause| by_gate(&cause)) {
             return Ok(failure(reader)?.is_some());
         }
     }
     Ok(false)
+}
+
+/// Nobody answers a request for a compaction then. A task still gets an ending.
+pub(super) fn gate_is_gone(event: &EventEnvelope) -> bool {
+    let component = match event.event_type.as_str() {
+        ce::COMPONENT_CRASHED => &event.payload["component"],
+        ce::ERROR => &event.payload["detail"]["component"],
+        _ => return false,
+    };
+    component == "ctx"
 }
 
 /// One attempt, as `/compact` asks for it.
@@ -26,46 +36,70 @@ pub(super) fn request() -> EventDraft {
     EventDraft::new(ce::EXTERNAL_INPUT, &[], json!({"channel": COMPACT_CHANNEL}))
 }
 
-/// The one that was asked for, by the event it is recorded as.
+/// The one that was asked for.
 #[derive(Default)]
-pub(super) struct Attempt(Option<String>);
+pub(super) struct Attempt {
+    /// The event it is recorded as
+    request: Option<String>,
+    /// Why it came to nothing without failing: it ran out of time, say. The
+    /// failure on record is an older one then.
+    pub lapsed: Option<String>,
+}
 
 impl Attempt {
     /// Whether the attempt is over with this event, however it went.
     pub fn is_over(&mut self, reader: &LogReader, event: &EventEnvelope) -> std::io::Result<bool> {
-        let Some(request) = &self.0 else {
+        let Some(request) = &self.request else {
             let is_it = event.event_type == ce::EXTERNAL_INPUT
                 && event.source == "ui"
                 && event.payload["channel"] == COMPACT_CHANNEL;
-            self.0 = is_it.then(|| event.id.clone());
-            return Ok(false);
+            self.request = is_it.then(|| event.id.clone());
+            return Ok(gate_is_gone(event));
         };
-        match event.event_type.as_str() {
+        let lapsed = match event.event_type.as_str() {
             // Maybe of the gate, and then nothing else comes. If not, the gate
             // keeps the task until the attempt is over.
             ce::ERROR | ce::COMPONENT_CRASHED => return Ok(true),
-            SUMMARY | ce::INTERRUPTED => {}
-            DECISION if event.payload["action"] != "condense" => {}
+            SUMMARY => false,
+            DECISION if event.payload["action"] == "condense" => return Ok(false),
+            DECISION => event.payload["action"] != "suspend",
+            ce::INTERRUPTED => true,
             _ => return Ok(false),
+        };
+        let over = watch::follows(reader, event, request)?;
+        if over && lapsed {
+            let why = event.reason.clone();
+            self.lapsed = Some(why.unwrap_or_else(|| "it was interrupted".into()));
         }
-        watch::follows(reader, event, request)
+        Ok(over)
     }
+}
+
+fn by_gate(event: &EventEnvelope) -> bool {
+    event.event_type == ce::INTERRUPTED && event.payload["by"] == "context"
 }
 
 /// Why the gate turned a request away, if that is what this event says.
 fn turned_away(event: &EventEnvelope) -> Option<&str> {
-    let by_gate = event.event_type == ce::INTERRUPTED && event.payload["by"] == "context";
-    by_gate.then(|| event.payload["cause"].as_str())?
+    by_gate(event).then(|| event.payload["cause"].as_str())?
 }
 
 /// What to say of a turn that ended with this event. What the gate itself says
-/// is for the terminal: there is no `/compact` here.
-pub(super) fn problem(reader: &LogReader, event: &EventEnvelope) -> Option<String> {
-    const ELSE: &str = "choose a model with a larger context window, or start a new conversation";
+/// is for the terminal: there is no `/compact` here. And another model helps
+/// here only as long as nobody has chosen one in the terminal, because the gate
+/// goes by the window of that one.
+pub(super) fn problem(
+    reader: &LogReader,
+    event: &EventEnvelope,
+    lapsed: Option<&str>,
+) -> Option<String> {
+    const ELSE: &str = "open it in the terminal to choose a model with a larger context window, \
+                        or start a new conversation";
     Some(match turned_away(event)? {
         "failed" => {
-            let failure = failure(reader).ok().flatten();
-            let why = failure.unwrap_or_else(|| "no reason was recorded".into());
+            let recorded = || failure(reader).ok().flatten();
+            let why = lapsed.map(str::to_string).or_else(recorded);
+            let why = why.unwrap_or_else(|| "no reason was recorded".into());
             format!(
                 "the conversation is almost too long for the model, and compacting it failed. \
                  Continue it with --resume to try that once more, {ELSE}. The reason: {why}"
