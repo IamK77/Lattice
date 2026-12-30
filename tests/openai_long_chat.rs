@@ -8,6 +8,8 @@
 
 #[path = "common/own_home.rs"]
 mod own_home;
+#[path = "openai_long_chat/print_resume.rs"]
+mod print_resume;
 #[path = "openai_long_chat/round_limit.rs"]
 mod round_limit;
 #[path = "openai_long_chat/system_prompt.rs"]

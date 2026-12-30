@@ -54,6 +54,7 @@ release. Published artifacts and their publication dates are recorded in
 
 - A conversation goes on when the model calls `UseDeferredTool` without saying which tool to run. The model is told how to call it, and can try again. Before, the turn never ended: `lattice -p` did not exit, and in the terminal neither `Esc` nor a new message helped. The same went for two calls with the same id when nobody provides their tools, and for a call with a number or a boolean for arguments, which only a model adapter of your own lets through.
 - When the model calls a tool that is not there any more, it is told that nothing was done. Before, it was told that the outcome is unknown.
+- `lattice -p` can go on with a conversation after compacting it has failed. Each run with `--resume` or `-c` tries that once more, and goes on with the task if it works. Before, every run ended with an error that told you to use `/compact`, which `-p` does not have. When it fails again, the error says why, and what you can do. See [Scripts and CI](docs/guides/scripts-and-ci.md#go-on-with-a-conversation).
 - `lattice serve` no longer offers experts to the model. Nothing there runs them, so the answer never came, and a turn that waited for one never ended.
 - `Esc` stops an expert that the conversation is waiting for. Before, nothing happened until the expert was done.
 - Saving a model or a preference is no longer refused with `is being edited` when nobody edits it. This happened when Lattice started a program at the same moment.

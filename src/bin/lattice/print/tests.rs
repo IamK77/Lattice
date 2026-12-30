@@ -1,4 +1,5 @@
 use super::*;
+use lattice::components::context_gate;
 use lattice::EventLog;
 
 #[test]
@@ -215,7 +216,7 @@ fn what_a_late_model_had_written_is_kept_but_is_no_answer() {
     let task = EventDraft::new(ce::USER_MESSAGE, &[], json!({"text": "x"}));
     driver.inject("ui", "user", task).unwrap();
     let turn = driver.wait_turn(0, Duration::from_secs(30)).unwrap();
-    let (outcome, text, problem) = ending(&driver, turn);
+    let (outcome, text, problem) = ending(&driver, turn, None);
     assert_eq!(outcome, Outcome::Unanswered);
     assert_eq!(outcome.exit_code(), 1);
     assert_eq!(text.as_deref(), Some("half an ans"));
@@ -223,4 +224,199 @@ fn what_a_late_model_had_written_is_kept_but_is_no_answer() {
         problem.as_deref(),
         Some("the model did not answer within 1ms")
     );
+}
+
+/// A ledger with the events of the context gate, written by hand.
+struct Compacted(EventLog);
+
+impl Compacted {
+    fn new() -> Self {
+        let mut types = ce::core_event_decls();
+        types.extend(context_gate::manifest().events);
+        Self(EventLog::open(types, "s", None).unwrap())
+    }
+
+    fn record(&mut self, kind: &str, cause: &str, what: serde_json::Value, by: &str) -> String {
+        let causes = [cause];
+        let causes = if cause.is_empty() { &[][..] } else { &causes };
+        let draft = EventDraft::new(kind, causes, what).with_reason("because");
+        self.0.append(draft, by).unwrap().id
+    }
+
+    /// A call to the model of the conversation, or to the one that compacts.
+    fn call(&mut self, cause: &str, compacts: bool) -> String {
+        let mut request = json!({"model": "m", "input": {"parts": [], "fingerprint": "f"}});
+        if compacts {
+            request["purpose"] = json!(context_gate::CONDENSE_PURPOSE);
+        }
+        self.record(ce::MODEL_CALL_STARTED, cause, request, "ctx")
+    }
+
+    fn fails(&mut self, call: &str) -> String {
+        let error = json!({"code": "provider.bad_response", "message": "old", "blame": "provider",
+            "retryable": false, "transient": false});
+        let failed = json!({"status": "error", "error": error});
+        self.record(ce::MODEL_CALL_COMPLETED, call, failed, "cmodel")
+    }
+
+    /// A turn that the gate ends, and the event with which it does.
+    fn turned_away(&mut self, cause: Option<&str>) -> EventEnvelope {
+        let ask = self.call("", false);
+        let mut end = json!({"by": "context", "component": "ctx"});
+        if let Some(cause) = cause {
+            end["cause"] = json!(cause);
+        }
+        let end = self.record(ce::INTERRUPTED, &ask, end, "ctx");
+        self.record(ce::TURN_COMPLETED, &end, json!({}), "loop");
+        self.0.reader().get(&end).unwrap().unwrap()
+    }
+
+    fn blocks(&self) -> bool {
+        compaction::blocks(&self.0.reader()).unwrap()
+    }
+}
+
+/// Trying again costs a request and shortens the conversation, so only where
+/// nothing goes on without it.
+#[test]
+fn a_failed_compaction_is_tried_again_only_if_it_holds_up_the_conversation() {
+    let mut log = Compacted::new();
+    log.turned_away(Some("too_few"));
+    assert!(!log.blocks(), "nothing has failed");
+    let call = log.call("", true);
+    log.fails(&call);
+    let ask = log.call("", false);
+    let answer = json!({"status": "ok", "text": "x"});
+    let answer = log.record(ce::MODEL_CALL_COMPLETED, &ask, answer, "model");
+    log.record(ce::TURN_COMPLETED, &answer, json!({}), "loop");
+    assert!(!log.blocks(), "there was room for the last turn");
+
+    // Without a cause: a person stopped it while it waited
+    for cause in [Some("failed"), Some("ended"), None] {
+        log.turned_away(cause);
+        assert!(log.blocks(), "{cause:?}");
+    }
+
+    // The gate failed when the conversation was opened, and then it did not
+    let gate = json!({"component": "ctx"});
+    let failed = json!({"code": "core.component_failed", "message": "x", "detail": gate});
+    log.record(ce::ERROR, "", failed, "core");
+    assert!(!log.blocks(), "nobody is there to compact");
+    let opened = json!({"lattice": "2026-01-01T00:00:00Z", "resumed": "2026-01-01T00:00:00Z",
+        "fromSeq": 1});
+    log.record(ce::STREAM_RESUMED, "", opened, "core");
+    assert!(log.blocks());
+
+    // Somebody chose another model in the terminal
+    let chosen = json!({"channel": context_gate::MODEL_CHANNEL, "model": "other"});
+    log.record(ce::EXTERNAL_INPUT, "", chosen, "ui");
+    assert!(!log.blocks());
+}
+
+#[test]
+fn a_turn_without_room_is_explained_for_a_script() {
+    let mut log = Compacted::new();
+    let call = log.call("", true);
+    log.fails(&call);
+    let said = |event: &EventEnvelope, log: &Compacted, lapsed: Option<&str>| {
+        let said = compaction::problem(&log.0.reader(), event, lapsed)?;
+        assert!(said.contains("larger context window"), "{said}");
+        assert!(!said.contains("/compact"), "{said}");
+        Some(said)
+    };
+    let failed = log.turned_away(Some("failed"));
+    let old = said(&failed, &log, None).unwrap();
+    assert!(old.ends_with("The reason: old"), "{old}");
+    let new = said(&failed, &log, Some("it ran out of time")).unwrap();
+    assert!(new.ends_with("The reason: it ran out of time"), "{new}");
+    for (cause, words) in [
+        ("too_few", "too few older messages"),
+        ("ended", "did not come to an end"),
+    ] {
+        let end = log.turned_away(Some(cause));
+        let text = said(&end, &log, None).unwrap();
+        assert!(text.contains(words), "{text}");
+    }
+    let stopped = log.turned_away(None);
+    assert_eq!(said(&stopped, &log, None), None);
+}
+
+/// The task waits for that, so each way has to be known.
+#[test]
+fn an_attempt_to_compact_ends_in_every_way_there_is() {
+    let decision = |action: &str| json!({"scale": "manual", "action": action});
+    let gone = |code: &str| json!({"code": code, "message": "x", "detail": {"component": "ctx"}});
+    let crashed = json!({"component": "ctx", "detail": "x"});
+    let refused = json!({"code": "core.audit_rejected", "message": "x", "detail": {}});
+    let summary = json!({"covers": [], "text": "x"});
+    let interrupted = json!({"by": "deadline"});
+    let error = || (ce::ERROR, gone("core.component_failed"), "core");
+    let skipped = || (context_gate::DECISION, decision("compact_skipped"), "ctx");
+    for (with_call, (kind, payload, source), lapsed) in [
+        (true, (context_gate::SUMMARY, summary, "ctx"), None),
+        (
+            true,
+            (context_gate::DECISION, decision("suspend"), "ctx"),
+            None,
+        ),
+        // Too few messages, and out of time
+        (false, skipped(), Some("because")),
+        (true, skipped(), Some("because")),
+        // The component that compacts is gone
+        (
+            true,
+            (ce::INTERRUPTED, interrupted, "core"),
+            Some("because"),
+        ),
+        (false, error(), None),
+        (true, error(), None),
+        (true, (ce::COMPONENT_CRASHED, crashed, "core"), None),
+        (true, (ce::ERROR, refused, "core"), None),
+    ] {
+        let mut log = Compacted::new();
+        let mut attempt = compaction::Attempt::default();
+        let mut is_over = |log: &Compacted, id: &str| {
+            let reader = log.0.reader();
+            let event = reader.get(id).unwrap().unwrap();
+            attempt.is_over(&reader, &event).unwrap()
+        };
+        let request = json!({"channel": context_gate::COMPACT_CHANNEL});
+        let mut last = log.record(ce::EXTERNAL_INPUT, "", request, "ui");
+        assert!(!is_over(&log, &last));
+        // Something else that ends meanwhile, or breaks
+        for (kind, what) in [
+            (
+                ce::COMPONENT_CRASHED,
+                json!({"component": "cmodel", "detail": "x"}),
+            ),
+            (
+                ce::ERROR,
+                json!({"code": "core.component_failed", "message": "x",
+                    "detail": {"component": "cmodel"}}),
+            ),
+        ] {
+            let broken = log.record(kind, "", what, "core");
+            assert!(!is_over(&log, &broken));
+        }
+        let other = log.call("", false);
+        let other = log.record(ce::INTERRUPTED, &other, json!({"by": "user"}), "core");
+        assert!(!is_over(&log, &other));
+        if with_call {
+            last = log.record(context_gate::DECISION, &last, decision("condense"), "ctx");
+            assert!(!is_over(&log, &last));
+            last = log.call(&last, true);
+            assert!(!is_over(&log, &last));
+        }
+        let end = log.record(kind, &last, payload, source);
+        assert!(is_over(&log, &end), "{kind}");
+        assert_eq!(attempt.lapsed.as_deref(), lapsed, "{kind}");
+    }
+
+    // Nobody takes the request
+    let mut log = Compacted::new();
+    let end = log.record(ce::ERROR, "", gone("core.component_failed"), "core");
+    let reader = log.0.reader();
+    let end = reader.get(&end).unwrap().unwrap();
+    let mut attempt = compaction::Attempt::default();
+    assert!(attempt.is_over(&reader, &end).unwrap());
 }
