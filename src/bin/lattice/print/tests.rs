@@ -224,3 +224,69 @@ fn what_a_late_model_had_written_is_kept_but_is_no_answer() {
         Some("the model did not answer within 1ms")
     );
 }
+
+/// Trying again costs a request and shortens the conversation, so only where
+/// nothing goes on without it.
+#[test]
+fn a_failed_compaction_is_tried_again_only_if_it_holds_up_the_conversation() {
+    use lattice::components::context_gate;
+    let mut types = ce::core_event_decls();
+    types.extend(context_gate::manifest().events);
+    let mut log = EventLog::open(types, "s", None).unwrap();
+    let mut record = |kind: &str, causes: &[&str], payload: serde_json::Value, source: &str| {
+        let draft = EventDraft::new(kind, causes, payload);
+        log.append(draft, source).unwrap()
+    };
+    let request = |purpose: Option<&str>| {
+        let mut request = json!({"model": "m", "input": {"parts": [], "fingerprint": "f"}});
+        if let Some(purpose) = purpose {
+            request["purpose"] = json!(purpose);
+        }
+        request
+    };
+    let error = json!({"code": "provider.bad_response", "message": "why", "blame": "provider",
+        "retryable": false, "transient": false});
+    let failed = json!({"status": "error", "error": error});
+
+    // It failed, but there was room for the next turn
+    let compaction = request(Some(context_gate::CONDENSE_PURPOSE));
+    let call = record(ce::MODEL_CALL_STARTED, &[], compaction, "ctx");
+    record(ce::MODEL_CALL_COMPLETED, &[&call.id], failed, "cmodel");
+    let ask = record(ce::MODEL_CALL_STARTED, &[], request(None), "loop");
+    let answer = json!({"status": "ok", "text": "x"});
+    let answer = record(ce::MODEL_CALL_COMPLETED, &[&ask.id], answer, "model");
+    record(ce::TURN_COMPLETED, &[&answer.id], json!({}), "loop");
+    let reader = log.reader();
+    assert!(!compaction::blocks(&reader).unwrap());
+
+    let mut turned_away = |cause: &str| {
+        let mut record = |kind: &str, causes: &[&str], payload: serde_json::Value, source: &str| {
+            let draft = EventDraft::new(kind, causes, payload);
+            log.append(draft, source).unwrap()
+        };
+        let ask = record(ce::MODEL_CALL_STARTED, &[], request(None), "loop");
+        let end = json!({"by": "context", "component": "ctx", "cause": cause});
+        let end = record(ce::INTERRUPTED, &[&ask.id], end, "ctx");
+        record(ce::TURN_COMPLETED, &[&end.id], json!({}), "loop");
+        end
+    };
+    for (cause, blocks, words) in [
+        ("too_few", false, "too few older messages"),
+        ("ended", false, "did not come to an end"),
+        ("failed", true, "compacting it failed"),
+    ] {
+        let end = turned_away(cause);
+        assert_eq!(compaction::blocks(&reader).unwrap(), blocks, "{cause}");
+        let said = compaction::problem(&reader, &end).unwrap();
+        assert!(said.contains(words), "{said}");
+        assert!(said.contains("larger context window"), "{said}");
+        assert!(!said.contains("/compact"), "{said}");
+        assert_eq!(said.ends_with("The reason: why"), blocks, "{said}");
+    }
+
+    // Somebody chose another model in the terminal
+    let chosen = json!({"channel": context_gate::MODEL_CHANNEL, "model": "other"});
+    let chosen = EventDraft::new(ce::EXTERNAL_INPUT, &[], chosen);
+    log.append(chosen, "ui").unwrap();
+    assert!(!compaction::blocks(&reader).unwrap());
+}

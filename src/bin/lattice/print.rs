@@ -6,6 +6,8 @@
 
 #[path = "print/args.rs"]
 mod args;
+#[path = "print/compaction.rs"]
+mod compaction;
 #[path = "print/input.rs"]
 mod input;
 #[path = "print/output.rs"]
@@ -309,7 +311,24 @@ impl Follow<'_> {
             return (Outcome::Broken, None, Some(problem));
         }
         let message = EventDraft::new(ce::USER_MESSAGE, &[], json!({"text": task}));
-        if let Err(error) = self.driver.inject("ui", "user", message) {
+        let blocked = match compaction::blocks(&self.driver.reader()) {
+            Ok(blocked) => blocked,
+            Err(error) => return unreadable(error),
+        };
+        // The task waits for the attempt. The gate says what comes of it:
+        // without a summary it turns the task away, unless this run has a model
+        // with more room.
+        let mut waiting = None;
+        let started = if blocked {
+            let text = "this conversation is almost too long for the model, and compacting it \
+                        failed. Trying that once more";
+            note(self.notes, text);
+            waiting = Some((compaction::Attempt::default(), message));
+            self.driver.inject("ui", "answer", compaction::request())
+        } else {
+            self.driver.inject("ui", "user", message)
+        };
+        if let Err(error) = started {
             return over(error);
         }
         loop {
@@ -318,6 +337,18 @@ impl Follow<'_> {
                 Ok(DriverEvent::Appended(event)) => {
                     if let Some(problem) = self.see(&event) {
                         return (Outcome::Broken, None, Some(problem));
+                    }
+                    if let Some((attempt, _)) = &mut waiting {
+                        match attempt.is_over(&self.driver.reader(), &event) {
+                            Err(error) => return unreadable(error),
+                            Ok(false) => {}
+                            Ok(true) => {
+                                let (_, message) = waiting.take().expect("the task waits");
+                                if let Err(error) = self.driver.inject("ui", "user", message) {
+                                    return over(error);
+                                }
+                            }
+                        }
                     }
                     matches!(
                         event.event_type.as_str(),
@@ -361,10 +392,7 @@ impl Follow<'_> {
                         let open = std::mem::take(&mut self.open_rounds);
                         self.rounds = self.rounds.map(|most| most + open);
                     }
-                    Err(error) => {
-                        let problem = format!("cannot read the ledger: {error}");
-                        return (Outcome::Broken, None, Some(problem));
-                    }
+                    Err(error) => return unreadable(error),
                 },
                 Err(DriverError::TimedOut) => {}
                 Err(error) => return over(error),
@@ -428,6 +456,11 @@ impl Follow<'_> {
     }
 }
 
+fn unreadable(error: std::io::Error) -> Ending {
+    let problem = format!("cannot read the ledger: {error}");
+    (Outcome::Broken, None, Some(problem))
+}
+
 fn over(error: DriverError) -> Ending {
     let outcome = match &error {
         DriverError::Ended(DriverEnd::LedgerFailed(_)) => Outcome::LedgerFailed,
@@ -482,7 +515,13 @@ fn ending(driver: &StreamDriver, turn: TurnEnd) -> Ending {
         },
         TurnOutcome::Unanswered => {
             let late = causes.iter().find_map(|cause| out_of_time(&reader, cause));
+            let compaction = || {
+                causes
+                    .iter()
+                    .find_map(|cause| compaction::problem(&reader, cause))
+            };
             let problem = late
+                .or_else(compaction)
                 .or_else(message)
                 .unwrap_or_else(|| "the model call got no answer".into());
             // Told to stop, a model may still hand over how far it got

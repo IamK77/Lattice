@@ -1,0 +1,89 @@
+//! A conversation whose compaction failed. The context gate does not try again
+//! by itself, also not after a restart, until somebody asks for it. In the
+//! terminal a person does; here, going on with the conversation counts as that.
+
+use lattice::components::context_gate::{CompactionObserver, COMPACT_CHANNEL, DECISION, SUMMARY};
+use lattice::{core_events as ce, view, EventDraft, EventEnvelope, LogReader};
+use serde_json::json;
+
+use super::watch;
+
+/// Whether this conversation stands still until it is compacted: its last turn
+/// ended because that had failed, and nothing has changed since.
+pub(super) fn blocks(reader: &LogReader) -> std::io::Result<bool> {
+    let last = reader.scan_back_types(&[ce::TURN_COMPLETED], |turn, _| Ok(Some(turn.clone())))?;
+    for cause in last.iter().flat_map(|turn| &turn.causes) {
+        let cause = reader.get(cause)?;
+        if cause.is_some_and(|cause| turned_away(&cause) == Some("failed")) {
+            return Ok(failure(reader)?.is_some());
+        }
+    }
+    Ok(false)
+}
+
+/// One attempt, as `/compact` asks for it.
+pub(super) fn request() -> EventDraft {
+    EventDraft::new(ce::EXTERNAL_INPUT, &[], json!({"channel": COMPACT_CHANNEL}))
+}
+
+/// The one that was asked for, by the event it is recorded as.
+#[derive(Default)]
+pub(super) struct Attempt(Option<String>);
+
+impl Attempt {
+    /// Whether the attempt is over with this event, however it went.
+    pub fn is_over(&mut self, reader: &LogReader, event: &EventEnvelope) -> std::io::Result<bool> {
+        let Some(request) = &self.0 else {
+            let is_it = event.event_type == ce::EXTERNAL_INPUT
+                && event.source == "ui"
+                && event.payload["channel"] == COMPACT_CHANNEL;
+            self.0 = is_it.then(|| event.id.clone());
+            return Ok(false);
+        };
+        match event.event_type.as_str() {
+            // Maybe of the gate, and then nothing else comes. If not, the gate
+            // keeps the task until the attempt is over.
+            ce::ERROR | ce::COMPONENT_CRASHED => return Ok(true),
+            SUMMARY | ce::INTERRUPTED => {}
+            DECISION if event.payload["action"] != "condense" => {}
+            _ => return Ok(false),
+        }
+        watch::follows(reader, event, request)
+    }
+}
+
+/// Why the gate turned a request away, if that is what this event says.
+fn turned_away(event: &EventEnvelope) -> Option<&str> {
+    let by_gate = event.event_type == ce::INTERRUPTED && event.payload["by"] == "context";
+    by_gate.then(|| event.payload["cause"].as_str())?
+}
+
+/// What to say of a turn that ended with this event. What the gate itself says
+/// is for the terminal: there is no `/compact` here.
+pub(super) fn problem(reader: &LogReader, event: &EventEnvelope) -> Option<String> {
+    const ELSE: &str = "choose a model with a larger context window, or start a new conversation";
+    Some(match turned_away(event)? {
+        "failed" => {
+            let failure = failure(reader).ok().flatten();
+            let why = failure.unwrap_or_else(|| "no reason was recorded".into());
+            format!(
+                "the conversation is almost too long for the model, and compacting it failed. \
+                 Continue it with --resume to try that once more, {ELSE}. The reason: {why}"
+            )
+        }
+        "too_few" => format!(
+            "the conversation is almost too long for the model, and has too few older messages \
+             to compact. To go on, {ELSE}"
+        ),
+        _ => format!(
+            "the conversation is almost too long for the model, and compacting it did not come \
+             to an end. Continue it with --resume to try again, {ELSE}"
+        ),
+    })
+}
+
+fn failure(reader: &LogReader) -> std::io::Result<Option<String>> {
+    let status = CompactionObserver::default().status_at(reader, reader.snapshot_end())?;
+    let failure = status.and_then(|status| status.failure);
+    Ok(failure.map(|failure| view::error_text(&failure.message)))
+}

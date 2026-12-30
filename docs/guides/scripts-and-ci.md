@@ -94,5 +94,6 @@ lattice -p "Now fix it" --resume "$(jq -r .conversation first.json)" --allow wri
 - `--resume NAME` continues any conversation that was started in the same directory, and `lattice --resume NAME` opens one of these in the terminal.
 - `lattice -p … -c` continues the last one that `-p` started here. `lattice -c` continues the last one from the terminal.
 - What you allowed in a conversation in the terminal does not count here, and stays as it was for the terminal.
+- A long conversation is compacted by itself. When that has failed, no message gets an answer, and `/compact` is only there in the terminal. So each run that goes on with such a conversation tries once more before it starts with the task. If that fails, too, the run ends with exit code 1, and `error` says why. A model with a larger context window can still go on.
 
 On a machine that should keep nothing, point `HOME` to a temporary directory. The saved model configuration is not found then, so choose the model with the environment variables above.
